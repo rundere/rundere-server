@@ -1379,6 +1379,18 @@ day.
   `limit` (default 12, at most 50), soonest first, by the same rule. Its first entry is
   `next_activity`, so the Apple Watch rolls forward through it instead of rebuilding the
   list from one trip's cached snapshot (SPEC-11 §6).
+- **D-255 — A trip is over when its last day's timeline is done (YONDER-420; owner,
+  2026-11-29).** On a trip's last day, once every item on the viewer's timeline has
+  finished — the return flight has landed, the last hotel is checked out of — the trip
+  is past: the Trips list moves it to Past ("ended today"), and Home and
+  `/api/v1/dashboard` (`next_trip`, `upcoming_count`) move on to the next trip. An
+  item finishes at its end (`endWhen`), else at its start; a date-only item runs to
+  the end of its day. When nothing on the timeline touches the last day, the dates
+  decide, as before: in progress until the end date has passed. Items are read as in
+  D-172: wall clock, the viewer's own (traveller tags), notes never count. Before the
+  last day the dates alone decide. Choosing a trip to file a capture or a place into
+  still goes by dates, so the last day keeps accepting them.
+  `nextup.trip_statuses` is the one implementation. Owner-reported bug.
 - **D-186 — How per-user connections are built (YONDER-190/192; accepted by the
   owner 2026-10-12).**
   - *Airports:* the bundled table is mwgg/Airports (MIT, with time zones;

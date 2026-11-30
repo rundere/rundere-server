@@ -31,21 +31,21 @@ from app.icons import install as _install_icons  # noqa: E402
 _install_icons(templates)
 
 
-def _trip_status(t: Trip, today: str) -> str:
-    if t.end_date and t.end_date < today:
-        return "past"
-    if t.start_date and t.start_date > today:
-        return "upcoming"
-    return "inprogress"
+def _trip_status(t: Trip, today: str, statuses: dict | None = None) -> str:
+    """The caller's item-aware status when it has one (`nextup.trip_statuses`,
+    D-255), else the dates alone."""
+    from app.trips import nextup
+    return (statuses or {}).get(t.id) or nextup.date_status(t, today)
 
 
-def _next_trip(trips: list[Trip], today: str) -> dict | None:
+def _next_trip(trips: list[Trip], today: str, statuses: dict | None = None) -> dict | None:
     """The trip to feature: one already under way, else the soonest upcoming
     one. A trip with no start date can never be "next" — nothing to count down
-    to — so it's excluded rather than shown with a blank date."""
+    to — so it's excluded rather than shown with a blank date. A trip whose last
+    day's timeline is done (`statuses`, D-255) is over and gives way."""
     dated = [t for t in trips if t.start_date]
-    current = [t for t in dated if _trip_status(t, today) == "inprogress"]
-    upcoming = sorted((t for t in dated if _trip_status(t, today) == "upcoming"),
+    current = [t for t in dated if _trip_status(t, today, statuses) == "inprogress"]
+    upcoming = sorted((t for t in dated if _trip_status(t, today, statuses) == "upcoming"),
                       key=lambda t: t.start_date)
     t = (current or upcoming or [None])[0]
     if t is None:
@@ -104,7 +104,7 @@ def _when_words(at: str, today: str) -> str:
 
 
 def _next_up(session: Session, trips: list[Trip], today: str, user=None,
-             now: str | None = None) -> dict | None:
+             now: str | None = None, statuses: dict | None = None) -> dict | None:
     """The design's Next-up card (one per screen): the soonest MOMENT still ahead on
     the viewer's timeline — a departure, a check-in, a drop-off (YONDER-177, D-172) —
     so a multi-day rental no longer holds the card while the hotel check-in two hours
@@ -148,7 +148,7 @@ def _next_up(session: Session, trips: list[Trip], today: str, user=None,
                 "title": brief["title"], "subtitle": t.subtitle(v) or "",
                 "label": brief["label"], "at": brief["at"], "trip_id": a.trip_id,
                 "trip_name": brief["trip_name"], "in_progress": in_progress}
-    featured = _next_trip(trips, today)
+    featured = _next_trip(trips, today, statuses)
     if featured is None:
         return None
     if featured["in_progress"]:
@@ -198,20 +198,22 @@ def _queue_preview(session: Session, user=None, limit: int = 4) -> list[dict]:
              "subline": v["subline"]} for v in rows[:limit]]
 
 
-def _trip_cards(session: Session, trips: list[Trip], today: str, limit: int = 4, user=None) -> list[dict]:
+def _trip_cards(session: Session, trips: list[Trip], today: str, limit: int = 4, user=None,
+                statuses: dict | None = None) -> list[dict]:
     """Upcoming-trips grid: trips under way first, then the soonest upcoming ones, with
     the same display fields as the Trips list cards (codes, when, item count)."""
     from app.models import TripActivity
     from app.trips.routes import _trip_display, packing_progress
     rank = {"inprogress": 0, "upcoming": 1}
-    live = sorted((t for t in trips if t.start_date and _trip_status(t, today) in rank),
-                  key=lambda t: (rank[_trip_status(t, today)], t.start_date))[:limit]
+    live = sorted((t for t in trips if t.start_date and _trip_status(t, today, statuses) in rank),
+                  key=lambda t: (rank[_trip_status(t, today, statuses)], t.start_date))[:limit]
     acts: dict[str, list] = {t.id: [] for t in live}
     if live:
         for a in session.query(TripActivity).filter(TripActivity.trip_id.in_(list(acts))).all():
             acts[a.trip_id].append(a)
     pack = packing_progress(session, [t.id for t in live], user)
-    return [_trip_display(t, sorted(acts[t.id], key=lambda a: a.starts_at or ""), today, pack.get(t.id))
+    return [_trip_display(t, sorted(acts[t.id], key=lambda a: a.starts_at or ""), today, pack.get(t.id),
+                          _trip_status(t, today, statuses))
             for t in live]
 
 
@@ -246,18 +248,21 @@ def dashboard(request: Request, session: Session = Depends(get_session)):
     now = clock.now_for(session, user)
     today = now.date().isoformat()
     trips = session.query(Trip).filter(scope.trip_filter(session, user)).all()
+    # Over once the last day's timeline is done, not at midnight (D-255).
+    statuses = nextup.trip_statuses(session, trips, nextup.now_key(now), user)
     upcoming_count = sum(1 for t in trips
-                         if t.start_date and _trip_status(t, today) == "upcoming")
+                         if t.start_date and _trip_status(t, today, statuses) == "upcoming")
     return templates.TemplateResponse(request, "dashboard.html", {
-        "next_trip": _next_trip(trips, today),
-        "next_up": _next_up(session, trips, today, user, now=nextup.now_key(now)),
+        "next_trip": _next_trip(trips, today, statuses),
+        "next_up": _next_up(session, trips, today, user, now=nextup.now_key(now),
+                            statuses=statuses),
         "greeting": _greeting(greet_name := greeting_name(session, user), now),
         "greeting_name": greet_name,
         # With a profile time zone the server's greeting is right; without one,
         # the page corrects it from the browser's clock.
         "greeting_tz_set": clock.zone_for(session, user) is not None,
         "queue": _queue_preview(session, user),
-        "trip_cards": _trip_cards(session, trips, today, user=user),
+        "trip_cards": _trip_cards(session, trips, today, user=user, statuses=statuses),
         "counts": _pipeline_counts(session, user),
         "capture": _capture_activity(session, today, user),
         "trip_count": len(trips),

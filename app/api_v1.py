@@ -957,9 +957,11 @@ def api_dashboard(now: Annotated[str | None, Query(
     now = now or nextup.now_key(clock.now_for(session, user))
     today = now[:10]
     trips = session.query(Trip).filter(scope.trip_filter(session, user)).all()
-    nxt = _next_trip(trips, today)
+    # A trip whose last day's timeline is done is over already (D-255).
+    statuses = nextup.trip_statuses(session, trips, now, user)
+    nxt = _next_trip(trips, today, statuses)
     upcoming = sum(1 for t in trips
-                   if t.start_date and _trip_status(t, today) == "upcoming")
+                   if t.start_date and _trip_status(t, today, statuses) == "upcoming")
     acts = viewer_activities(session, trips, now, user)
     moment, under_way = nextup.plan(acts, now)
     ahead = nextup.upcoming(acts, now, window_h=window_h, limit=limit)
