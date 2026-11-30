@@ -112,11 +112,10 @@ def fmt_date_short(iso: str | None) -> str:
 # ----------------------------------------------------------------- status
 
 def trip_status(t: Trip, today: str) -> str:
-    if t.end_date and t.end_date < today:
-        return "past"
-    if t.start_date and t.start_date > today:
-        return "upcoming"
-    return "inprogress"
+    """The date-only status. The Trips list and Home use `nextup.trip_statuses`,
+    which also ends a trip once its last day's timeline is done (D-255)."""
+    from app.trips import nextup
+    return nextup.date_status(t, today)
 
 
 _IATA = re.compile(r"^[A-Z]{3}$")
@@ -136,9 +135,11 @@ def trip_route_codes(activities, limit: int | None = 4) -> list[str]:
     return codes if limit is None else codes[:limit]
 
 
-def trip_when(t: Trip, today: str) -> str:
-    """Relative timing for a trip card: "In progress", "in 12 days", "ended 3 days ago"."""
-    st = trip_status(t, today)
+def trip_when(t: Trip, today: str, status: str | None = None) -> str:
+    """Relative timing for a trip card: "In progress", "in 12 days", "ended 3 days ago".
+    `status` is the caller's (D-255: a trip whose last day's timeline is done is past
+    that same day, "ended today")."""
+    st = status or trip_status(t, today)
     if st == "inprogress":
         return "In progress" if t.start_date else "No dates"
     ref = t.start_date if st == "upcoming" else (t.end_date or t.start_date)
@@ -146,6 +147,8 @@ def trip_when(t: Trip, today: str) -> str:
         days = abs((date.fromisoformat(ref[:10]) - date.fromisoformat(today)).days)
     except (TypeError, ValueError):
         return ""
+    if days == 0 and st == "past":
+        return "ended today"
     unit = "day" if days == 1 else "days"
     return f"in {days} {unit}" if st == "upcoming" else f"ended {days} {unit} ago"
 
@@ -171,7 +174,8 @@ def packing_progress(session: Session, trip_ids, user=None) -> dict[str, dict]:
     return out
 
 
-def _trip_display(t: Trip, activities=(), today: str | None = None, packing=None) -> dict:
+def _trip_display(t: Trip, activities=(), today: str | None = None, packing=None,
+                  status: str | None = None) -> dict:
     notes = (t.notes or "").strip()
     today = today or date.today().isoformat()
     return {
@@ -180,7 +184,7 @@ def _trip_display(t: Trip, activities=(), today: str | None = None, packing=None
         "end_display": fmt_date(t.end_date) or "—",
         "notes_preview": notes or "—",
         "codes": trip_route_codes(activities),
-        "when": trip_when(t, today),
+        "when": trip_when(t, today, status),
         "item_count": len(activities),
         "packing": packing,
         "range_short": " – ".join(x for x in (fmt_date_short(t.start_date),
@@ -190,7 +194,9 @@ def _trip_display(t: Trip, activities=(), today: str | None = None, packing=None
 
 def _list_context(session: Session, q: str, status: str, user=None) -> dict:
     from app import clock
-    today = clock.today_for(session, user)          # the viewer's own date (D-187)
+    from app.trips import nextup
+    now = nextup.now_key(clock.now_for(session, user))  # the viewer's own clock (D-187)
+    today = now[:10]
     tab = "past" if status == "past" else "upcoming"   # always default: Upcoming
     # Phase 2: only trips the user may see (own + open + shared); no-op when
     # auth is off or the user is admin.
@@ -199,7 +205,9 @@ def _list_context(session: Session, q: str, status: str, user=None) -> dict:
     ql = q.lower().strip()
     if ql:
         trips = [t for t in trips if ql in (t.name or "").lower()]
-    annotated = [(t, trip_status(t, today)) for t in trips]
+    # A trip whose last day's timeline is done is past already (D-255, YONDER-420).
+    statuses = nextup.trip_statuses(session, trips, now, user)
+    annotated = [(t, statuses[t.id]) for t in trips]
     in_tab = {k: [(t, st) for (t, st) in annotated if (st == "past") == (k == "past")]
               for k, _ in TRIP_TABS}
 
@@ -212,7 +220,8 @@ def _list_context(session: Session, q: str, status: str, user=None) -> dict:
     pack = packing_progress(session, [t.id for t in trips], user)
 
     def disp(t):
-        d = _trip_display(t, acts_by_trip.get(t.id, ()), today, pack.get(t.id))
+        d = _trip_display(t, acts_by_trip.get(t.id, ()), today, pack.get(t.id),
+                          statuses[t.id])
         # The card's pencil only where the edit would be accepted: not a
         # view-only share (D-122), not a demo server (D-198, YONDER-261).
         d["can_edit"] = scope.can_edit_trip(session, user, t)

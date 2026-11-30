@@ -129,3 +129,68 @@ def label(m: Moment) -> str:
     if start_label and start_label not in _GENERIC_START:
         return start_label
     return activity_types.get_type(m.activity.type).label
+
+
+# ------------------------------------------------------------ is the trip over?
+
+def date_status(t, today: str) -> str:
+    """"past" | "upcoming" | "inprogress" from the trip's own dates alone: the
+    rule every trip falls back to, and the whole answer before its last day."""
+    if t.end_date and t.end_date < today:
+        return "past"
+    if t.start_date and t.start_date > today:
+        return "upcoming"
+    return "inprogress"
+
+
+def _finish(a) -> tuple[str, str] | None:
+    """(first date, finish key) of a timeline item: when it is done. Its end when
+    it has one, else its start (a flight with no arrival is done once it leaves);
+    a date-only item runs to the end of its day. None for notes and undated items."""
+    if a.type in _SKIP_TYPES:
+        return None
+    span = _span(a)
+    if span is None:
+        return None
+    (s_at, s_key), end, _ = span
+    return s_at[:10], (end[1] if end is not None else s_key)
+
+
+def last_day_over(activities, last_day: str, now: str) -> bool | None:
+    """Has the trip's timeline finished on its last day (D-255, YONDER-420)?
+
+    None when nothing on the timeline touches `last_day`: the trip's dates decide.
+    Otherwise True once every item has finished at wall-clock `now` — the return
+    flight has landed, the last hotel is checked out of — and False while any is
+    still ahead or under way. Same wall-clock reading as Next up (D-172)."""
+    spans = [f for f in map(_finish, activities) if f is not None]
+    if not any(first <= last_day <= key[:10] for first, key in spans):
+        return None
+    return max(key for _, key in spans) <= now
+
+
+def trip_statuses(session, trips, now: str, user=None) -> dict[str, str]:
+    """{trip id: status} for `trips` at the viewer's wall-clock `now` (D-255).
+
+    The dates decide every trip except one on its last day today; for those the
+    VIEWER'S own timeline items decide (untagged or tagged to them, as Next up
+    counts them, D-172), so only those trips' items are loaded."""
+    today = now[:10]
+    out = {t.id: date_status(t, today) for t in trips}
+    last = [t.id for t in trips if out[t.id] == "inprogress" and t.end_date == today]
+    if not last:
+        return out
+    from app.models import TripActivity
+    from app.trips import who
+    acts = session.query(TripActivity).filter(TripActivity.trip_id.in_(last)).all()
+    if user is not None and acts:
+        tags = who.activity_map(session, [a.id for a in acts])
+        me = getattr(user, "traveler_id", None)
+        acts = [a for a in acts if not tags.get(a.id) or (me is not None and me in tags[a.id])]
+    by_trip: dict[str, list] = {}
+    for a in acts:
+        by_trip.setdefault(a.trip_id, []).append(a)
+    for tid in last:
+        if last_day_over(by_trip.get(tid, ()), today, now):
+            out[tid] = "past"
+    return out
