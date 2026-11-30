@@ -43,7 +43,7 @@
         <legend class="sr-only">Theme</legend>
         {% for t in themes %}
         <label class="ap-card">
-          <input type="radio" name="ui_theme" value="{{ t.id }}"{% if t.id == current_theme %} checked{% endif %}>
+          <input type="radio" name="ui_theme" value="{{ t.id }}"{% if t.id == chosen %} checked{% endif %}>
           {% for mode in ("dark", "light") %}{% set c = t[mode] %}
           <span class="ap-swatch {{ mode }}" aria-hidden="true"><i style="background:{{ c.bg }}"></i><i style="background:{{ c.surface }}"></i><i style="background:{{ c.accent }}"></i><i style="background:{{ c.highlight }}"></i></span>
           {% endfor %}
@@ -51,11 +51,36 @@
           <span class="ap-desc">{{ t.description }}</span>
         </label>
         {% endfor %}
+        {# D-257: Surprise me, a different travel theme every day or every week. #}
+        {% if themes|length > 1 %}
+        <label class="ap-card ap-surprise">
+          <input type="radio" name="ui_theme" value="random"{% if chosen == "random" %} checked{% endif %}>
+          <span class="ap-name">Surprise me{% if chosen == "random" %}<span class="ap-on">· today: {{ theme_names.get(current_theme, current_theme) }}</span>{% endif %}</span>
+          <span class="ap-desc">A different travel theme every
+            <select name="theme_every" aria-label="How often Surprise me changes">
+              <option value="day"{% if u.theme_every != "week" %} selected{% endif %}>day</option>
+              <option value="week"{% if u.theme_every == "week" %} selected{% endif %}>week</option>
+            </select>, the same on all your devices.</span>
+        </label>
+        {% endif %}
       </fieldset>
       <label class="ap-scenery"><input type="checkbox" name="scenery" value="1"{% if u.scenery %} checked{% endif %}>
         Show the scenery along the foot of the page (travel themes only)</label>
       <button class="act" type="submit" style="margin-top:12px">Save appearance</button>
     </form>
+    {% if default_theme is not none %}
+    {# D-258: the theme new accounts start with. Admins only. #}
+    <form method="post" action="/account/default-theme" class="ap-default" id="default-theme">
+      <label>New accounts start with
+        <select name="default_theme">
+          {% for t in themes %}<option value="{{ t.id }}"{% if t.id == default_theme %} selected{% endif %}>{{ t.name }}</option>{% endfor %}
+          {% if themes|length > 1 %}<option value="random"{% if default_theme == "random" %} selected{% endif %}>Surprise me</option>{% endif %}
+        </select>
+      </label>
+      <button class="act" type="submit">Save default</button>
+      <p class="why">For admins: accounts made from now on start with this theme. Everyone else keeps theirs.</p>
+    </form>
+    {% endif %}
 
     <h3 style="margin-top:28px" id="sharing">Support access</h3>
     {% if support_on %}

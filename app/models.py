@@ -31,6 +31,22 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _default_theme(context) -> str:
+    """D-258: a new account starts with the server's default theme, whichever
+    way it is made (sign-up, SSO, proxy, an admin). Read in the insert's own
+    transaction; Base when unset, unknown or unreadable."""
+    from sqlalchemy import text
+
+    from app import themes
+    try:
+        value = context.connection.execute(
+            text("SELECT value FROM server_settings WHERE key = :k"),
+            {"k": themes.DEFAULT_KEY}).scalar()
+    except Exception:  # noqa: BLE001 - never block making an account
+        return themes.BASE
+    return value if themes.is_choice(value) else themes.BASE
+
+
 def _slug(text: str | None) -> str:
     """A stable snake_case key from a label — "Car Phone Mount" -> "car_phone_mount"
     — matching the seed catalog's id convention. Falls back to a uuid fragment when
@@ -239,7 +255,10 @@ class User(Base):
     # mode stays per device, D-201). A string checked against the theme manifest,
     # not an enum, so new packages need no migration (D-240). D-239: the scenery
     # floor, on by default.
-    ui_theme: Mapped[str] = mapped_column(String(32), default="base", server_default="base")
+    ui_theme: Mapped[str] = mapped_column(String(32), default=_default_theme,
+                                          server_default="base")
+    # D-257: how often Surprise me (`ui_theme = random`) moves on: day | week.
+    theme_every: Mapped[str] = mapped_column(String(8), default="day", server_default="day")
     scenery: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
     # D-242: set while the account waits to be deleted (the pending marker). The
     # account is locked from the moment it is set; the request itself is the

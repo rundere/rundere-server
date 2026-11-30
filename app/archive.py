@@ -130,6 +130,8 @@ def account_section(session: Session, user: User) -> dict:
         # The look they chose (D-237, D-239). A package's id, as stored.
         "theme": _s(user.ui_theme) or "base",
         "scenery": bool(user.scenery),
+        # How often Surprise me moves on (D-257); `theme` is then "random".
+        "theme_every": _s(user.theme_every) or "day",
         # The trip-map kinds they turned off (D-256).
         "trip_map_hidden": list(user.trip_map_hidden or []),
         # Action and time only: `detail` can name other rows, so it stays out.

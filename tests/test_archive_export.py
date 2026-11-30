@@ -307,7 +307,7 @@ if DEPS:
             assert other.encode() not in blob, other
         account = _json(zf, "profile/account.json")
         assert set(account) == {"username", "email", "sign_in", "created_at", "is_admin",
-                                "support_access", "theme", "scenery", "trip_map_hidden",
+                                "support_access", "theme", "scenery", "theme_every", "trip_map_hidden",
                                 "account_log"}
         assert account["sign_in"] == "local" and version == 0
 
