@@ -406,7 +406,25 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
         **_costs_context(session, trip, user),
         "journal": _journal_context(session, trip, user),
         "pdf_topics": _pdf_topics(session, trip, user),
+        "trip_map": _map_context(user),
     }
+
+
+def _map_context(user) -> dict:
+    """The Map tab's toggles and tiles (SPEC-8 §17, D-256). The data itself is
+    fetched when the tab is first shown. Tiles come through the server's own
+    route (D-218); with no tile template the map is drawn on a plain background."""
+    from app import demo
+    from app.places_map_web import map_enabled
+    from app.trips import trip_map
+    hidden = trip_map.clean_hidden(getattr(user, "trip_map_hidden", None)) if user else []
+    return {"kinds": [{**k, "on": k["key"] not in hidden} for k in trip_map.kinds_out()],
+            "tiles": "/places/map/tiles/{z}/{x}/{y}.png" if map_enabled() else "",
+            "attribution": settings.map_tile_attribution if map_enabled() else "",
+            # Saved on the account when there is one to write to; with sign-in
+            # off, or on the read-only demo (D-198), the browser keeps it instead.
+            "saves": (user is not None and getattr(user, "id", None) is not None
+                      and not demo.read_only())}
 
 
 def _pdf_topics(session: Session, trip: Trip, user) -> list[dict]:
@@ -741,6 +759,41 @@ def detail(trip_id: str, request: Request,
                             status_code=404)
     ctx = {"request": request, **_detail_context(session, trip, scope.user_of(request))}
     return templates.TemplateResponse(request, "detail.html", ctx)
+
+
+@router.get("/{trip_id}/map.json")
+def trip_map_data(trip_id: str, request: Request, session: Session = Depends(get_session)):
+    """The Map tab's data (SPEC-8 §17, D-256): the same builder as
+    GET /api/v1/trips/{id}/map, with the same view rule as the trip page."""
+    from fastapi.responses import JSONResponse
+
+    from app.trips import trip_map
+    trip = scope.trip_or_none(session, request, trip_id)
+    if trip is None:
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    return JSONResponse(trip_map.trip_map(session, trip, scope.user_of(request)),
+                        headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/settings/map-filters")
+def save_map_filters(request: Request, hidden: list[str] = Form(default=[]),
+                     session: Session = Depends(get_session)):
+    """The Map tab's toggles, saved on your own account (D-256) so every trip,
+    device and app opens the same way. Unknown kinds are dropped. With sign-in
+    off there is nobody to save for: 204, and the page keeps it in the browser."""
+    from fastapi.responses import Response
+
+    from app.models import User
+    from app.trips import trip_map
+    user = scope.user_of(request)
+    if user is None or getattr(user, "id", None) is None:
+        return Response(status_code=204)
+    me = session.get(User, user.id)
+    if me is None:
+        return Response(status_code=204)
+    me.trip_map_hidden = trip_map.clean_hidden(hidden) or None
+    session.commit()
+    return Response(status_code=204)
 
 
 @router.get("/{trip_id}/timeline.pdf")
