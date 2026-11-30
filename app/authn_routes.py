@@ -12,6 +12,7 @@ OIDC endpoints arrive in Phase 1b behind the same router.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, Request
@@ -87,6 +88,8 @@ class UserOut(BaseModel):
     ui_theme: str = "base"
     resolved_theme: str = "base"
     scenery: bool = True
+    # D-257: how often Surprise me (ui_theme "random") moves on: day | week.
+    theme_every: str = "day"
 
 
 class TokenOut(BaseModel):
@@ -134,12 +137,14 @@ def _user_public(u: User) -> dict:
 
 
 def _appearance(u: User) -> dict:
-    """The person's theme fields (D-237, D-239, D-240)."""
+    """The person's theme fields (D-237, D-239, D-240, D-257): what they chose
+    (a package id or a mode such as "random") and what to draw today."""
     from app import themes
     stored = getattr(u, "ui_theme", None) or themes.BASE
     scenery = getattr(u, "scenery", None)
-    return {"ui_theme": stored, "resolved_theme": themes.resolve(stored),
-            "scenery": True if scenery is None else bool(scenery)}
+    return {"ui_theme": stored, "resolved_theme": themes.for_account(u),
+            "scenery": True if scenery is None else bool(scenery),
+            "theme_every": getattr(u, "theme_every", None) or "day"}
 
 
 # --------------------------------------------------------------------------- web
@@ -355,9 +360,12 @@ def api_me(user: User = Depends(authn.current_user)):
 class AppearanceBody(BaseModel):
     """Both optional: send only what changes."""
     ui_theme: str | None = Field(None, max_length=32, description=(
-        "A theme id from GET /api/v1/themes (e.g. base, desert). Unknown ids are "
-        "rejected with 422."))
+        "A theme id from GET /api/v1/themes (e.g. base, desert), or \"random\" for "
+        "Surprise me (D-257, capability theme_surprise). Unknown ids are rejected "
+        "with 422."))
     scenery: bool | None = Field(None, description="Show the scenery floor (D-239).")
+    theme_every: Literal["day", "week"] | None = Field(None, description=(
+        "How often Surprise me moves on (D-257)."))
 
 
 @router.patch("/api/v1/auth/me", response_model=UserOut)
@@ -366,17 +374,20 @@ def api_set_appearance(body: AppearanceBody, user: User = Depends(authn.first_pa
     """Set your own theme and scenery switch (SPEC-8 §15, D-237, D-239). The
     theme is checked against the manifest, never a fixed list, so a new theme
     package is selectable without a release (D-240). Only ever the caller's own
-    row: there is no user id to name. No admin default (Q-T1). First-party only,
+    row: there is no user id to name. An admin's default applies only to new
+    accounts (D-258). First-party only,
     like the sharing and email setters: the theme shows on the person's own
     surfaces (the web and the apps), so only those change it, never a
     connected app or an API token, which may still read it."""
     from app import themes
     user = session.get(User, user.id)
     if body.ui_theme is not None:
-        if not themes.is_known(body.ui_theme):
+        if not themes.is_choice(body.ui_theme):
             return JSONResponse({"detail": f"unknown theme {body.ui_theme!r}; see "
-                                 "GET /api/v1/themes"}, status_code=422)
+                                 "GET /api/v1/themes, or \"random\""}, status_code=422)
         user.ui_theme = body.ui_theme
+    if body.theme_every is not None:
+        user.theme_every = body.theme_every
     if body.scenery is not None:
         user.scenery = body.scenery
     session.commit()

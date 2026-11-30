@@ -730,6 +730,41 @@ After 5.0, `ui_theme` may also hold a mode:
 New themes after 5.0 (Jungle, Savanna, a sci-fi Orbit, …) are new packages that
 pass the guardrails: no migration and no app release.
 
+### Surprise me and the server's default theme (D-257, D-258)
+
+> **Agreed with the owner on 2026-11-24 and 2026-11-25; built in 5.1
+> (YONDER-416).** Match my next trip (`next-trip`, YONDER-417) follows in its
+> own change and reuses everything here.
+
+- **D-257: Surprise me, every day or every week.**
+  - `ui_theme = random` turns it on. `users.theme_every` is `day` (the default)
+    or `week`, as the person chooses. Nothing rotates per sign-in, so pages stay
+    stable.
+  - **Which theme.** Every travel package in the manifest is in the rotation,
+    never Base, with no exclusions for now. The server walks them in manifest
+    order from an offset fixed per person (a hash of their account id), one step
+    per period. Two periods in a row never get the same theme while there are
+    two or more packages. It's the demo's daily rotation made per person.
+  - **The period** is the person's own date (D-187): the day, or the week
+    starting on Monday. Nothing is stored and nothing has to run: every page,
+    device and app works out the same theme for the same period.
+  - `random` and `next-trip` are modes, never package ids. The manifest
+    ignores a package that takes either name, and `/api/v1/themes` never lists
+    them.
+  - **Older apps** keep working. `ui_theme` stays a string, and they draw
+    `resolved_theme` (D-240), so their picker just shows no theme selected.
+  - **The apps.** `PATCH /api/v1/auth/me` accepts `ui_theme: "random"` and
+    `theme_every`, and `/auth/me` returns `theme_every`. Capability
+    `theme_surprise` (D-244). The data export (D-241) includes `theme_every`.
+- **D-258: The server's default theme.**
+  - An admin chooses it on Account → Appearance: any theme, or Surprise me.
+  - Every account made after that starts with it, whichever way it was made
+    (sign-up, SSO, proxy, an admin). Existing accounts keep what they have.
+  - A stored theme whose package has gone falls back to the server default,
+    then to Base.
+  - It's a server setting (`appearance.default_theme`), and Base until an
+    admin sets one.
+
 ### What the server can do (D-244) and scenes as PNG (D-245)
 
 - **Capabilities.** `GET /api/v1/auth/methods` (unauthenticated, so an app reads
@@ -737,7 +772,7 @@ pass the guardrails: no migration and no app release.
   names from `app/capabilities.py`: `trip_pdf_flags`, `release_notes`,
   `places_suggest`, `places_lists`, `themes`, `theme_scene_png`, `trip_create`
   (`POST /trips`), `trip_roster` (`/trips/{id}/travelers`), `trip_map`
-  (`/trips/{id}/map`, §17), and where the
+  (`/trips/{id}/map`, §17), `theme_surprise` (Surprise me, D-257), and where the
   web has them, `data_export` and `account_delete`. An app gates a feature on its
   name, not on a 404 or the version. Names are only ever added; an unknown name
   is ignored. A name is absent when the feature doesn't work on that server (no
@@ -776,7 +811,8 @@ model, an API and a screen.
     without change.
   - **Proposed** is new: `proposed_start` and `proposed_end` (ISO local,
     `YYYY-MM-DDTHH:MM`, nullable), plus `proposed_by` (user id) and
-    `proposed_at`. All of it lives in migration 0058 (0057 went to the trip map, §17),
+    `proposed_at`. All of it lives in migration 0059 (0057 went to the trip
+    map, §17, and 0058 to Surprise me, D-257),
     together with `User.day_start_time` (16.3).
 - **There's one proposal per item.** Several items can be proposed for the
   same slot. When two editors move the same item, the last write wins, and the
@@ -1037,7 +1073,7 @@ day.
   `values["when"]`.
 - **Recapture.** It keeps a pending proposal and clears one that now matches.
   Running it twice changes nothing.
-- **Migration.** 0058 adds the proposed columns and `User.day_start_time`,
+- **Migration.** 0059 adds the proposed columns and `User.day_start_time`,
   seeds hotel times for date-only lodging, and leaves undated items untouched.
 
 ## 17. The trip map (D-256)
@@ -1459,6 +1495,14 @@ A **Map** tab beside Timeline shows the trip's timeline on an interactive map.
   uses a plain background. The apps get `GET /api/v1/trips/{id}/map` and
   `PUT /api/v1/me/trip-map-filters` (capability `trip_map`). §17 has the detail;
   `app/trips/trip_map.py` is the one implementation.
+- **D-257 — Surprise me, every day or every week (YONDER-416; owner, 2026-11-25).**
+  `ui_theme = random` rotates the person's travel theme each day or each week
+  (`users.theme_every`). It's worked out from their account and their own date,
+  walks the packages so two periods in a row differ, and never includes Base.
+  Capability `theme_surprise`. §15 has the detail. Amends D-240's one per day.
+- **D-258 — The server's default theme (owner, 2026-11-25).** An admin chooses
+  the theme new accounts start with. Existing accounts keep theirs, and a removed
+  theme falls back to it. §15.
 - **D-186 — How per-user connections are built (YONDER-190/192; accepted by the
   owner 2026-10-12).**
   - *Airports:* the bundled table is mwgg/Airports (MIT, with time zones;

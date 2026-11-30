@@ -460,6 +460,12 @@ body.rd-page.has-scenery>.rd-shell{flex:1 0 auto}
 .ap-card input{position:absolute;opacity:0;pointer-events:none}
 .ap-card:has(input:checked){border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .ap-card:has(input:focus-visible){outline:2px solid var(--rd-focus-ring);outline-offset:2px}
+/* D-257 Surprise me: its frequency sits inside the card; D-258 the admin default. */
+.ap-surprise select{font:inherit;margin:0 2px;padding:1px 4px;border:1px solid var(--line-strong);
+  border-radius:var(--r);background:var(--surface);color:var(--ink)}
+.ap-default{margin-top:16px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.ap-default select{font:inherit;margin-left:6px}
+.ap-default .why{flex-basis:100%;margin:0}
 .ap-swatch{display:flex;height:36px;border-radius:var(--rd-radius-xs);overflow:hidden;
   border:1px solid var(--line)}
 .ap-swatch i{flex:1}

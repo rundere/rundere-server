@@ -368,8 +368,14 @@ def _account_ctx(session: Session, user: User, **extra) -> dict:
             # D-241: no export without accounts (sign-in off) or on a demo server.
             "export_available": _export_available(),
             # Account › Appearance (SPEC-8 §15): every theme in the manifest, never
-            # a fixed list (D-240); the stored id is checked if it's still offered.
-            "themes": themes.picker(), "current_theme": themes.resolve(user.ui_theme),
+            # a fixed list (D-240). `chosen` is what is stored (a theme or Surprise
+            # me, D-257); `current_theme` is what is drawn today.
+            "themes": themes.picker(), "chosen": user.ui_theme or themes.BASE,
+            "current_theme": themes.for_account(user, session),
+            "theme_names": {t["id"]: t["name"] for t in themes.picker()},
+            # D-258: admins choose the theme new accounts start with.
+            "default_theme": (themes.default_choice(session)
+                              if scope.is_admin(user) else None),
             "msg": "", "err": "", **extra}
 
 
@@ -437,21 +443,40 @@ def account_revoke_token(token_id: str, user: User = Depends(authn.current_user)
 
 @router.post("/account/appearance")
 def account_set_appearance(ui_theme: str = Form(""), scenery: str = Form(""),
+                           theme_every: str = Form(""),
                            user: User = Depends(authn.first_party_user),
                            session: Session = Depends(get_session)):
     """Your own theme and scenery switch (D-237, D-239), the web's twin of
     PATCH /api/v1/auth/me, first-party only like it (a bearer token from a
     connected app or an API token gets 403). Only the caller's own row is written. An unchecked box sends nothing, so scenery is
-    on only when the box was ticked."""
+    on only when the box was ticked. `random` is Surprise me, every `theme_every`
+    (D-257)."""
     from app import themes
-    if not themes.is_known(ui_theme):
+    if not themes.is_choice(ui_theme):
         return RedirectResponse("/account?err=Choose+one+of+the+themes#appearance",
                                 status_code=303)
     user = session.get(User, user.id)
     user.ui_theme = ui_theme
+    if theme_every in themes.EVERY:
+        user.theme_every = theme_every
     user.scenery = scenery == "1"
     session.commit()
     return RedirectResponse("/account?msg=Appearance+saved#appearance", status_code=303)
+
+
+@router.post("/account/default-theme")
+def account_set_default_theme(request: Request, default_theme: str = Form(""),
+                              session: Session = Depends(get_session)):
+    """The theme new accounts start with (D-258), admins only. Existing
+    accounts keep what they have."""
+    from app import themes
+    admin = authn.require_admin(request)
+    try:
+        themes.set_default_choice(session, default_theme, admin)
+    except ValueError:
+        return RedirectResponse("/account?err=Choose+one+of+the+themes#default-theme",
+                                status_code=303)
+    return RedirectResponse("/account?msg=Default+theme+saved#default-theme", status_code=303)
 
 
 @router.post("/account/email")
