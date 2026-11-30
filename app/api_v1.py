@@ -138,6 +138,10 @@ class FindingOut(BaseModel):
     locked: bool = False        # approved/edited on a lockable topic: nobody overwrites it
     external: bool = False      # written by an external AI agent over MCP/API
     agent: str | None = None    # which one (its OAuth app / API token name)
+    # YONDER-411: what an edit sends (body | summary | languages | rates) and
+    # whether it can be locked, so an app offers the right editor.
+    edit_kind: str | None = None
+    lockable: bool = False
     # Open-Meteo weather is CC BY 4.0: clients show this wherever they show the
     # finding. None when the data needs no credit.
     attribution: AttributionOut | None = None
@@ -1600,6 +1604,150 @@ def api_remove_trip_traveler(trip_id: str, traveler_id: int,
     return Response(status_code=204)
 
 
+# --------------------------------------------------------------------- trip delete, shares, owner (5.1)
+# YONDER-409: some people never sign in to the web, so the apps delete a trip,
+# share it and give an ownerless trip its owner. The rules are the web's
+# (share_trip, unshare_trip, assign_owner, delete_trip); there are no MCP tools
+# for these (owner, 2026-11-25: too risky for an agent). A stranger always gets
+# 404, so a trip's existence never leaks.
+def _is_trip_manager(user, trip) -> bool:
+    """The trip's owner, or an admin for an ownerless trip (D-211): the only
+    people who share, unshare or delete it."""
+    return bool((trip.owner_id and trip.owner_id == user.id)
+                or (user.is_admin and trip.owner_id is None))
+
+
+class ShareOut(BaseModel):
+    user_id: str
+    username: str
+
+
+class TripSharesOut(BaseModel):
+    can_share: bool = Field(description="Whether you may add or remove shares.")
+    owner: str | None = Field(None, description="The owner's username; null when ownerless.")
+    shares: list[ShareOut] = Field(description="View-only shares (D-122).")
+    travellers: list[ShareOut] = Field(description="Accounts on the roster: full access "
+                                                   "already, so never shared.")
+    choices: list[ShareOut] = Field(description="Who you can share with; empty unless "
+                                                "`can_share`.")
+
+
+class ShareIn(BaseModel):
+    user_id: str
+
+
+class OwnerIn(BaseModel):
+    user_id: str
+
+
+def _shares_out(session: Session, trip, user) -> TripSharesOut:
+    """The web's Sharing panel (`_sharing_context`) for the apps."""
+    from app import demo
+    from app.models import TripMember, TripTraveler
+    member_ids = {m.user_id for m in session.query(TripMember).filter_by(trip_id=trip.id)}
+    roster = {r.traveler_id for r in session.query(TripTraveler).filter_by(trip_id=trip.id)}
+    travellers = (session.query(User).filter(User.traveler_id.in_(roster)).all()
+                  if roster else [])
+    traveller_ids = {u.id for u in travellers}
+    owner = session.get(User, trip.owner_id) if trip.owner_id else None
+    can_share = _is_trip_manager(user, trip) and not demo.read_only()
+    choices = ([u for u in session.query(User).order_by(User.username).all()
+                if u.id != trip.owner_id and u.id not in traveller_ids
+                and u.id not in member_ids and u.is_active] if can_share else [])
+
+    def out(users):
+        return [ShareOut(user_id=u.id, username=u.username) for u in users]
+
+    members = sorted((u for u in (session.get(User, i) for i in member_ids) if u),
+                     key=lambda u: u.username)
+    return TripSharesOut(can_share=can_share, owner=owner.username if owner else None,
+                         shares=out(members), travellers=out(travellers),
+                         choices=out(choices))
+
+
+def _require_manager(session: Session, user, trip_id: str, what: str):
+    trip = scope.require_trip(session, user, trip_id)
+    if not _is_trip_manager(user, trip):
+        raise HTTPException(status_code=403, detail=f"Only the trip's owner can {what}.")
+    return trip
+
+
+@router.get("/trips/{trip_id}/shares", response_model=TripSharesOut)
+def api_trip_shares(trip_id: str, user=Depends(authn.current_user),
+                    session: Session = Depends(get_session)):
+    """Who can see this trip (YONDER-409): its view-only shares, the accounts
+    travelling on it, and (for the owner) who it can be shared with. Anyone who
+    can see the trip can read this, as on the web."""
+    trip = scope.require_trip(session, user, trip_id)
+    return _shares_out(session, trip, user)
+
+
+@router.post("/trips/{trip_id}/shares", response_model=TripSharesOut, status_code=201)
+def api_share_trip(trip_id: str, body: ShareIn, user=Depends(authn.current_user),
+                   session: Session = Depends(get_session)):
+    """Share the trip, view-only (D-122), with one account. Owner only, or an
+    admin for an ownerless trip (D-211). Sharing with the owner, a traveller or
+    someone already shared is a no-op."""
+    from app.models import TripMember
+    trip = _require_manager(session, user, trip_id, "share it")
+    target = session.get(User, body.user_id)
+    if target is None or not target.is_active:
+        raise HTTPException(status_code=422, detail="user_id: pick an active user")
+    if (target.id != trip.owner_id and session.query(TripMember)
+            .filter_by(trip_id=trip.id, user_id=target.id).count() == 0):
+        session.add(TripMember(trip_id=trip.id, user_id=target.id))
+        session.commit()
+    return _shares_out(session, trip, user)
+
+
+@router.delete("/trips/{trip_id}/shares/{user_id}", status_code=204)
+def api_unshare_trip(trip_id: str, user_id: str, user=Depends(authn.current_user),
+                     session: Session = Depends(get_session)):
+    """Remove one view-only share. Owner only, or an admin for an ownerless
+    trip (D-211). Idempotent."""
+    from app.models import TripMember
+    trip = _require_manager(session, user, trip_id, "change sharing")
+    session.query(TripMember).filter_by(trip_id=trip.id, user_id=user_id).delete()
+    session.commit()
+    return Response(status_code=204)
+
+
+@router.put("/trips/{trip_id}/owner", response_model=TripSummary)
+def api_assign_trip_owner(trip_id: str, body: OwnerIn, user=Depends(authn.current_user),
+                          session: Session = Depends(get_session)):
+    """Give an ownerless trip its owner, as the web does (admin only,
+    YONDER-165). Changing an existing owner isn't offered: 409."""
+    trip = scope.require_trip(session, user, trip_id)
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Only an admin can assign a trip's owner.")
+    if trip.owner_id is not None:
+        raise HTTPException(status_code=409, detail="This trip already has an owner.")
+    target = session.get(User, body.user_id)
+    if target is None or not target.is_active:
+        raise HTTPException(status_code=422, detail="user_id: pick an active user")
+    trip.owner_id = target.id
+    session.commit()
+    log.info("trip %s assigned to owner %s by admin %s", trip.id, target.username,
+             user.username)
+    return _trip_summary(session, trip, user)
+
+
+@router.delete("/trips/{trip_id}", status_code=204)
+def api_delete_trip(trip_id: str, user=Depends(authn.current_user),
+                    session: Session = Depends(get_session)):
+    """Delete a trip and everything that exists only for it, as the web does
+    (app/trips/purge.py): captures and journal entries are kept and unlinked
+    (house rule 3; D-15/D-196 keep a capture for its trip's life plus 12
+    months). Owner only, or an admin for an ownerless trip (D-211); someone
+    travelling on it can't delete it from the apps."""
+    from app.trips.purge import purge_trip
+    trip = _require_manager(session, user, trip_id, "delete it")
+    purge_trip(session, trip)
+    session.commit()
+    log.info("trip %s deleted over the API by %s", trip_id, user.username)
+    return Response(status_code=204)
+
+
 def _activity_type_or_400(atype: str):
     from app.trips import types as at
     t = at.get_type(atype)
@@ -1962,10 +2110,12 @@ MAX_ITEMS = 200
 
 def _finding_out(f: DiscoveryFinding) -> FindingOut:
     from discover import attribution, policy
+    from app.trips.routes import finding_edit_kind
     return FindingOut(id=f.id, topic=f.topic, place_key=f.place_key, body_md=f.body_md,
                       data=f.data, confidence=f.confidence, status=f.status,
                       sources=f.sources, locked=policy.is_locked(f),
                       external=policy.is_external(f), agent=policy.agent_label(f),
+                      edit_kind=finding_edit_kind(f), lockable=policy.is_lockable(f.topic),
                       attribution=attribution.for_finding(f.resolver))
 
 
@@ -2750,6 +2900,139 @@ def api_save_finding(trip_id: str, body: FindingIn, request: Request,
     token = authz[7:].strip() if authz[:7].lower() == "bearer " else ""
     return save_research_finding(session, user, trip_id, body,
                                  agent=oauth.credential_label(session, token))
+
+
+# ------------------------------------------------------------- Discover controls from the apps (5.1)
+# YONDER-411: what the web's Discover tab does to a person's OWN findings and
+# rows (4.1: Discover is per person), for the apps. Edit access to the trip, as
+# on the web (a view-only share can't run Discover, so it has none); someone
+# else's finding or row reads as missing (404), whoever asks. No MCP tools:
+# an agent already saves research as drafts (save_research), and editing,
+# locking and hiding stay the person's.
+class RateIn(BaseModel):
+    base: str = Field(description="An ISO 4217 code, e.g. EUR.")
+    per: float = Field(gt=0, description="Units of the finding's currency per 1 `base`.")
+
+
+class FindingEditIn(BaseModel):
+    """Send the one field `edit` names in the finding's `edit_kind`: `body`
+    (markdown), `summary` (food/events: the city summary), `languages` (codes
+    from the vetted list) or `rates` (currency)."""
+    model_config = ConfigDict(extra="forbid")
+    body: str | None = Field(None, max_length=50_000)
+    summary: str | None = Field(None, max_length=20_000)
+    languages: list[str] | None = Field(None, max_length=20)
+    rates: list[RateIn] | None = Field(None, max_length=20)
+
+
+class LockIn(BaseModel):
+    locked: bool = True
+
+
+class HideIn(BaseModel):
+    hidden: bool = True
+    reason: str | None = Field(None, description="not_my_thing (default), closed or "
+                                                 "been_there. Only not_my_thing tells "
+                                                 "agents it's a dislike.")
+
+
+def _own_finding(session: Session, user, trip_id: str, fid: str) -> DiscoveryFinding:
+    scope.require_trip(session, user, trip_id, edit=True)
+    f = session.get(DiscoveryFinding, fid)
+    if f is None or f.trip_id != trip_id or f.user_id != user.id:
+        raise HTTPException(status_code=404, detail="finding not found")
+    return f
+
+
+@router.patch("/trips/{trip_id}/findings/{fid}", response_model=FindingOut)
+def api_edit_finding(trip_id: str, fid: str, body: FindingEditIn,
+                     user=Depends(authn.current_user), session: Session = Depends(get_session)):
+    """Edit one of your findings, as the web's editor does. Which field it takes
+    depends on the topic (see `FindingEditIn`). Editing marks it yours: on a
+    lockable topic (plugs, visa, languages) it's then locked, so neither a
+    Discover run nor an agent overwrites it."""
+    from app.trips.routes import apply_finding_edit, finding_edit_kind
+    f = _own_finding(session, user, trip_id, fid)
+    kind = finding_edit_kind(f)
+    sent = {k for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+    if sent != {kind}:
+        raise HTTPException(status_code=422,
+                            detail=f"This finding is edited with `{kind}` only.")
+    if kind == "languages":
+        from discover import langdata
+        from discover.resolvers.language import supported_languages
+        known = {c for c, _ in supported_languages(langdata.phrasebook(session))}
+        bad = [c for c in body.languages if c not in known]
+        if bad:
+            raise HTTPException(status_code=422,
+                                detail=f"languages: not supported: {', '.join(bad)}")
+    rates = body.rates or []
+    apply_finding_edit(session, f, body=(body.summary if kind == "summary" else body.body) or "",
+                       langs=body.languages or [],
+                       cur_base=[r.base for r in rates], cur_rate=[str(r.per) for r in rates])
+    session.commit()
+    return _finding_out(f)
+
+
+@router.post("/trips/{trip_id}/findings/{fid}/lock", response_model=FindingOut)
+def api_lock_finding(trip_id: str, fid: str, body: LockIn,
+                     user=Depends(authn.current_user), session: Session = Depends(get_session)):
+    """Lock (approve) or unlock one of your findings on a lockable topic (plugs,
+    visa, languages). Locked, neither a Discover run nor an agent overwrites it;
+    unlocked, it's a draft again and the next run may refresh it. Other topics
+    are refreshed on every run: 422."""
+    from discover import policy
+    f = _own_finding(session, user, trip_id, fid)
+    if not policy.is_lockable(f.topic):
+        raise HTTPException(status_code=422,
+                            detail="This topic can't be locked: it's refreshed on every run.")
+    f.status = "approved" if body.locked else "draft"
+    session.commit()
+    return _finding_out(f)
+
+
+@router.post("/trips/{trip_id}/findings/{fid}/rerun", response_model=FindingOut)
+def api_rerun_finding(trip_id: str, fid: str, user=Depends(authn.current_user),
+                      session: Session = Depends(get_session)):
+    """Regenerate one of your findings now, as the web's per-topic re-run does:
+    live topics (weather, currency) are fetched again and a manual edit is
+    replaced. It runs before this returns, as on the web. Not for an ended trip
+    (D-157), languages or AI research (a person's pick or an agent's): 409."""
+    from discover.runner import TRIP_ENDED_MESSAGE, rerun_finding, trip_has_ended
+    from app.trips import routes as tr
+    f = _own_finding(session, user, trip_id, fid)
+    if trip_has_ended(session.get(Trip, trip_id)):
+        raise HTTPException(status_code=409, detail=TRIP_ENDED_MESSAGE)
+    if f.topic.startswith("language") or f.topic == "research":
+        raise HTTPException(status_code=409, detail="This finding can't be re-run.")
+    rerun_finding(session, f, resolve_airport=tr._airport_resolver(), geocoder=tr._photon(),
+                  resolvers=tr._resolvers(),
+                  base_currencies=tr._base_currencies(tr._traveler_of(session, user)))
+    session.refresh(f)
+    return _finding_out(f)
+
+
+@router.post("/trips/{trip_id}/discovery-items/{item_id}/hide", response_model=DiscoveryItemOut)
+def api_hide_discovery_item(trip_id: str, item_id: str, body: HideIn,
+                            user=Depends(authn.current_user),
+                            session: Session = Depends(get_session)):
+    """Hide one of your Discover rows (or bring it back with `hidden: false`).
+    Hidden rows stay hidden when Discover or an agent refreshes the city; "not
+    my thing" is what agents read as a dislike (`not_my_thing` on your profile)."""
+    from app.models import DiscoveryItem
+    from discover import items as disc_items
+    scope.require_trip(session, user, trip_id, edit=True)
+    i = session.get(DiscoveryItem, item_id)
+    if i is None or i.trip_id != trip_id or i.user_id != user.id:
+        raise HTTPException(status_code=404, detail="item not found")
+    if body.reason is not None and body.reason not in dict(disc_items.HIDE_REASONS):
+        raise HTTPException(status_code=422, detail="reason: not a known choice")
+    if body.hidden:
+        disc_items.hide(i, body.reason)
+    else:
+        disc_items.unhide(i)
+    session.commit()
+    return DiscoveryItemOut(**disc_items.item_dict(i))
 
 
 # --------------------------------------------------------------------------- journal (SPEC-6)

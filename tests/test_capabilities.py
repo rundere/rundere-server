@@ -65,6 +65,17 @@ if DEPS:
                              # trip_packing_controls (YONDER-411)
                              ("put", "/api/v1/trips/none/packing/bags"),
                              ("put", "/api/v1/trips/none/packing/templates"),
+                             # discover_controls (YONDER-411)
+                             ("patch", "/api/v1/trips/none/findings/none"),
+                             ("post", "/api/v1/trips/none/findings/none/lock"),
+                             ("post", "/api/v1/trips/none/findings/none/rerun"),
+                             ("post", "/api/v1/trips/none/discovery-items/none/hide"),
+                             # trip_manage (YONDER-409)
+                             ("delete", "/api/v1/trips/none"),
+                             ("get", "/api/v1/trips/none/shares"),
+                             ("post", "/api/v1/trips/none/shares"),
+                             ("delete", "/api/v1/trips/none/shares/none"),
+                             ("put", "/api/v1/trips/none/owner"),
                              # my_profiles, my_inventory (YONDER-408)
                              ("get", "/api/v1/me/discovery-profile/editor"),
                              ("patch", "/api/v1/me/discovery-profile"),
