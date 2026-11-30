@@ -249,6 +249,10 @@ class User(Base):
     # to link it. Never linked by itself (D-204). Soft link, no foreign key.
     requested_traveler_id: Mapped[int | None] = mapped_column(Integer, index=True)
     link_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # D-256: the trip-map kinds this person turned off (app/trips/trip_map.py
+    # KINDS), the same on every trip, device and app. What's hidden, not what's
+    # shown, so a kind added later starts out shown. NULL = everything shown.
+    trip_map_hidden: Mapped[list | None] = mapped_column(JsonCol)
 
 
 class UserIntegration(Base):

@@ -4250,3 +4250,96 @@ def api_delete_budget_item(trip_id: str, item_id: str, user=Depends(authn.curren
     expenses_svc.delete_budget(session, _budget_or_404(session, trip.id, item_id, user))
     session.commit()
     return None
+
+
+# ------------------------------------------------------------------ trip map (D-256)
+
+class MapKindOut(BaseModel):
+    key: str                    # flights | stays | activities | travel
+    label: str
+    colour: str                 # "#rrggbb", the PDF map's colour for the kind
+
+
+class MapPinOut(BaseModel):
+    lat: float
+    lon: float
+    role: str                   # from | to | via | place
+    label: str = ""             # an airport code on flights, else the place's label
+
+
+class MapLineOut(BaseModel):
+    points: list[list[float]]   # [lat, lon] pairs, decoded; longitudes never jump 180°+
+    dashed: bool = False        # a straight stand-in, not a routed road
+
+
+class MapFeatureOut(BaseModel):
+    id: str
+    type: str
+    type_label: str
+    kind: str
+    title: str
+    subtitle: str | None = None
+    starts_at: str | None = None
+    ends_at: str | None = None
+    colour: str
+    pins: list[MapPinOut]
+    line: MapLineOut | None = None
+
+
+class MapUnplacedOut(BaseModel):
+    id: str
+    type: str
+    type_label: str
+    kind: str
+    title: str
+    subtitle: str | None = None
+    starts_at: str | None = None
+    ends_at: str | None = None
+    no_date: bool               # Unscheduled (D-210); drawn too if it has a pin
+    no_pin: bool                # nothing to put on the map
+
+
+class TripMapOut(BaseModel):
+    trip_id: str
+    kinds: list[MapKindOut]
+    hidden: list[str]           # the caller's own choice, the same on every trip
+    features: list[MapFeatureOut]
+    unplaced: list[MapUnplacedOut]
+
+
+class MapFiltersIn(BaseModel):
+    hidden: list[str] = []
+
+
+class MapFiltersOut(BaseModel):
+    hidden: list[str]
+
+
+@router.get("/trips/{trip_id}/map", response_model=TripMapOut)
+def api_trip_map(trip_id: str, user=Depends(authn.current_user),
+                 session: Session = Depends(get_session)):
+    """The trip's timeline as map data (SPEC-8 §17, D-256): flights as arcs,
+    travel as lines, places as pins, from the pins already stored (nothing is
+    looked up). `unplaced` is the side panel: items with no date or no pin.
+    `hidden` is the caller's saved filter; the app hides those kinds itself.
+    Anyone who can view the trip may read it, a view-only share included."""
+    from app.trips import trip_map
+    trip = scope.require_trip(session, user, trip_id)       # 404 if not visible
+    return trip_map.trip_map(session, trip, user)
+
+
+@router.put("/me/trip-map-filters", response_model=MapFiltersOut)
+def api_put_trip_map_filters(body: MapFiltersIn, user=Depends(authn.current_user),
+                             session: Session = Depends(get_session)):
+    """Save which trip-map kinds you turned off (D-256): the same on every trip,
+    device and app. Send the whole list; [] shows everything."""
+    from app.trips import trip_map
+    unknown = sorted(set(body.hidden) - trip_map.KIND_KEYS)
+    if unknown:
+        raise HTTPException(status_code=422,
+                            detail=f"hidden: unknown kind {', '.join(unknown)}; "
+                                   f"use {', '.join(k for k, _, _ in trip_map.KINDS)}")
+    me = session.get(User, user.id)
+    me.trip_map_hidden = trip_map.clean_hidden(body.hidden) or None
+    session.commit()
+    return MapFiltersOut(hidden=trip_map.clean_hidden(me.trip_map_hidden))
