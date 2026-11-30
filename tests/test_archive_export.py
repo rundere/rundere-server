@@ -307,7 +307,8 @@ if DEPS:
             assert other.encode() not in blob, other
         account = _json(zf, "profile/account.json")
         assert set(account) == {"username", "email", "sign_in", "created_at", "is_admin",
-                                "support_access", "theme", "scenery", "account_log"}
+                                "support_access", "theme", "scenery", "trip_map_hidden",
+                                "account_log"}
         assert account["sign_in"] == "local" and version == 0
 
     # ------------------------------------------------------------------ other people (§4.1)
@@ -1041,9 +1042,13 @@ if DEPS:
         """D-237, D-239: the values as stored, not just the keys."""
         account = _json(_zip_for(_user("sam")), "profile/account.json")
         assert (account["theme"], account["scenery"]) == ("base", True)
+        assert account["trip_map_hidden"] == []                  # D-256: nothing hidden
         account = _json(_zip_for(_user("ben", ui_theme="coast", scenery=False)),
                         "profile/account.json")
         assert (account["theme"], account["scenery"]) == ("coast", False)
+        account = _json(_zip_for(_user("vic", trip_map_hidden=["travel"])),
+                        "profile/account.json")
+        assert account["trip_map_hidden"] == ["travel"]          # D-256
 
     def test_the_confirm_page_never_shows_text_from_the_address_bar(env):
         """Only a known code becomes a message; anything else in `error` is

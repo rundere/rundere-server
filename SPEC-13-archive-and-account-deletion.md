@@ -278,7 +278,8 @@ lists in §2.4 and checked against real output there.
 
 **`profile/account.json`**: username, email, sign-in kind (local, SSO or
 proxy), when the account was made, whether it is an admin, the support-access
-setting (D-211), the theme and scenery choice (D-237, D-239), and the
+setting (D-211), the theme and scenery choice (D-237, D-239), the trip-map
+kinds they turned off (D-256), and the
 person's own account log (action, time, and "you", "an admin" or "the
 server"). The log's `detail` column is left out, because it can name other
 rows.

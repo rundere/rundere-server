@@ -736,7 +736,8 @@ pass the guardrails: no migration and no app release.
   it before and after sign-in) returns `capabilities`, a list of stable lowercase
   names from `app/capabilities.py`: `trip_pdf_flags`, `release_notes`,
   `places_suggest`, `places_lists`, `themes`, `theme_scene_png`, `trip_create`
-  (`POST /trips`), `trip_roster` (`/trips/{id}/travelers`), and where the
+  (`POST /trips`), `trip_roster` (`/trips/{id}/travelers`), `trip_map`
+  (`/trips/{id}/map`, §17), and where the
   web has them, `data_export` and `account_delete`. An app gates a feature on its
   name, not on a 404 or the version. Names are only ever added; an unknown name
   is ignored. A name is absent when the feature doesn't work on that server (no
@@ -775,7 +776,7 @@ model, an API and a screen.
     without change.
   - **Proposed** is new: `proposed_start` and `proposed_end` (ISO local,
     `YYYY-MM-DDTHH:MM`, nullable), plus `proposed_by` (user id) and
-    `proposed_at`. All of it lives in migration 0057 (renumbered if taken),
+    `proposed_at`. All of it lives in migration 0058 (0057 went to the trip map, §17),
     together with `User.day_start_time` (16.3).
 - **There's one proposal per item.** Several items can be proposed for the
   same slot. When two editors move the same item, the last write wins, and the
@@ -1036,8 +1037,67 @@ day.
   `values["when"]`.
 - **Recapture.** It keeps a pending proposal and clears one that now matches.
   Running it twice changes nothing.
-- **Migration.** 0057 adds the proposed columns and `User.day_start_time`,
+- **Migration.** 0058 adds the proposed columns and `User.day_start_time`,
   seeds hotel times for date-only lodging, and leaves undated items untouched.
+
+## 17. The trip map (D-256)
+
+> **Agreed with the owner on 2026-11-24 and 2026-11-25; built in 5.1
+> (YONDER-413).**
+
+A **Map** tab beside Timeline shows the trip's timeline on an interactive map.
+
+- **What's drawn.** Everything comes from the pins already stored on each item
+  (`TripActivity.geo`, app/trips/geo.py). Opening the map never geocodes or
+  routes anything (rule 5). Colours are the PDF's (`maps.KIND_COLOURS`), so the
+  two read the same.
+  - Flights are great-circle arcs between their airports, with a pin at each.
+    An arc over the 180° meridian stays continuous instead of crossing the world.
+  - Road trips follow their stored route line. Other travel (trains, ferries,
+    taxis, car rentals), and a road trip no router answered, is a dashed straight
+    line through its stops, with a pin at each.
+  - Stays, restaurants, tours and events are one pin each.
+  - Selecting a pin or a line shows the item and links to it on the Timeline.
+- **Filters: one toggle per kind, no date filter.**
+  - **Flights**: `flight`.
+  - **Stays**: `lodging`.
+  - **Events & activities**: `event`, `tour` and `dining`. Restaurants stay
+    here rather than getting a fifth toggle (owner, 2026-11-29).
+  - **Road trips & travel**: `drive`, `train`, `taxi`, `carRental` and `cruise`.
+
+  A type added later belongs to exactly one kind.
+- **Remembered per person.** What a person turns off is saved on their account
+  (`users.trip_map_hidden`, the kinds hidden), so every trip, device and app
+  opens the same way. It's separate from the PDF's choices (D-233). Storing what
+  is hidden means a kind added later starts out shown. With sign-in off there is
+  nobody to save for, and the browser keeps the choice instead. The data export
+  (D-241) includes it.
+- **Not on the map: a side panel.** Nothing seems to go missing.
+  - Every item with no date yet (Unscheduled, D-210), drawn on the map too if it
+    has a pin.
+  - Every item with no pin, because it has no place or nothing could be found.
+  - Each is listed once, saying which applies, and follows the kind toggles like
+    the map.
+  - An item located at only one end is drawn as the pin it has and isn't listed.
+  - Notes are never on the map or in the panel.
+- **Who sees what.** Anyone who can view the trip (`can_view_trip`), including a
+  view-only share, sees its map. The map shows what the Timeline shows that
+  person. When proposals arrive (§16), a viewer's map leaves them out exactly as
+  their Timeline does.
+- **No tile server (D-146).** With `TX_MAP_TILE_URL` empty or unreachable, the
+  lines and pins are drawn on a plain background, like the PDF's schematic map.
+  Tiles come through the server's own tile route (D-218); the browser never
+  talks to a tile server.
+- **Apps.**
+  - `GET /api/v1/trips/{id}/map` returns the kinds (key, label, colour), the
+    caller's `hidden` kinds, the drawn `features` and the `unplaced` panel
+    entries. Each feature carries its pins and, for flights and travel, its line
+    as decoded `[lat, lon]` pairs, so an app draws it without a polyline decoder.
+  - `PUT /api/v1/me/trip-map-filters` (`{"hidden": [...]}`) saves the caller's
+    choice. Unknown kinds are a 422.
+  - Capability `trip_map` (D-244).
+  - The iOS and Android contract snapshots are refreshed from the app repos as
+    usual. The app work is tracked in their own projects.
 
 ## Build order
 
@@ -1391,6 +1451,14 @@ day.
   last day the dates alone decide. Choosing a trip to file a capture or a place into
   still goes by dates, so the last day keeps accepting them.
   `nextup.trip_statuses` is the one implementation. Owner-reported bug.
+- **D-256 — The trip map (YONDER-413; owner, 2026-11-24 and 2026-11-25).** A Map tab
+  draws the timeline from its stored pins: flights as arcs, travel along its line,
+  places as pins. It has one toggle per kind (flights, stays, events & activities,
+  road trips & travel), saved per person as the kinds hidden, and a side panel for
+  items with no date or no pin. Viewers of the trip see it. With no tile server it
+  uses a plain background. The apps get `GET /api/v1/trips/{id}/map` and
+  `PUT /api/v1/me/trip-map-filters` (capability `trip_map`). §17 has the detail;
+  `app/trips/trip_map.py` is the one implementation.
 - **D-186 — How per-user connections are built (YONDER-190/192; accepted by the
   owner 2026-10-12).**
   - *Airports:* the bundled table is mwgg/Airports (MIT, with time zones;

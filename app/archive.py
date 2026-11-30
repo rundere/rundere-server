@@ -130,6 +130,8 @@ def account_section(session: Session, user: User) -> dict:
         # The look they chose (D-237, D-239). A package's id, as stored.
         "theme": _s(user.ui_theme) or "base",
         "scenery": bool(user.scenery),
+        # The trip-map kinds they turned off (D-256).
+        "trip_map_hidden": list(user.trip_map_hidden or []),
         # Action and time only: `detail` can name other rows, so it stays out.
         "account_log": [{"action": e.action, "at": _z(e.at), "by": by(e.actor_id)}
                         for e in events],

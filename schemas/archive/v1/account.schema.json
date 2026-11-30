@@ -13,6 +13,7 @@
     "support_access",
     "theme",
     "scenery",
+    "trip_map_hidden",
     "account_log"
   ],
   "properties": {
@@ -67,6 +68,13 @@
     },
     "scenery": {
       "type": "boolean"
+    },
+    "trip_map_hidden": {
+      "description": "Trip-map kinds the person turned off (D-256).",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     },
     "account_log": {
       "type": "array",

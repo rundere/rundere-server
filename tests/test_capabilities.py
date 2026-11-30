@@ -62,6 +62,9 @@ if DEPS:
                              ("get", "/api/v1/trips/none/travelers"),
                              ("post", "/api/v1/trips/none/travelers"),
                              ("delete", "/api/v1/trips/none/travelers/none"),
+                             # trip_map (D-256)
+                             ("get", "/api/v1/trips/none/map"),
+                             ("put", "/api/v1/me/trip-map-filters"),
                              # trip_packing_controls (YONDER-411)
                              ("put", "/api/v1/trips/none/packing/bags"),
                              ("put", "/api/v1/trips/none/packing/templates"),
