@@ -444,6 +444,7 @@ def account_revoke_token(token_id: str, user: User = Depends(authn.current_user)
 @router.post("/account/appearance")
 def account_set_appearance(ui_theme: str = Form(""), scenery: str = Form(""),
                            theme_every: str = Form(""),
+                           theme_fallback: str | None = Form(None),
                            user: User = Depends(authn.first_party_user),
                            session: Session = Depends(get_session)):
     """Your own theme and scenery switch (D-237, D-239), the web's twin of
@@ -459,6 +460,8 @@ def account_set_appearance(ui_theme: str = Form(""), scenery: str = Form(""),
     user.ui_theme = ui_theme
     if theme_every in themes.EVERY:
         user.theme_every = theme_every
+    if theme_fallback is not None:        # D-259: Match my next trip's "Otherwise"
+        user.theme_fallback = theme_fallback if themes.is_fallback(theme_fallback) else None
     user.scenery = scenery == "1"
     session.commit()
     return RedirectResponse("/account?msg=Appearance+saved#appearance", status_code=303)

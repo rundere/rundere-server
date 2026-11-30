@@ -56,7 +56,8 @@ def test_no_travel_theme_means_no_rotation(monkeypatch):
 
 def test_modes_are_never_theme_ids():
     assert not set(themes.MODES) & set(themes.ids())
-    assert themes.is_choice("random") and not themes.is_choice("next-trip")
+    assert themes.is_choice("random") and themes.is_choice("next-trip")
+    assert themes.is_fallback("random") and not themes.is_fallback("next-trip")
     assert not themes.is_choice("boats")
 
 
@@ -143,7 +144,7 @@ if DEPS:
         bad = TestClient(app).patch("/api/v1/auth/me", headers=h, json={"theme_every": "hour"})
         assert bad.status_code == 422
         assert TestClient(app).patch("/api/v1/auth/me", headers=h,
-                                     json={"ui_theme": "next-trip"}).status_code == 422
+                                     json={"ui_theme": "next_trip"}).status_code == 422
         caps = TestClient(app).get("/api/v1/auth/methods").json()["capabilities"]
         assert "theme_surprise" in caps
 

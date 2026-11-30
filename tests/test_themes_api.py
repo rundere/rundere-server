@@ -81,7 +81,7 @@ if DEPS:
     def test_unknown_theme_rejected():
         u = _mk_user("theme-unknown")
         client.patch("/api/v1/auth/me", headers=_auth(u), json={"ui_theme": "coast"})
-        for bad in ("jungle", "next-trip", "", "DESERT", "x" * 40):
+        for bad in ("jungle", "next_trip", "", "DESERT", "x" * 40):
             r = client.patch("/api/v1/auth/me", headers=_auth(u), json={"ui_theme": bad})
             assert r.status_code == 422, (bad, r.text)
         assert _stored(u.id)[0] == "coast"

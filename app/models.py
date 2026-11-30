@@ -259,6 +259,9 @@ class User(Base):
                                           server_default="base")
     # D-257: how often Surprise me (`ui_theme = random`) moves on: day | week.
     theme_every: Mapped[str] = mapped_column(String(8), default="day", server_default="day")
+    # D-259: the person's own theme (an id or "random") when Match my next trip
+    # finds no trip to decide. NULL = the server's default (D-258).
+    theme_fallback: Mapped[str | None] = mapped_column(String(32))
     scenery: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
     # D-242: set while the account waits to be deleted (the pending marker). The
     # account is locked from the moment it is set; the request itself is the
@@ -551,6 +554,12 @@ class Trip(Base):
     # SPEC-10 (D-176): the ISO-4217 currency the trip's expense balances are shown
     # in. NULL = not chosen yet; the first expense's currency is used and saved.
     expense_currency: Mapped[str | None] = mapped_column(String(3))
+    # D-259 Match my next trip: the trip's own theme (an editor's override, NULL =
+    # use the proposal), and the theme the local model proposed from its
+    # destinations and months, with the fingerprint of what it was made from.
+    theme: Mapped[str | None] = mapped_column(String(32))
+    theme_suggestion: Mapped[str | None] = mapped_column(String(32))
+    theme_suggestion_key: Mapped[str | None] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now)

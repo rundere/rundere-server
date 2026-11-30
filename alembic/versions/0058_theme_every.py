@@ -6,7 +6,7 @@
 The server's default theme for new accounts (D-258) is a `server_settings` row
 (`appearance.default_theme`), so it needs no column.
 
-SPEC-8 §16 planned 0058 for proposed times (YONDER-406); they now take 0059.
+SPEC-8 §16 planned 0058 for proposed times (YONDER-406); they now take 0060.
 
 Revision ID: 0058
 Revises: 0057

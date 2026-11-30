@@ -132,6 +132,8 @@ def account_section(session: Session, user: User) -> dict:
         "scenery": bool(user.scenery),
         # How often Surprise me moves on (D-257); `theme` is then "random".
         "theme_every": _s(user.theme_every) or "day",
+        # Match my next trip's theme for when no trip decides (D-259).
+        "theme_fallback": _s(user.theme_fallback),
         # The trip-map kinds they turned off (D-256).
         "trip_map_hidden": list(user.trip_map_hidden or []),
         # Action and time only: `detail` can name other rows, so it stays out.
@@ -439,6 +441,8 @@ def trip_section(session: Session, user: User, trip: Trip) -> dict:
         # A shared trip's file is a header: the rest of the trip isn't theirs.
         "notes": _s(trip.notes) if owned else None,
         "expense_currency": _s(trip.expense_currency) if owned else None,
+        # The trip's own theme (D-259); the model's proposal is derived, so left out.
+        "theme": _s(trip.theme) if owned else None,
         "source": trip.source if owned else None,
         "created_at": _z(trip.created_at) if owned else None,
         "updated_at": _z(trip.updated_at) if owned else None,

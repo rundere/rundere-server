@@ -23,6 +23,18 @@
         <label>Notes</label>
         <textarea class="input" name="notes" rows="3" placeholder="High level notes about this trip">{{ form.notes }}</textarea>
       </div>
+      {# D-259 Match my next trip: the trip's own theme overrides what the local
+         model proposed from its destinations and time of year. Edit only. #}
+      {% if theme_options %}
+      <div class="field">
+        <label for="trip-theme">Theme</label>
+        <select class="input" id="trip-theme" name="theme">
+          <option value=""{% if not form.theme %} selected{% endif %}>{% if suggestion %}As proposed ({{ suggestion }}){% else %}As proposed (none yet){% endif %}</option>
+          {% for t in theme_options %}<option value="{{ t.id }}"{% if form.theme == t.id %} selected{% endif %}>{{ t.name }}</option>{% endfor %}
+        </select>
+        <p class="hint">For anyone using Match my next trip. The theme is proposed from the destination and the time of year; choose another to suit the trip.</p>
+      </div>
+      {% endif %}
       {# AdventureLog is an optional extra (SPEC-8 D-146): only for people who
          connected it, or a trip that's already linked (so saving keeps the link). #}
       {% if show_al or form.collection_id %}
