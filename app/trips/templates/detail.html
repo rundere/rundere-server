@@ -65,6 +65,7 @@
   <nav class="yn-tabs" role="tablist" aria-label="Trip sections">
     <button type="button" role="tab" class="yn-tab" data-tab="travellers" data-action="tab">Travellers</button>
     <button type="button" role="tab" class="yn-tab" data-tab="timeline" data-action="tab">Timeline</button>
+    <button type="button" role="tab" class="yn-tab" data-tab="map" data-action="tab">Map</button>
     {# D-199: a viewer gets the timeline and map only. Discover, packing, costs,
        journals and captures belong to the people travelling (owner, 2026-10-14). #}
     {% if not view_only %}
@@ -148,7 +149,7 @@
        day with an 8px node per item; the next moment's node is lit (D-172). #}
     <div class="card blueprint bp-daycard yn-tl">
       {% for act in day.activities %}
-      <details class="bp-act{% if act.id == next_activity_id %} is-next{% endif %}">
+      <details class="bp-act{% if act.id == next_activity_id %} is-next{% endif %}" id="act-{{ act.id }}">
         <summary class="yn-actrow">
           <span class="yn-tl-node" aria-hidden="true"></span>{% if act.id == next_activity_id %}<span class="sr-only">Next up: </span>{% endif %}
           <span class="tag tag-chip bp-typetag">{{ icon('plane' if act.type == 'flight' else 'home' if act.type == 'lodging' else 'pin', 14) }}{{ act.type_label }}</span>
@@ -206,6 +207,35 @@
   </div>
 {% endif %}
 </div>
+</section>
+</div>
+
+{# SPEC-8 §17, D-256: the timeline on a map, for everyone who can see the trip.
+   trip_map.js fetches the data the first time the tab is shown; with no tile
+   server the lines and pins sit on a plain background (D-146). #}
+<div class="yn-tabpanel" role="tabpanel" data-tab="map">
+<section class="yn-sec" id="sec-map">
+  <div class="tm-head">
+    <h2 class="bp-h2">Map</h2>
+    <div class="tm-kinds" role="group" aria-label="Show on the map">
+      {% for k in trip_map.kinds %}
+      <label class="tm-kind"><input type="checkbox" data-map-kind="{{ k.key }}"{% if k.on %} checked{% endif %}>
+        <span class="tm-swatch" style="background:{{ k.colour }}" aria-hidden="true"></span>{{ k.label }}</label>
+      {% endfor %}
+    </div>
+  </div>
+  <div class="tm-body">
+    <div class="tm-map" id="trip-map"
+         data-url="/trips/{{ trip.id }}/map.json"
+         data-tiles="{{ trip_map.tiles }}" data-attribution="{{ trip_map.attribution }}"
+         {% if trip_map.saves %}data-save="/trips/settings/map-filters"{% endif %}></div>
+    <aside class="tm-side" aria-labelledby="tm-side-h">
+      <h3 class="tm-side-h" id="tm-side-h">Not on the map</h3>
+      <p class="tm-side-empty bp-muted" id="tm-side-empty">Everything with a date has a pin.</p>
+      <ul class="tm-side-list" id="tm-side-list"></ul>
+    </aside>
+  </div>
+  <p class="pl-map-status" id="tm-status" role="status"></p>
 </section>
 </div>
 
@@ -311,5 +341,8 @@
 </div>
 {% endif %}
 
+<link rel="stylesheet" href="{{ asset('/review/static/vendor/leaflet/leaflet.css') }}">
+<script src="{{ asset('/review/static/vendor/leaflet/leaflet.js') }}" defer></script>
 <script src="{{ asset('/trips/static/trip_detail.js') }}" defer></script>
+<script src="{{ asset('/trips/static/trip_map.js') }}" defer></script>
 {% endblock %}

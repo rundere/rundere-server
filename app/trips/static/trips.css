@@ -861,3 +861,40 @@ details.yn-finding[open] > summary .yn-finding-caret { transform: rotate(90deg);
   .yn-cuisine-row { grid-template-columns: 1fr 1fr 1fr; }
   .yn-cuisine-name { grid-column: 1 / -1; font-weight: 500; }
 }
+
+/* The Map tab (SPEC-8 §17, D-256): the toggles, the map and the side panel for
+   items with no date or no pin. Leaflet draws into .tm-canvas, a child of
+   #trip-map, like the Places Map lens. */
+.tm-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px 16px; margin-bottom: 10px; }
+.tm-kinds { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.tm-kind { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
+.tm-swatch { width: 12px; height: 12px; border-radius: 50%; flex: none;
+  box-shadow: 0 0 0 2px var(--surface); }
+.tm-body { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 12px; }
+.tm-map { height: min(70vh, 620px); min-height: 320px; border: 1px solid var(--line);
+  border-radius: var(--r); background: var(--surface-sunk); position: relative;
+  overflow: hidden; z-index: 0; }
+.tm-canvas { width: 100%; height: 100%; border-radius: inherit; }
+/* No tile server (D-146): a plain background with a faint grid, like the PDF's
+   schematic map, so the lines and pins still read. */
+.tm-plain .leaflet-container { background:
+  linear-gradient(var(--line) 1px, transparent 1px) 0 0 / 48px 48px,
+  linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 48px 48px,
+  var(--surface-sunk); }
+.tm-side { border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px;
+  max-height: min(70vh, 620px); overflow: auto; background: var(--surface); }
+.tm-side-h { font-size: 14px; margin: 0 0 6px; }
+.tm-side-empty { font-size: 13px; margin: 0; }
+.tm-side-list { list-style: none; margin: 0; padding: 0; }
+.tm-side-item { padding: 8px 0; border-top: 1px solid var(--line); }
+.tm-side-item:first-child { border-top: 0; }
+.tm-side-title { font-weight: 500; }
+.tm-side-meta, .tm-pop-meta, .tm-pop-sub { font-size: 13px; color: var(--ink-3); }
+.tm-to-timeline { display: inline-block; margin-top: 4px; font-size: 13px; }
+.tm-pop { min-width: 160px; }
+@media (max-width: 760px) {
+  .tm-body { grid-template-columns: 1fr; }
+  .tm-map { height: 60vh; }
+  .tm-side { max-height: none; }
+}
