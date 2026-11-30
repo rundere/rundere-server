@@ -66,6 +66,11 @@ class TripSummary(BaseModel):
     # admin (edit through admin sharing) | viewer (a view-only share). `can_edit`
     # stays for older app builds; it is true exactly when my_role isn't viewer.
     my_role: str = "viewer"
+    # D-259 Match my next trip: the trip's own theme (an editor's override, None =
+    # use the proposal) and the theme the local model proposed from its
+    # destinations and months (None until made, or with AI off).
+    theme: str | None = None
+    theme_suggestion: str | None = None
 
 
 class PlaceOut(BaseModel):
@@ -495,6 +500,8 @@ class TripPatch(BaseModel):
     start_date: str | None = None
     end_date: str | None = None
     notes: str | None = None
+    # D-259: a theme id from GET /themes overrides the proposal; "" clears it.
+    theme: str | None = Field(None, max_length=32)
 
 
 class ActivityIn(BaseModel):
@@ -626,7 +633,8 @@ def _trip_summary(session: Session, t: Trip, user) -> TripSummary:
                        end_date=t.end_date, source=t.source, owner_id=t.owner_id,
                        activity_count=n, airports=trip_route_codes(flights, limit=None),
                        notes=t.notes, can_edit=scope.can_edit_trip(session, user, t),
-                       my_role=scope.trip_role(session, user, t) or "viewer")
+                       my_role=scope.trip_role(session, user, t) or "viewer",
+                       theme=t.theme, theme_suggestion=t.theme_suggestion)
 
 
 def _roster_travelers(session: Session, trip_id: str) -> list[TravelerOut]:
@@ -1516,6 +1524,12 @@ def api_update_trip(trip_id: str, body: TripPatch,
         trip.end_date = body.end_date or None
     if body.notes is not None:
         trip.notes = body.notes.strip() or None     # same as the web form (_save_trip_fields)
+    if body.theme is not None:
+        from app import themes, trip_themes
+        if body.theme and not themes.is_known(body.theme):
+            raise HTTPException(422, f"theme: unknown theme {body.theme!r}; see GET /themes")
+        trip.theme = body.theme or None
+        trip_themes.forget()
     session.commit()
     if (trip.start_date, trip.end_date) != dates_before:
         # Re-dated: it may now cover captures waiting for a trip (YONDER-222).

@@ -31,6 +31,7 @@ def current() -> list[str]:
         "trip_preferences",    # trip_preferences on GET /trips/{id}: the roster's combined constraints (D-251)
         "trip_map",            # GET /trips/{id}/map, PUT /me/trip-map-filters (D-256)
         "theme_surprise",      # ui_theme "random" + theme_every on PATCH /auth/me (D-257)
+        "theme_next_trip",     # ui_theme "next-trip", theme_fallback; trips' theme (D-259)
         "trip_packing_controls",  # PUT /trips/{id}/packing/bags and /templates (YONDER-411)
         "discover_controls",   # edit, lock and re-run your findings; hide your Discover rows (YONDER-411)
         "trip_manage",         # DELETE /trips/{id}, /trips/{id}/shares, PUT /trips/{id}/owner (YONDER-409)

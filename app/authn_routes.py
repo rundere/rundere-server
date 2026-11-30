@@ -90,6 +90,9 @@ class UserOut(BaseModel):
     scenery: bool = True
     # D-257: how often Surprise me (ui_theme "random") moves on: day | week.
     theme_every: str = "day"
+    # D-259: with ui_theme "next-trip", the theme (or "random") drawn when no
+    # trip decides. None = the server's default.
+    theme_fallback: str | None = None
 
 
 class TokenOut(BaseModel):
@@ -144,7 +147,8 @@ def _appearance(u: User) -> dict:
     scenery = getattr(u, "scenery", None)
     return {"ui_theme": stored, "resolved_theme": themes.for_account(u),
             "scenery": True if scenery is None else bool(scenery),
-            "theme_every": getattr(u, "theme_every", None) or "day"}
+            "theme_every": getattr(u, "theme_every", None) or "day",
+            "theme_fallback": getattr(u, "theme_fallback", None)}
 
 
 # --------------------------------------------------------------------------- web
@@ -360,12 +364,16 @@ def api_me(user: User = Depends(authn.current_user)):
 class AppearanceBody(BaseModel):
     """Both optional: send only what changes."""
     ui_theme: str | None = Field(None, max_length=32, description=(
-        "A theme id from GET /api/v1/themes (e.g. base, desert), or \"random\" for "
-        "Surprise me (D-257, capability theme_surprise). Unknown ids are rejected "
+        "A theme id from GET /api/v1/themes (e.g. base, desert), \"random\" for "
+        "Surprise me (D-257, capability theme_surprise) or \"next-trip\" for Match "
+        "my next trip (D-259, capability theme_next_trip). Unknown ids are rejected "
         "with 422."))
     scenery: bool | None = Field(None, description="Show the scenery floor (D-239).")
     theme_every: Literal["day", "week"] | None = Field(None, description=(
         "How often Surprise me moves on (D-257)."))
+    theme_fallback: str | None = Field(None, max_length=32, description=(
+        "With Match my next trip: the theme id, or \"random\", drawn when no trip "
+        "decides (D-259). \"\" clears it, so the server's default applies."))
 
 
 @router.patch("/api/v1/auth/me", response_model=UserOut)
@@ -384,10 +392,16 @@ def api_set_appearance(body: AppearanceBody, user: User = Depends(authn.first_pa
     if body.ui_theme is not None:
         if not themes.is_choice(body.ui_theme):
             return JSONResponse({"detail": f"unknown theme {body.ui_theme!r}; see "
-                                 "GET /api/v1/themes, or \"random\""}, status_code=422)
+                                 "GET /api/v1/themes, \"random\" or \"next-trip\""},
+                            status_code=422)
         user.ui_theme = body.ui_theme
     if body.theme_every is not None:
         user.theme_every = body.theme_every
+    if body.theme_fallback is not None:
+        if body.theme_fallback and not themes.is_fallback(body.theme_fallback):
+            return JSONResponse({"detail": f"theme_fallback: unknown theme "
+                                 f"{body.theme_fallback!r}"}, status_code=422)
+        user.theme_fallback = body.theme_fallback or None
     if body.scenery is not None:
         user.scenery = body.scenery
     session.commit()
