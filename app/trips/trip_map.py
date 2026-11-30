@@ -22,7 +22,8 @@ from app.trips import maps
 from app.trips import types as activity_types
 
 # The four toggles (owner, 2026-11-24), in the order shown. Every locatable type
-# belongs to exactly one; dining sits with events & activities (§17).
+# belongs to exactly one; dining sits with events & activities (§17; owner,
+# 2026-11-29: no fifth toggle).
 KINDS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("flights", "Flights", ("flight",)),
     ("stays", "Stays", ("lodging",)),
