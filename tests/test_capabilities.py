@@ -67,7 +67,8 @@ if DEPS:
                              ("get", "/api/v1/trips/none/shares"),
                              ("post", "/api/v1/trips/none/shares"),
                              ("delete", "/api/v1/trips/none/shares/none"),
-                             ("put", "/api/v1/trips/none/owner")):
+                             ("put", "/api/v1/trips/none/owner"),
+                             # my_profiles, my_inventory (YONDER-408)
                              ("get", "/api/v1/me/discovery-profile/editor"),
                              ("patch", "/api/v1/me/discovery-profile"),
                              ("put", "/api/v1/me/discovery-profile"),
