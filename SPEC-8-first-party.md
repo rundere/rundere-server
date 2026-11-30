@@ -1061,8 +1061,8 @@ A **Map** tab beside Timeline shows the trip's timeline on an interactive map.
 - **Filters: one toggle per kind, no date filter.**
   - **Flights**: `flight`.
   - **Stays**: `lodging`.
-  - **Events & activities**: `event`, `tour` and `dining`. The owner named
-    events and activities, and a restaurant is one more place to be.
+  - **Events & activities**: `event`, `tour` and `dining`. Restaurants stay
+    here rather than getting a fifth toggle (owner, 2026-11-29).
   - **Road trips & travel**: `drive`, `train`, `taxi`, `carRental` and `cruise`.
 
   A type added later belongs to exactly one kind.
