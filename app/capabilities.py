@@ -29,6 +29,7 @@ def current() -> list[str]:
         "trip_create",         # POST /trips: the caller owns it and is on its roster (5.0.3)
         "trip_roster",         # GET/POST/DELETE /trips/{id}/travelers (5.0.3)
         "trip_preferences",    # trip_preferences on GET /trips/{id}: the roster's combined constraints (D-251)
+        "discover_controls",   # edit, lock and re-run your findings; hide your Discover rows (YONDER-411)
         "trip_manage",         # DELETE /trips/{id}, /trips/{id}/shares, PUT /trips/{id}/owner (YONDER-409)
         "my_profiles",         # edit your own discovery and packing profiles: /me/discovery-profile, /me/packing-profile (YONDER-408)
         "my_inventory",        # your inventory, bags and packing templates: /me/inventory, /me/bags, /me/packing-templates (YONDER-408)

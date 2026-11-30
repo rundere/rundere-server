@@ -62,6 +62,11 @@ if DEPS:
                              ("get", "/api/v1/trips/none/travelers"),
                              ("post", "/api/v1/trips/none/travelers"),
                              ("delete", "/api/v1/trips/none/travelers/none"),
+                             # discover_controls (YONDER-411)
+                             ("patch", "/api/v1/trips/none/findings/none"),
+                             ("post", "/api/v1/trips/none/findings/none/lock"),
+                             ("post", "/api/v1/trips/none/findings/none/rerun"),
+                             ("post", "/api/v1/trips/none/discovery-items/none/hide"),
                              # trip_manage (YONDER-409)
                              ("delete", "/api/v1/trips/none"),
                              ("get", "/api/v1/trips/none/shares"),
