@@ -51,7 +51,7 @@ if DEPS:
             html = client.get(f"/trips/{tid}").text
             assert 'class="card blueprint bp-daycard yn-tl"' in html
             assert html.count('class="yn-tl-node"') == 3           # one node per item
-            rows = re.findall(r'<details class="bp-act( is-next)?">.*?bp-act-title">([^<]+)<',
+            rows = re.findall(r'<details class="bp-act( is-next)?"[^>]*>.*?bp-act-title">([^<]+)<',
                               html, re.S)
             assert [(lit.strip(), name) for lit, name in rows] == [
                 ("", "TL past dinner"), ("is-next", "TL next tour"), ("", "TL later dinner")]
