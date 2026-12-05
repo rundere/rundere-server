@@ -13,6 +13,7 @@
     "support_access",
     "theme",
     "scenery",
+    "theme_every",
     "trip_map_hidden",
     "account_log"
   ],
@@ -68,6 +69,14 @@
     },
     "scenery": {
       "type": "boolean"
+    },
+    "theme_every": {
+      "description": "How often Surprise me moves on (D-257).",
+      "type": "string",
+      "enum": [
+        "day",
+        "week"
+      ]
     },
     "trip_map_hidden": {
       "description": "Trip-map kinds the person turned off (D-256).",
