@@ -765,6 +765,56 @@ pass the guardrails: no migration and no app release.
   - It's a server setting (`appearance.default_theme`), and Base until an
     admin sets one.
 
+### Match my next trip (D-259)
+
+> **Agreed with the owner on 2026-11-25 and 2026-11-29; built in 5.1
+> (YONDER-417).** It amends D-240: the local model proposes a trip's theme, and
+> there is no keyword-matching step.
+
+- **The mode.** `ui_theme = next-trip`. It's an alternative to Surprise me, not
+  combined with it.
+- **Which trip.** The ongoing trip first, else the very next one by start date
+  (no look-ahead window), among the person's own trips and the ones they travel
+  on (`scope.filing_trip_filter`). A trip only shared with them to view, or one
+  an admin sees through support access (D-211), is never "their" next trip.
+  - "Ongoing" is the Trips list's own rule (D-255), so a trip whose last day is
+    done has stopped counting.
+  - Trips with no start date are skipped.
+- **The trip's theme, in this order:**
+  1. The trip's own theme (`trips.theme`), when someone who can edit the trip
+     chose one. It's an override: a trip to Rio may be proposed as Coast, but on
+     a work trip the person picks Metro.
+  2. The theme the local model proposed (`trips.theme_suggestion`).
+  3. The person's own theme for when no trip decides (`users.theme_fallback`: a
+     theme, or Surprise me).
+  4. The server's default (D-258), then Base.
+- **The proposal.**
+  - The configured model (D-228, under Discover's AI setting: it sees only
+    public place facts) is given the trip's destinations and its months of
+    travel, and the installed travel themes (id, name, description, tags). It
+    must answer with exactly one of those ids. Vail in February may be Winter,
+    and in July Forest.
+  - **Destinations are place-level only.**
+    - The cities of the airports the trip flies into, from the bundled table,
+      leaving out the city it starts from.
+    - Without flights, the city and country of its located stays.
+    - Never people's names, the trip's name or notes, a street address, or
+      anything about the travellers (no stereotype profiles).
+  - It's made in the background, never while a page waits, and kept on the
+    trip with a fingerprint of what it was made from: the destinations, the
+    months and the installed themes. A change to any of them makes a new
+    proposal the next time the trip is looked at. With AI off, or the model
+    unreachable, there is no proposal and the order above moves on (D-146).
+- **Where it's set.**
+  - The trip's edit form has a Theme choice: "As proposed (…)" or any theme.
+  - Account → Appearance has a Match my next trip card, with the "Otherwise"
+    theme.
+  - The apps: `PATCH /api/v1/auth/me` takes `ui_theme: "next-trip"` and
+    `theme_fallback`. `PATCH /api/v1/trips/{id}` takes `theme` (`""` clears
+    it). Trips carry `theme` and `theme_suggestion`. Capability
+    `theme_next_trip` (D-244).
+  - The data export includes `theme_fallback` and each trip's `theme`.
+
 ### What the server can do (D-244) and scenes as PNG (D-245)
 
 - **Capabilities.** `GET /api/v1/auth/methods` (unauthenticated, so an app reads
@@ -772,7 +822,8 @@ pass the guardrails: no migration and no app release.
   names from `app/capabilities.py`: `trip_pdf_flags`, `release_notes`,
   `places_suggest`, `places_lists`, `themes`, `theme_scene_png`, `trip_create`
   (`POST /trips`), `trip_roster` (`/trips/{id}/travelers`), `trip_map`
-  (`/trips/{id}/map`, §17), `theme_surprise` (Surprise me, D-257), and where the
+  (`/trips/{id}/map`, §17), `theme_surprise` (Surprise me, D-257),
+  `theme_next_trip` (Match my next trip, D-259), and where the
   web has them, `data_export` and `account_delete`. An app gates a feature on its
   name, not on a 404 or the version. Names are only ever added; an unknown name
   is ignored. A name is absent when the feature doesn't work on that server (no
@@ -811,8 +862,9 @@ model, an API and a screen.
     without change.
   - **Proposed** is new: `proposed_start` and `proposed_end` (ISO local,
     `YYYY-MM-DDTHH:MM`, nullable), plus `proposed_by` (user id) and
-    `proposed_at`. All of it lives in migration 0059 (0057 went to the trip
-    map, §17, and 0058 to Surprise me, D-257),
+    `proposed_at`. All of it lives in migration 0060 (0057 went to the trip
+    map, §17, 0058 to Surprise me, D-257, and 0059 to Match my next trip,
+    D-259),
     together with `User.day_start_time` (16.3).
 - **There's one proposal per item.** Several items can be proposed for the
   same slot. When two editors move the same item, the last write wins, and the
@@ -1073,7 +1125,7 @@ day.
   `values["when"]`.
 - **Recapture.** It keeps a pending proposal and clears one that now matches.
   Running it twice changes nothing.
-- **Migration.** 0059 adds the proposed columns and `User.day_start_time`,
+- **Migration.** 0060 adds the proposed columns and `User.day_start_time`,
   seeds hotel times for date-only lodging, and leaves undated items untouched.
 
 ## 17. The trip map (D-256)
@@ -1503,6 +1555,12 @@ A **Map** tab beside Timeline shows the trip's timeline on an interactive map.
 - **D-258 — The server's default theme (owner, 2026-11-25).** An admin chooses
   the theme new accounts start with. Existing accounts keep theirs, and a removed
   theme falls back to it. §15.
+- **D-259 — Match my next trip (YONDER-417; owner, 2026-11-25 and 2026-11-29).**
+  `ui_theme = next-trip` draws the ongoing or next trip's theme. That's the
+  trip's own choice, else the theme the local model proposed from its
+  destinations and months (place facts only, made in the background and
+  cached), else the person's `theme_fallback`, then the server default.
+  Amends D-240: no keyword-matching step. §15.
 - **D-186 — How per-user connections are built (YONDER-190/192; accepted by the
   owner 2026-10-12).**
   - *Airports:* the bundled table is mwgg/Airports (MIT, with time zones;

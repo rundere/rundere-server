@@ -62,6 +62,17 @@
               <option value="week"{% if u.theme_every == "week" %} selected{% endif %}>week</option>
             </select>, the same on all your devices.</span>
         </label>
+        {# D-259: Match my next trip, the ongoing or next trip's theme. #}
+        <label class="ap-card ap-surprise">
+          <input type="radio" name="ui_theme" value="next-trip"{% if chosen == "next-trip" %} checked{% endif %}>
+          <span class="ap-name">Match my next trip{% if chosen == "next-trip" %}<span class="ap-on">· now: {{ theme_names.get(current_theme, current_theme) }}</span>{% endif %}</span>
+          <span class="ap-desc">Your ongoing or next trip's theme, proposed from where and when you go. Otherwise
+            <select name="theme_fallback" aria-label="Theme when no trip decides">
+              <option value=""{% if not u.theme_fallback %} selected{% endif %}>the server's default</option>
+              {% for t in themes %}<option value="{{ t.id }}"{% if u.theme_fallback == t.id %} selected{% endif %}>{{ t.name }}</option>{% endfor %}
+              {% if themes|length > 1 %}<option value="random"{% if u.theme_fallback == "random" %} selected{% endif %}>Surprise me</option>{% endif %}
+            </select>.</span>
+        </label>
         {% endif %}
       </fieldset>
       <label class="ap-scenery"><input type="checkbox" name="scenery" value="1"{% if u.scenery %} checked{% endif %}>
@@ -75,6 +86,7 @@
         <select name="default_theme">
           {% for t in themes %}<option value="{{ t.id }}"{% if t.id == default_theme %} selected{% endif %}>{{ t.name }}</option>{% endfor %}
           {% if themes|length > 1 %}<option value="random"{% if default_theme == "random" %} selected{% endif %}>Surprise me</option>{% endif %}
+          <option value="next-trip"{% if default_theme == "next-trip" %} selected{% endif %}>Match my next trip</option>
         </select>
       </label>
       <button class="act" type="submit">Save default</button>

@@ -2756,8 +2756,20 @@ def edit_trip(trip_id: str, request: Request, next: str = "",
         "show_al": _show_al_field(session, request),
         "form": {"name": trip.name, "start": trip.start_date or "",
                  "end": trip.end_date or "", "notes": trip.notes or "",
-                 "collection_id": trip.adventurelog_collection_id or ""},
+                 "collection_id": trip.adventurelog_collection_id or "",
+                 "theme": trip.theme or ""},
+        **_theme_choice(session, trip, request),
         "error": None})
+
+
+def _theme_choice(session: Session, trip: Trip, request: Request) -> dict:
+    """The edit form's Theme field (D-259): every theme, and the proposal's name.
+    Asking for a missing or stale proposal starts it in the background."""
+    from app import themes, trip_themes
+    trip_themes.ensure(session, trip, getattr(scope.user_of(request), "id", None))
+    names = {t["id"]: t["name"] for t in themes.picker()}
+    return {"theme_options": themes.picker(),
+            "suggestion": names.get(trip.theme_suggestion or "")}
 
 
 # ----------------------------------------------------------------- trip writes
@@ -2804,6 +2816,7 @@ def create_trip(request: Request, name: str = Form(""), start: str = Form(""),
 def update_trip(trip_id: str, request: Request, name: str = Form(""),
                 start: str = Form(""), end: str = Form(""), notes: str = Form(""),
                 adventurelog_collection_id: str | None = Form(None),
+                theme: str | None = Form(None),
                 next: str = Form(""), session: Session = Depends(get_session)):
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
@@ -2816,10 +2829,16 @@ def update_trip(trip_id: str, request: Request, name: str = Form(""),
             "action": f"/trips/{trip.id}", "next": dest,
             "show_al": adventurelog_collection_id is not None,
             "form": {"name": name, "start": start, "end": end, "notes": notes,
-                     "collection_id": adventurelog_collection_id or ""},
+                     "collection_id": adventurelog_collection_id or "",
+                     "theme": theme or ""},
+            **(_theme_choice(session, trip, request) if theme is not None else {}),
             "error": "A trip needs a name."})
     dates_before = (trip.start_date, trip.end_date)
     _save_trip_fields(trip, name, start, end, notes, adventurelog_collection_id)
+    if theme is not None:                 # D-259: the form's Theme field
+        from app import themes, trip_themes
+        trip.theme = theme if themes.is_known(theme) else None
+        trip_themes.forget()
     session.commit()
     if (trip.start_date, trip.end_date) != dates_before:
         _recheck_waiting(session, trip, scope.user_of(request))

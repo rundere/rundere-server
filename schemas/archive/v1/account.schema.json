@@ -14,6 +14,7 @@
     "theme",
     "scenery",
     "theme_every",
+    "theme_fallback",
     "trip_map_hidden",
     "account_log"
   ],
@@ -76,6 +77,13 @@
       "enum": [
         "day",
         "week"
+      ]
+    },
+    "theme_fallback": {
+      "description": "Match my next trip's theme when no trip decides (D-259).",
+      "type": [
+        "string",
+        "null"
       ]
     },
     "trip_map_hidden": {

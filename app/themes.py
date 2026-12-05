@@ -29,7 +29,7 @@ BASE = "base"
 # Modes `ui_theme` may hold instead of a package id (D-240, D-257). Never package
 # ids: the manifest ignores a package that takes one of these names.
 RANDOM = "random"            # Surprise me (D-257)
-NEXT_TRIP = "next-trip"      # Match my next trip (YONDER-417, not built yet)
+NEXT_TRIP = "next-trip"      # Match my next trip (D-259)
 MODES = (RANDOM, NEXT_TRIP)
 EVERY = ("day", "week")      # how often Surprise me moves on (D-257)
 DEFAULT_KEY = "appearance.default_theme"     # server_settings (D-258)
@@ -65,7 +65,13 @@ def is_known(theme_id: str | None) -> bool:
 
 def is_choice(value: str | None) -> bool:
     """What a person (or an admin, for the default) may store in `ui_theme`: a
-    package id or Surprise me. `next-trip` joins when YONDER-417 lands."""
+    package id, Surprise me (D-257) or Match my next trip (D-259)."""
+    return is_known(value) or value in MODES
+
+
+def is_fallback(value: str | None) -> bool:
+    """What Match my next trip may fall back to (`theme_fallback`, D-259): a
+    package id or Surprise me, never itself."""
     return is_known(value) or value == RANDOM
 
 
@@ -126,10 +132,11 @@ def set_default_choice(session, value: str, user) -> None:
 
 
 def for_account(user, session=None, *, today: date | None = None) -> str:
-    """The theme to draw for `user` (D-240, D-257, D-258). A package id is drawn
-    as it is and needs no lookup. Surprise me reads the person's own date (their
-    travel-profile zone, D-187). A removed package falls back to the server's
-    default, then Base. Never raises: a page always gets a theme."""
+    """The theme to draw for `user` (D-240, D-257, D-258, D-259). A package id is
+    drawn as it is and needs no lookup. Surprise me reads the person's own date
+    (their travel-profile zone, D-187). Match my next trip draws the next trip's
+    theme, else the person's `theme_fallback`. A removed package falls back to
+    the server's default, then Base. Never raises: a page always gets a theme."""
     if user is None:
         return BASE
     stored = getattr(user, "ui_theme", None) or BASE
@@ -140,13 +147,25 @@ def for_account(user, session=None, *, today: date | None = None) -> str:
         if own:
             from app.db import SessionLocal
             session = SessionLocal()
-        # Surprise me, or a removed package: the server's default (which may
-        # itself be Surprise me).
-        choice = stored if stored == RANDOM else default_choice(session)
+        from app import clock
+        # A mode, or a removed package: the server's default (itself maybe a mode).
+        choice = stored if stored in MODES else default_choice(session)
+        if choice == NEXT_TRIP:
+            from app import trip_themes
+            from app.trips import nextup
+            now = nextup.now_key(clock.now_for(session, user))
+            got = trip_themes.for_next_trip(session, user, now)
+            if got:
+                return got
+            # No trip decides: the person's own theme, else the server's default
+            # (never Match my next trip again).
+            fb = getattr(user, "theme_fallback", None)
+            choice = fb if is_fallback(fb) else default_choice(session)
+            if choice == NEXT_TRIP:
+                choice = BASE
         if choice != RANDOM:
             return resolve(choice)
         if today is None:
-            from app import clock
             today = date.fromisoformat(clock.today_for(session, user))
         return rotation(getattr(user, "id", ""), today,
                         getattr(user, "theme_every", None) or "day") or BASE
