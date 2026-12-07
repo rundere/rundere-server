@@ -626,9 +626,11 @@ class PackingItemIn(BaseModel):
 # --------------------------------------------------------------------------- helpers
 def _trip_summary(session: Session, t: Trip, user) -> TripSummary:
     from app.trips.routes import trip_route_codes
-    n = session.query(TripActivity).filter(TripActivity.trip_id == t.id).count()
-    flights = session.query(TripActivity).filter(
-        TripActivity.trip_id == t.id, TripActivity.type == "flight").all()
+    # D-252: counted from what this person sees, so a viewer's count doesn't
+    # give away a proposal.
+    acts = scope.visible_activities(session, user, t)
+    n = len(acts)
+    flights = [a for a in acts if a.type == "flight"]
     return TripSummary(id=t.id, name=t.name, start_date=t.start_date,
                        end_date=t.end_date, source=t.source, owner_id=t.owner_id,
                        activity_count=n, airports=trip_route_codes(flights, limit=None),
@@ -724,7 +726,8 @@ def _snapshot(session: Session, trip: Trip, user) -> TripSnapshot:
     from app.trips.routes import _airport_resolver, _photon, trip_activities
     from discover.places import derive_locations
 
-    acts = list(trip_activities(session, trip.id))
+    # D-252: a viewer never sees a pure proposal.
+    acts = scope.visible_activities(session, user, trip, trip_activities(session, trip.id))
     # D-199: a viewer gets the timeline and map only. Discover, packing, the
     # discovery profile and linked captures belong to the people travelling.
     viewer = scope.trip_role(session, user, trip) == "viewer"

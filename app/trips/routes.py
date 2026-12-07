@@ -30,7 +30,7 @@ from app.config import settings
 from app.db import get_session
 from app.models import (DiscoveryExclusion, DiscoveryFinding, DiscoveryRun, Trip,
                         TripActivity, TravelerIdentity, TripTraveler)
-from app.trips import types as activity_types
+from app.trips import proposals, types as activity_types
 from app.trips.enrich import prepare_activity
 from app.trips import who
 
@@ -216,6 +216,9 @@ def _list_context(session: Session, q: str, status: str, user=None) -> dict:
         for a in (session.query(TripActivity)
                   .filter(TripActivity.trip_id.in_([t.id for t in trips])).all()):
             acts_by_trip.setdefault(a.trip_id, []).append(a)
+        # D-252: the card's count and route codes from what this person sees.
+        acts_by_trip = {t.id: scope.visible_activities(session, user, t, acts_by_trip[t.id])
+                        for t in trips if t.id in acts_by_trip}
 
     pack = packing_progress(session, [t.id for t in trips], user)
 
@@ -346,10 +349,11 @@ def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
     }}
 
 
-def timeline_day_groups(session: Session, trip: Trip) -> list[dict]:
+def timeline_day_groups(session: Session, trip: Trip, acts=None) -> list[dict]:
     """The timeline as day groups of display-ready activities — shared by the
-    trip page and the PDF export."""
-    acts = list(trip_activities(session, trip.id))
+    trip page and the PDF export. `acts` is what the caller may show: the
+    person's visible items on the page, firm items in the PDF (D-252)."""
+    acts = list(trip_activities(session, trip.id) if acts is None else acts)
     # Sort by the denormalized starts_at; '' (undated) sorts to the end.
     acts.sort(key=lambda a: (a.starts_at or "￿"))
     names = _roster_names(session, trip.id)
@@ -371,7 +375,9 @@ def timeline_day_groups(session: Session, trip: Trip) -> list[dict]:
 
 def _detail_context(session: Session, trip: Trip, user=None) -> dict:
     al = _al_clients(session, user)
-    day_groups = timeline_day_groups(session, trip)
+    # D-252: a viewer never sees a pure proposal (scope.visible_activities).
+    day_groups = timeline_day_groups(session, trip,
+                                     scope.visible_activities(session, user, trip))
     acts = [a for g in day_groups for a in g["activities"]]
     notes = (trip.notes or "").strip()
     # D-199 (YONDER-185): a view-only share sees the trip without its edit
@@ -901,7 +907,8 @@ def discovery_places(session: Session, trip: Trip, uid: str | None) -> dict:
     from app.resolving import load_homes_for_user
     from discover.home_filter import home_country_set, is_home_place
     from discover.places import derive_locations
-    acts = trip_activities(session, trip.id)
+    # D-252: Discover researches the plan, not what's only proposed.
+    acts = proposals.counting(trip_activities(session, trip.id))
     result = derive_locations(acts, resolve_airport=_airport_resolver(),
                               geocoder=_photon())
     profiles = load_homes_for_user(session, uid)
@@ -3269,8 +3276,10 @@ def _al_sync_ctx(session: Session, trip: Trip, client, uid: str | None = None,
     cid = trip.adventurelog_collection_id
     index = _al_collection_index(client, cid)
     push_items = []
-    for a in (session.query(TripActivity).filter(TripActivity.trip_id == trip.id)
-              .order_by(TripActivity.starts_at).all()):
+    # D-252: only firm items leave Run·dere; a proposal is pushed once locked.
+    for a in proposals.counting(session.query(TripActivity)
+                                .filter(TripActivity.trip_id == trip.id)
+                                .order_by(TripActivity.starts_at).all()):
         t = activity_types.get_type(a.type)
         kind = _activity_target_kind(a.type)
         push_items.append({"id": f"activity:{a.id}", "source": "Timeline",
@@ -3334,7 +3343,7 @@ def _build_push_plan(session, trip, item_ids, collection_id, airports, photon, c
         source, _, ident = raw.partition(":")
         if source == "activity":
             a = session.get(TripActivity, ident)
-            if a is None or a.trip_id != trip.id:
+            if a is None or a.trip_id != trip.id or not proposals.counts(a):
                 continue
             kind, body = _al_body_for_activity(a, collection_id, airports, photon, cache)
             marker = _activity_marker(a.id)
@@ -3645,8 +3654,10 @@ def activity_fields(trip_id: str, request: Request, activity_kind: str = ""):
 def edit_activity(trip_id: str, activity_id: str, request: Request,
                   session: Session = Depends(get_session)):
     a = session.get(TripActivity, activity_id)
-    if (a is None or a.trip_id != trip_id
-            or scope.trip_or_none(session, request, trip_id) is None):
+    trip = scope.trip_or_none(session, request, trip_id) if a is not None else None
+    # D-252: a viewer can't open a pure proposal by its id either.
+    if (a is None or a.trip_id != trip_id or trip is None
+            or not scope.visible_activities(session, scope.user_of(request), trip, [a])):
         return HTMLResponse("", status_code=404)
     return templates.TemplateResponse(request, "_activity_modal.html",
         _activity_modal_ctx(request, trip_id, mode="edit",

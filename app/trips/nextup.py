@@ -182,7 +182,10 @@ def trip_statuses(session, trips, now: str, user=None) -> dict[str, str]:
         return out
     from app.models import TripActivity
     from app.trips import who
-    acts = session.query(TripActivity).filter(TripActivity.trip_id.in_(last)).all()
+    from app.trips import proposals
+    # D-252: whether the trip is over follows its firm items only.
+    acts = proposals.counting(
+        session.query(TripActivity).filter(TripActivity.trip_id.in_(last)).all())
     if user is not None and acts:
         tags = who.activity_map(session, [a.id for a in acts])
         me = getattr(user, "traveler_id", None)

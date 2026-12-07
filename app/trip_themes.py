@@ -74,8 +74,11 @@ def next_trip(session, user, now: str):
 
 def _acts(session, trip) -> list:
     from app.models import TripActivity
-    return (session.query(TripActivity).filter(TripActivity.trip_id == trip.id)
-            .order_by(TripActivity.starts_at).all())
+    from app.trips import proposals
+    # D-252: the theme follows the plan, not what's only proposed.
+    return proposals.counting(session.query(TripActivity)
+                              .filter(TripActivity.trip_id == trip.id)
+                              .order_by(TripActivity.starts_at).all())
 
 
 def inputs(session, trip) -> list[str]:

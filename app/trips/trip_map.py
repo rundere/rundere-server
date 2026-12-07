@@ -137,6 +137,12 @@ def trip_map(session, trip, user=None) -> dict:
     """Everything the Map tab and the apps need for `trip`. The caller has
     already checked the person may view it (`scope.require_trip`)."""
     from app.models import TripActivity
-    acts = session.query(TripActivity).filter(TripActivity.trip_id == trip.id).all()
+    # D-252: a viewer never sees a pure proposal. Editors keep seeing undated
+    # items in the side panel (owner, 2026-11-25); the "show proposals" layer
+    # for placed proposals comes with the web timeline work (SPEC-8 §16.2).
+    from app import scope
+    acts = scope.visible_activities(
+        session, user, trip,
+        session.query(TripActivity).filter(TripActivity.trip_id == trip.id).all())
     hidden = clean_hidden(getattr(user, "trip_map_hidden", None)) if user else []
     return {"trip_id": trip.id, "kinds": kinds_out(), "hidden": hidden, **build(acts)}
