@@ -1860,6 +1860,7 @@ class ItemToTimelineIn(BaseModel):
     starts_at: str | None = None           # YYYY-MM-DDTHH:MM local; defaults to the event's date
     traveler_ids: list[int] | None = None  # None/[] = everyone on the trip
     notes: str | None = None               # replaces the notes built from the item
+    propose: bool = False                  # D-253: the time (given or the event's) is proposed
 
 
 def add_item_to_timeline(session: Session, user, trip_id: str, item_id: str,
@@ -1880,11 +1881,16 @@ def add_item_to_timeline(session: Session, user, trip_id: str, item_id: str,
     if body.notes is not None:
         values["notes"] = body.notes
     t = _activity_type_or_400(atype)
+    start = end = None
+    if body.propose:
+        start, end = _take_times(t.key, values, None)
     from app.trips.enrich import prepare_activity
     values, geo = prepare_activity(t.key, {k: v for k, v in values.items() if v},
                                    session=session, trip_id=trip.id)
     a = TripActivity(trip_id=trip.id, type=t.key, values=values, geo=geo,
                      starts_at=values.get("when") or "")
+    if start:
+        _propose_or_400(a, start, end, user)
     session.add(a)
     session.flush()
     tagged = _set_activity_travelers(session, a, body.traveler_ids or [])
@@ -3542,6 +3548,7 @@ class SavedPlaceFileIn(BaseModel):
     activity_type: str | None = None       # override the category's suggestion
     notes: str | None = None
     traveler_ids: list[int] | None = None  # None/[] = everyone on the trip
+    propose: bool = False                  # D-253: starts_at is proposed, not firm
 
 
 def _place_out(p, suggested_trip_id: str | None = None, outcome: str | None = None, *,
@@ -3881,11 +3888,14 @@ def file_place(session: Session, user, place_id: str, trip_id: str,
         import re
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?", body.starts_at):
             raise HTTPException(400, "starts_at must be YYYY-MM-DD or YYYY-MM-DDTHH:MM")
-        values["when"] = body.starts_at
+        if not body.propose:
+            values["when"] = body.starts_at
     from app.trips.enrich import prepare_activity
     values, geo = prepare_activity(t.key, values, session=session, trip_id=trip.id)
     a = TripActivity(trip_id=trip.id, type=t.key, values=values, geo=geo,
                      starts_at=values.get("when") or "")
+    if body.propose and body.starts_at:
+        _propose_or_400(a, body.starts_at, None, user)
     session.add(a)
     session.flush()
     # One filing per place per trip, backed by a unique index: of two requests

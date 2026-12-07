@@ -315,7 +315,9 @@ if DEPS:
         a = ok(client, tok, "add_activity", trip_id=w["shared"], type="dining",
                values={"name": "MX Noma", "when": "2027-06-03T19:00", "partySize": "2"},
                traveler_ids=[w["tb"]])
-        assert a["starts_at"] == "2027-06-03T19:00" and a["traveler_ids"] == [w["tb"]]
+        # D-254: an agent's time is a proposal; the firm time stays empty.
+        assert not a["starts_at"] and a["proposed_starts_at"] == "2027-06-03T19:00"
+        assert a["traveler_ids"] == [w["tb"]]
         assert a["title"]
         u = ok(client, tok, "update_activity", trip_id=w["shared"], activity_id=a["id"],
                values={"partySize": "4", "address": None}, traveler_ids=[])
@@ -901,7 +903,8 @@ if DEPS:
         ids = {i["name"]: i["id"] for i in snap["discovery_items"]}
         fest = ok(client, tok, "add_item_to_timeline", trip_id=w["shared"],
                   item_id=ids["Film festival"])
-        assert fest["type"] == "event" and fest["starts_at"] == "2026-10-14T09:00"
+        assert fest["type"] == "event" and fest["proposed_starts_at"] == "2026-10-14T09:00"
+        assert not fest["starts_at"]                       # D-254: proposed, not firm
         assert fest["values"]["venue"] == "Jemaa el-Fnaa"
         food = ok(client, tok, "add_item_to_timeline", trip_id=w["shared"],
                   item_id=ids["Dar Yacout"], starts_at="2026-10-15T20:00")
