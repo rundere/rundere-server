@@ -111,6 +111,15 @@ class ActivityOut(BaseModel):
     # Where it is: {"points": [{role, label, lat, lon}], "route": {polyline
     # (polyline6), distance_km, duration_minutes}} — null until located.
     geo: dict | None = None
+    # D-252/D-253 (SPEC-8 §16.5, capability timeline_proposals): the firm times
+    # are `starts_at`/`ends_at` above; these are the proposal. All null for a
+    # viewer, who never sees a proposal (§16.2). `plan_status` is firm |
+    # proposed (no firm date); `counts` = whether planning uses the item.
+    plan_status: str | None = None
+    counts: bool | None = None
+    proposed_starts_at: str | None = None
+    proposed_ends_at: str | None = None
+    proposed_by: str | None = None       # a display name; null = the server (hotel times)
 
 
 class TravelerOut(BaseModel):
@@ -509,6 +518,9 @@ class ActivityIn(BaseModel):
     values: dict[str, Any] = {}
     starts_at: str | None = None
     traveler_ids: list[int] | None = None     # None/[] = everyone on the trip
+    # D-253: true sends `when`/`endWhen`/`starts_at` to the proposed times
+    # instead of the firm ones (capability timeline_proposals).
+    propose: bool = False
 
 
 class ActivityPatch(BaseModel):
@@ -516,6 +528,7 @@ class ActivityPatch(BaseModel):
     values: dict[str, Any] | None = None
     starts_at: str | None = None
     traveler_ids: list[int] | None = None     # omit = unchanged, [] = everyone
+    propose: bool = False                     # D-253: times go to the proposal, firm untouched
 
 
 class PackingItemPatch(BaseModel):
@@ -662,7 +675,12 @@ def _traveler_ids_with_accounts(session: Session, traveler_ids: list[int]) -> se
             .filter(User.traveler_id.in_(traveler_ids)).all()}
 
 
-def _activity_out(a: TripActivity, traveler_ids: list[int] | None = None) -> ActivityOut:
+def _activity_out(a: TripActivity, traveler_ids: list[int] | None = None, *,
+                  sees: bool = False, names: dict[str, str] | None = None) -> ActivityOut:
+    """`sees` = the caller may see proposals on this trip (scope.sees_proposals,
+    D-252). Off by default, so a new caller leaks nothing; `names` maps
+    proposer ids to display names (`_proposer_names`)."""
+    from app.trips import proposals
     from app.trips import types as activity_types
     from app.trips.geo import public_geo
 
@@ -680,7 +698,20 @@ def _activity_out(a: TripActivity, traveler_ids: list[int] | None = None) -> Act
         map_query=activity_types.map_query(a.type, v),
         map_url=activity_types.map_url(a.type, v),
         geo=public_geo(a.geo),
-        traveler_ids=traveler_ids or [])
+        traveler_ids=traveler_ids or [],
+        **({"plan_status": proposals.plan_status(a), "counts": proposals.counts(a),
+            "proposed_starts_at": a.proposed_start, "proposed_ends_at": a.proposed_end,
+            "proposed_by": (names or {}).get(a.proposed_by) if a.proposed_by else None}
+           if sees else {}))
+
+
+def _proposer_names(session: Session, acts) -> dict[str, str]:
+    return _user_names(session, [a.proposed_by for a in acts if a.proposed_by])
+
+
+def _editor_out(session: Session, a: TripActivity, tagged: list[int]) -> ActivityOut:
+    """An item someone with edit access just wrote: they see its proposal."""
+    return _activity_out(a, tagged, sees=True, names=_proposer_names(session, [a]))
 
 
 def _set_activity_travelers(session: Session, a: TripActivity,
@@ -733,7 +764,9 @@ def _snapshot(session: Session, trip: Trip, user) -> TripSnapshot:
     viewer = scope.trip_role(session, user, trip) == "viewer"
     from app.trips import who
     tags = who.activity_map(session, [a.id for a in acts])
-    activities = [_activity_out(a, tags.get(a.id)) for a in acts]
+    sees = scope.sees_proposals(session, user, trip)
+    pnames = _proposer_names(session, acts) if sees else {}
+    activities = [_activity_out(a, tags.get(a.id), sees=sees, names=pnames) for a in acts]
 
     travelers = _roster_travelers(session, trip.id)
 
@@ -979,12 +1012,16 @@ def api_dashboard(now: Annotated[str | None, Query(
     names = {t.id: t.name for t in trips}
     tags = who.activity_map(session, list({m.activity.id for m in [moment, *under_way, *ahead]
                                            if m}))
+    # D-252: proposal fields only on the trips where the caller may see them.
+    sees = {t.id for t in trips if scope.sees_proposals(session, user, t)}
+    pnames = _proposer_names(session, [m.activity for m in [moment, *under_way, *ahead] if m])
 
     def _moment(m) -> MomentOut:
         a = m.activity
         return MomentOut(edge=m.edge, at=m.at, label=nextup.label(m), trip_id=a.trip_id,
                          trip_name=names.get(a.trip_id, ""),
-                         activity=_activity_out(a, tags.get(a.id)))
+                         activity=_activity_out(a, tags.get(a.id), sees=a.trip_id in sees,
+                                                names=pnames))
 
     return DashboardOut(
         next_trip=NextTripOut(**nxt) if nxt else None,
@@ -1775,22 +1812,46 @@ def _activity_type_or_400(atype: str):
     return t
 
 
+def _take_times(atype: str, values: dict, starts_at: str | None):
+    """Pop the firm time keys out of incoming values for a proposal (D-253):
+    returns (start, end) and leaves `values` without them."""
+    start = values.pop("when", None) or starts_at or None
+    end = values.pop("endWhen", None) or None
+    return start, end
+
+
+def _propose_or_400(a: TripActivity, start: str, end: str | None, user) -> None:
+    from app.trips import proposals
+    try:
+        proposals.propose(a, start, end, by=getattr(user, "id", None))
+    except proposals.NotAllowed as err:
+        raise HTTPException(409, str(err)) from None
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from None
+
+
 @router.post("/trips/{trip_id}/activities", response_model=ActivityOut, status_code=201)
 def api_add_activity(trip_id: str, body: ActivityIn,
                      user=Depends(authn.current_user), session: Session = Depends(get_session)):
     trip = scope.require_trip(session, user, trip_id, edit=True)
     t = _activity_type_or_400(body.type)
     from app.trips.enrich import prepare_activity
-    values, geo = prepare_activity(t.key, dict(body.values or {}),
-                                   session=session, trip_id=trip.id)
+    raw = dict(body.values or {})
+    start = end = None
+    if body.propose:
+        # D-253: the times are a suggestion; the item lands with no firm date.
+        start, end = _take_times(t.key, raw, body.starts_at)
+    values, geo = prepare_activity(t.key, raw, session=session, trip_id=trip.id)
     a = TripActivity(trip_id=trip.id, type=t.key, values=values, geo=geo,
-                     starts_at=body.starts_at or values.get("when") or "")
+                     starts_at="" if body.propose else (body.starts_at or values.get("when") or ""))
+    if start:
+        _propose_or_400(a, start, end, user)
     session.add(a)
     session.flush()
     tagged = _set_activity_travelers(session, a, body.traveler_ids or [])
     session.commit()
     session.refresh(a)
-    return _activity_out(a, tagged)
+    return _editor_out(session, a, tagged)
 
 
 class ItemToTimelineIn(BaseModel):
@@ -1799,6 +1860,7 @@ class ItemToTimelineIn(BaseModel):
     starts_at: str | None = None           # YYYY-MM-DDTHH:MM local; defaults to the event's date
     traveler_ids: list[int] | None = None  # None/[] = everyone on the trip
     notes: str | None = None               # replaces the notes built from the item
+    propose: bool = False                  # D-253: the time (given or the event's) is proposed
 
 
 def add_item_to_timeline(session: Session, user, trip_id: str, item_id: str,
@@ -1819,18 +1881,23 @@ def add_item_to_timeline(session: Session, user, trip_id: str, item_id: str,
     if body.notes is not None:
         values["notes"] = body.notes
     t = _activity_type_or_400(atype)
+    start = end = None
+    if body.propose:
+        start, end = _take_times(t.key, values, None)
     from app.trips.enrich import prepare_activity
     values, geo = prepare_activity(t.key, {k: v for k, v in values.items() if v},
                                    session=session, trip_id=trip.id)
     a = TripActivity(trip_id=trip.id, type=t.key, values=values, geo=geo,
                      starts_at=values.get("when") or "")
+    if start:
+        _propose_or_400(a, start, end, user)
     session.add(a)
     session.flush()
     tagged = _set_activity_travelers(session, a, body.traveler_ids or [])
     item.activity_id = a.id
     session.commit()
     session.refresh(a)
-    return _activity_out(a, tagged)
+    return _editor_out(session, a, tagged)
 
 
 # --------------------------------------------------------------------------- Discovery runs (YONDER-238)
@@ -1949,13 +2016,26 @@ def api_update_activity(trip_id: str, activity_id: str, body: ActivityPatch,
     old_type = a.type
     if body.type is not None:
         a.type = _activity_type_or_400(body.type).key
-    if body.values is not None or a.type != old_type:
+    start = end = None
+    new_values = dict(body.values) if body.values is not None else None
+    if body.propose:
+        # D-253: any time sent becomes a proposal; the firm times stay exactly
+        # as they were (values are replaced whole, so carry them across).
+        start, end = _take_times(a.type, new_values if new_values is not None else {},
+                                 body.starts_at)
+        if new_values is not None:
+            firm = {k: (a.values or {}).get(k) for k in ("when", "endWhen")}
+            new_values.update({k: v for k, v in firm.items() if v})
+    if new_values is not None or a.type != old_type:
         from app.trips.enrich import prepare_activity
         a.values, a.geo = prepare_activity(
-            a.type, dict(body.values if body.values is not None else (a.values or {})),
+            a.type, new_values if new_values is not None else dict(a.values or {}),
             old_geo=a.geo if a.type == old_type else None,
             session=session, trip_id=trip_id, activity_id=a.id)
-    if body.starts_at is not None:
+    if body.propose:
+        if start:
+            _propose_or_400(a, start, end, user)
+    elif body.starts_at is not None:
         a.starts_at = body.starts_at or ""
     elif body.values is not None:
         a.starts_at = (a.values or {}).get("when") or a.starts_at
@@ -1965,7 +2045,7 @@ def api_update_activity(trip_id: str, activity_id: str, body: ActivityPatch,
               else who.activity_map(session, [a.id]).get(a.id, []))
     session.commit()
     session.refresh(a)
-    return _activity_out(a, tagged)
+    return _editor_out(session, a, tagged)
 
 
 @router.delete("/trips/{trip_id}/activities/{activity_id}", status_code=204)
@@ -1984,6 +2064,163 @@ def api_delete_activity(trip_id: str, activity_id: str,
         session.delete(a)
         session.commit()
     return None
+
+
+# --------------------------------------------------------------------------- proposals (D-253)
+# SPEC-8 §16.3/§16.5, capability timeline_proposals. Every step needs edit
+# access (a viewer or a demo server gets 403, a stranger 404); the logic lives
+# in app/trips/proposals.py so the web and MCP move and lock the same way.
+class ProposalIn(BaseModel):
+    """Either an exact time (`start`, optional `end`; the apps snap to 30
+    minutes) or a placement (`day`, plus `after_id` or `before_id`), which the
+    server turns into a time: an hour after or before that item, or your day
+    start on an empty day. Without `end` the duration is kept."""
+    start: str | None = Field(None, description="YYYY-MM-DDTHH:MM local (or YYYY-MM-DD).")
+    end: str | None = None
+    day: str | None = Field(None, description="YYYY-MM-DD: drop onto this day.")
+    after_id: str | None = None
+    before_id: str | None = None
+
+
+class ProposalOut(BaseModel):
+    id: str
+    plan_status: str
+    counts: bool
+    starts_at: str | None = None              # firm
+    proposed_starts_at: str | None = None
+    proposed_ends_at: str | None = None
+    outcome: str | None = None                # DELETE only: discarded | unscheduled
+
+
+class LockAllIn(BaseModel):
+    ids: list[str] | None = None              # only these (an undo, "lock this day"); omit = all
+
+
+class LockAllOut(BaseModel):
+    locked: int
+    ids: list[str]
+
+
+def _proposal_target(session: Session, user, trip_id: str, activity_id: str):
+    scope.require_trip(session, user, trip_id, edit=True)
+    a = session.get(TripActivity, activity_id)
+    if a is None or a.trip_id != trip_id:
+        raise HTTPException(404, "activity not found")
+    return a
+
+
+def _same_trip(session: Session, trip_id: str, aid: str | None):
+    """A placement neighbour: only an item on this same trip (never leak or
+    use another trip's times), else 400."""
+    if not aid:
+        return None
+    n = session.get(TripActivity, aid)
+    if n is None or n.trip_id != trip_id:
+        raise HTTPException(400, "after_id/before_id: not an item on this trip")
+    return n
+
+
+def _proposal_out(a: TripActivity, outcome: str | None = None) -> ProposalOut:
+    from app.trips import proposals
+    return ProposalOut(id=a.id, plan_status=proposals.plan_status(a),
+                       counts=proposals.counts(a), starts_at=a.starts_at or None,
+                       proposed_starts_at=a.proposed_start, proposed_ends_at=a.proposed_end,
+                       outcome=outcome)
+
+
+def _step_or_409(fn):
+    from app.trips import proposals
+    try:
+        return fn()
+    except proposals.NotAllowed as err:
+        raise HTTPException(409, str(err)) from None
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from None
+
+
+@router.put("/trips/{trip_id}/activities/{activity_id}/proposal", response_model=ProposalOut)
+def api_propose(trip_id: str, activity_id: str, body: ProposalIn,
+                user=Depends(authn.current_user), session: Session = Depends(get_session)):
+    """Move an item: writes only its proposed times (D-253). A firm item keeps
+    counting at its firm time until it's locked. A Note can't be moved (409)."""
+    from app.trips import proposals
+    a = _proposal_target(session, user, trip_id, activity_id)
+    if body.start:
+        start, end = body.start, body.end
+    elif body.day:
+        if body.after_id and body.before_id:
+            raise HTTPException(400, "give after_id or before_id, not both")
+        after = _same_trip(session, trip_id, body.after_id)
+        before = _same_trip(session, trip_id, body.before_id)
+        start = _step_or_409(lambda: proposals.place(
+            body.day, after=after, before=before,
+            day_start=getattr(session.get(User, user.id), "day_start_time", None)
+            if getattr(user, "id", None) else None))
+        end = None
+    else:
+        raise HTTPException(400, "give start, or day (with after_id or before_id)")
+    _step_or_409(lambda: proposals.propose(a, start, end, by=getattr(user, "id", None)))
+    session.commit()
+    return _proposal_out(a)
+
+
+@router.delete("/trips/{trip_id}/activities/{activity_id}/proposal", response_model=ProposalOut)
+def api_withdraw_proposal(trip_id: str, activity_id: str, unlock: bool = False,
+                          user=Depends(authn.current_user),
+                          session: Session = Depends(get_session)):
+    """Discard a firm item's proposal (the booking stays), or move a pure
+    proposal to Unscheduled. `unlock=true` on a firm item unlocks and then
+    unschedules it, in one transaction (§16.3). It never deletes the item."""
+    from app.trips import proposals
+    a = _proposal_target(session, user, trip_id, activity_id)
+    outcome = _step_or_409(lambda: proposals.withdraw(a, unlock_first=unlock,
+                                                      by=getattr(user, "id", None)))
+    session.commit()
+    return _proposal_out(a, outcome)
+
+
+@router.post("/trips/{trip_id}/activities/{activity_id}/unlock", response_model=ProposalOut)
+def api_unlock(trip_id: str, activity_id: str, user=Depends(authn.current_user),
+               session: Session = Depends(get_session)):
+    """Firm to proposed at the same times: the item stops counting towards
+    planning but stays on its day. 409 if it's already a proposal or a Note."""
+    from app.trips import proposals
+    a = _proposal_target(session, user, trip_id, activity_id)
+    _step_or_409(lambda: proposals.unlock(a, by=getattr(user, "id", None)))
+    session.commit()
+    return _proposal_out(a)
+
+
+@router.post("/trips/{trip_id}/activities/{activity_id}/lock", response_model=ProposalOut)
+def api_lock(trip_id: str, activity_id: str, user=Depends(authn.current_user),
+             session: Session = Depends(get_session)):
+    """Lock it in: the proposed times become the firm ones. 409 with nothing proposed."""
+    from app.trips import proposals
+    a = _proposal_target(session, user, trip_id, activity_id)
+    _step_or_409(lambda: proposals.lock(a))
+    session.commit()
+    return _proposal_out(a)
+
+
+@router.post("/trips/{trip_id}/lock", response_model=LockAllOut)
+def api_lock_all(trip_id: str, body: LockAllIn | None = None,
+                 user=Depends(authn.current_user), session: Session = Depends(get_session)):
+    """Lock every item on the trip that has a proposed time, or just `ids`
+    (ids on other trips, or with nothing proposed, are skipped). Unscheduled
+    items have no time to lock and stay where they are."""
+    from app.trips import proposals
+    trip = scope.require_trip(session, user, trip_id, edit=True)
+    q = session.query(TripActivity).filter(TripActivity.trip_id == trip.id,
+                                           TripActivity.proposed_start.isnot(None),
+                                           TripActivity.type != proposals.NOTE)
+    if body is not None and body.ids is not None:
+        q = q.filter(TripActivity.id.in_(body.ids or [""]))
+    locked = []
+    for a in q.order_by(TripActivity.id).all():
+        proposals.lock(a)
+        locked.append(a.id)
+    session.commit()
+    return LockAllOut(locked=len(locked), ids=locked)
 
 
 # SPEC-5 §6.8: before the questionnaire this is a 409 with `code` and `url`
@@ -3311,6 +3548,7 @@ class SavedPlaceFileIn(BaseModel):
     activity_type: str | None = None       # override the category's suggestion
     notes: str | None = None
     traveler_ids: list[int] | None = None  # None/[] = everyone on the trip
+    propose: bool = False                  # D-253: starts_at is proposed, not firm
 
 
 def _place_out(p, suggested_trip_id: str | None = None, outcome: str | None = None, *,
@@ -3650,11 +3888,14 @@ def file_place(session: Session, user, place_id: str, trip_id: str,
         import re
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?", body.starts_at):
             raise HTTPException(400, "starts_at must be YYYY-MM-DD or YYYY-MM-DDTHH:MM")
-        values["when"] = body.starts_at
+        if not body.propose:
+            values["when"] = body.starts_at
     from app.trips.enrich import prepare_activity
     values, geo = prepare_activity(t.key, values, session=session, trip_id=trip.id)
     a = TripActivity(trip_id=trip.id, type=t.key, values=values, geo=geo,
                      starts_at=values.get("when") or "")
+    if body.propose and body.starts_at:
+        _propose_or_400(a, body.starts_at, None, user)
     session.add(a)
     session.flush()
     # One filing per place per trip, backed by a unique index: of two requests
@@ -3665,7 +3906,7 @@ def file_place(session: Session, user, place_id: str, trip_id: str,
     tagged = _set_activity_travelers(session, a, body.traveler_ids or [])
     session.commit()
     session.refresh(a)
-    return _activity_out(a, tagged)
+    return _editor_out(session, a, tagged)
 
 
 @router.post("/places/{place_id}/file/{trip_id}", response_model=ActivityOut,
@@ -3755,6 +3996,8 @@ class BudgetItemOut(BaseModel):
     source: str = "api"
     actual: str = "0"                      # actuals logged against it (trip currency)
     owner_id: str | None = None
+    # D-252: planned for a pure proposal, so shown but left out of every total.
+    proposed: bool = False
 
 
 class CategoryPlanOut(BaseModel):
@@ -4026,7 +4269,7 @@ def _budget_out(line, actual: str = "0", nm: dict[int, str] | None = None) -> Bu
         total=None if line.total is None else format(line.total.normalize(), "f"),
         rate=b.rate, rate_source=b.rate_source, rate_date=b.rate_date, status=b.status, place_key=b.place_key,
         activity_id=b.activity_id, notes=b.notes, sources=b.sources or [], source=b.source,
-        actual=actual, owner_id=b.owner_id)
+        actual=actual, owner_id=b.owner_id, proposed=getattr(line, "proposed", False))
 
 
 def plan_out(session: Session, trip: Trip, user=None, expense_rows=None) -> PlanOut:

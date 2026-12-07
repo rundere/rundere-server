@@ -93,6 +93,9 @@ class UserOut(BaseModel):
     # D-259: with ui_theme "next-trip", the theme (or "random") drawn when no
     # trip decides. None = the server's default.
     theme_fallback: str | None = None
+    # D-253 (SPEC-8 §16.3): where a drop onto an empty timeline day lands,
+    # HH:MM; 08:00 until the person sets their own.
+    day_start_time: str = "08:00"
 
 
 class TokenOut(BaseModel):
@@ -148,7 +151,9 @@ def _appearance(u: User) -> dict:
     return {"ui_theme": stored, "resolved_theme": themes.for_account(u),
             "scenery": True if scenery is None else bool(scenery),
             "theme_every": getattr(u, "theme_every", None) or "day",
-            "theme_fallback": getattr(u, "theme_fallback", None)}
+            "theme_fallback": getattr(u, "theme_fallback", None),
+            # Not appearance, but the same own-payload setting (D-253).
+            "day_start_time": getattr(u, "day_start_time", None) or "08:00"}
 
 
 # --------------------------------------------------------------------------- web
@@ -374,6 +379,10 @@ class AppearanceBody(BaseModel):
     theme_fallback: str | None = Field(None, max_length=32, description=(
         "With Match my next trip: the theme id, or \"random\", drawn when no trip "
         "decides (D-259). \"\" clears it, so the server's default applies."))
+    day_start_time: str | None = Field(None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$|^$",
+                                       description=(
+        "HH:MM: where a timeline drop onto an empty day lands (D-253). \"\" "
+        "goes back to 08:00."))
 
 
 @router.patch("/api/v1/auth/me", response_model=UserOut)
@@ -404,6 +413,8 @@ def api_set_appearance(body: AppearanceBody, user: User = Depends(authn.first_pa
         user.theme_fallback = body.theme_fallback or None
     if body.scenery is not None:
         user.scenery = body.scenery
+    if body.day_start_time is not None:
+        user.day_start_time = body.day_start_time or None
     session.commit()
     session.refresh(user)
     return _user_public(user)
