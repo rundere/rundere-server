@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 
 from app.db import SessionLocal
+from app.trips import proposals
 from app.models import DiscoveryRun, Trip, TripActivity
 from discover.places import derive_locations
 from discover.resolvers import ResolverContext
@@ -136,8 +137,9 @@ def _execute(run_id: str, trip_id: str, *, resolve_airport, geocoder,
                 return
             run.phase = "deriving locations"
             s.commit()
-            acts = s.query(TripActivity).filter(
-                TripActivity.trip_id == trip_id).all()
+            # D-252: planning uses firm items; a pure proposal counts for nothing.
+            acts = proposals.counting(s.query(TripActivity).filter(
+                TripActivity.trip_id == trip_id).all())
             derived = derive_locations(acts, resolve_airport=resolve_airport,
                                        geocoder=geocoder)
             if excluded:

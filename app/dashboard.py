@@ -82,8 +82,11 @@ def viewer_activities(session: Session, trips: list[Trip], now: str, user=None) 
     if not ids:
         return []
     cutoff = (date.fromisoformat(now[:10]) - timedelta(days=60)).isoformat()
-    acts = (session.query(TripActivity)
-            .filter(TripActivity.trip_id.in_(ids), TripActivity.starts_at >= cutoff).all())
+    from app.trips import proposals
+    # D-252: Next up is firm items only (a dated item always is; kept explicit).
+    acts = proposals.counting(session.query(TripActivity)
+                              .filter(TripActivity.trip_id.in_(ids),
+                                      TripActivity.starts_at >= cutoff).all())
     if user is not None and acts:
         from app.trips import who
         tags = who.activity_map(session, [a.id for a in acts])
@@ -211,6 +214,8 @@ def _trip_cards(session: Session, trips: list[Trip], today: str, limit: int = 4,
     if live:
         for a in session.query(TripActivity).filter(TripActivity.trip_id.in_(list(acts))).all():
             acts[a.trip_id].append(a)
+        # D-252: the card from what this person sees, as on the trips list.
+        acts = {t.id: scope.visible_activities(session, user, t, acts[t.id]) for t in live}
     pack = packing_progress(session, [t.id for t in live], user)
     return [_trip_display(t, sorted(acts[t.id], key=lambda a: a.starts_at or ""), today, pack.get(t.id),
                           _trip_status(t, today, statuses))

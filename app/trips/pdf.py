@@ -19,7 +19,7 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 from app.models import Trip
-from app.trips import routes as trip_routes
+from app.trips import proposals, routes as trip_routes
 
 # Fields that only make sense inside Yonder.
 _OMIT_KEYS = {"sourceLink", "mapLink"}
@@ -346,7 +346,9 @@ def _briefing(session: Session, trip: Trip, user,
 def timeline_context(session: Session, trip: Trip, sections: Sections | None = None,
                      user=None) -> dict:
     sec = sections or Sections()
-    groups = trip_routes.timeline_day_groups(session, trip)
+    # D-252 (owner, 2026-11-26): the PDF prints firm, locked-in items only.
+    groups = trip_routes.timeline_day_groups(
+        session, trip, proposals.counting(trip_routes.trip_activities(session, trip.id)))
     days = []
     for g in groups:
         days.append({

@@ -89,8 +89,9 @@ def _trip():
         s.commit()
         t = Trip(name="Alpine trip", start_date="2031-06-02", end_date="2031-06-09")
         s.add(t); s.commit()
-        s.add(TripActivity(trip_id=t.id, type="flight",
-                           values={"from": "YYZ", "to": "GVA"}))
+        # Dated: an undated item is a proposal, which packing leaves out (D-252).
+        s.add(TripActivity(trip_id=t.id, type="flight", starts_at="2031-06-02T09:00",
+                           values={"from": "YYZ", "to": "GVA", "when": "2031-06-02T09:00"}))
         s.add(TripActivity(trip_id=t.id, type="lodging",
                            values={"name": "Hotel Lac Bleu", "type": "hotel"}))
         s.commit()

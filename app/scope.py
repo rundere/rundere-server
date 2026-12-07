@@ -277,6 +277,29 @@ def trip_role(session, user, trip) -> str | None:
     return None
 
 
+def sees_proposals(session, user, trip) -> bool:
+    """D-252 (SPEC-8 §16.2): the trip's editors — owner, traveller, admin for an
+    ownerless trip — see and change proposals; a viewer (an explicit share,
+    support access) never sees one. Decided by role rather than
+    `can_edit_trip`, so a demo server's visitors, who may edit nothing (D-198),
+    still see the demo trips' timelines whole."""
+    return trip_role(session, user, trip) in ("owner", "traveller", "admin")
+
+
+def visible_activities(session, user, trip, acts=None) -> list:
+    """The trip's timeline items this person may see (D-252). Every user-facing
+    reader goes through here, so no path filters on its own: a viewer gets no
+    pure proposal, and a firm item with a pending proposal shows at its firm
+    time. `acts` lets a caller pass items it has already loaded."""
+    from app.trips import proposals
+    if acts is None:
+        from app.models import TripActivity
+        acts = session.query(TripActivity).filter(TripActivity.trip_id == trip.id).all()
+    if sees_proposals(session, user, trip):
+        return list(acts)
+    return [a for a in acts if not proposals.is_pure_proposal(a)]
+
+
 def can_manage_trip(session, user, trip) -> bool:
     """Delete the trip: its owner, or an admin for an ownerless trip (D-211).
     Narrower than `can_edit_trip`: a traveller edits but doesn't delete, the

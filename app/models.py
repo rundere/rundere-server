@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON,
                         String, Text, UniqueConstraint)
+from sqlalchemy import event
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -263,6 +264,9 @@ class User(Base):
     # finds no trip to decide. NULL = the server's default (D-258).
     theme_fallback: Mapped[str | None] = mapped_column(String(32))
     scenery: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    # D-253: when this person's day starts ("HH:MM"): where a drop onto an empty
+    # day lands on the timeline. NULL = 08:00 (app/trips/proposals.py).
+    day_start_time: Mapped[str | None] = mapped_column(String(5))
     # D-242: set while the account waits to be deleted (the pending marker). The
     # account is locked from the moment it is set; the request itself is the
     # `account_deletions` row.
@@ -621,9 +625,26 @@ class TripActivity(Base):
     # from `values` on save or from a capture's payload (app/trips/geo.py,
     # migration 0029). NULL = not located yet.
     geo: Mapped[dict | None] = mapped_column(JsonCol, nullable=True)
+    # 5.1 (D-252, SPEC-8 §16): a PROPOSED time beside the firm one above. ISO
+    # local "YYYY-MM-DDTHH:MM", one proposal per item, last write wins; it
+    # changes nothing until someone locks it in. `proposed_by` is a user id,
+    # NULL for one the server seeded (a hotel's 3 PM / 11 AM). The status is
+    # derived from which times are set, never stored (migration 0060).
+    proposed_start: Mapped[str | None] = mapped_column(String(16))
+    proposed_end: Mapped[str | None] = mapped_column(String(16))
+    proposed_by: Mapped[str | None] = mapped_column(String(36))
+    proposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+@event.listens_for(TripActivity, "before_insert")
+def _seed_hotel_times(_mapper, _conn, target) -> None:
+    """D-252: a date-only hotel gets its tentative check-in/out as a proposal
+    when it's created, whichever path creates it — and never on an update."""
+    from app.trips.proposals import seed_hotel_times
+    seed_hotel_times(target)
 
 
 class TripActivityTraveler(Base):

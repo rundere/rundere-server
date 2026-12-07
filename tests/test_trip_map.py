@@ -161,8 +161,10 @@ if DEPS:
             assert [k["key"] for k in body["kinds"]] == ["flights", "stays", "activities",
                                                          "travel"]
             assert [f["type"] for f in body["features"]] == ["flight"]
-            assert [(u["type"], u["no_date"], u["no_pin"]) for u in body["unplaced"]] == [
-                ("event", True, True)]
+            # The undated event is a pure proposal (D-252): the owner sees it
+            # in the side panel; a view-only share never sees it.
+            assert [(u["type"], u["no_date"], u["no_pin"]) for u in body["unplaced"]] == (
+                [("event", True, True)] if who == "owner" else [])
         assert client.get(url, headers=heads["stranger"]).status_code == 404
         assert client.get(url).status_code == 401
 

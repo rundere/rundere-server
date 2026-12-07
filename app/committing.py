@@ -909,6 +909,9 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
                 existing.type, existing.values = atype, values
                 existing.geo = geo
                 existing.starts_at = values.get("when") or ""
+                # D-252: keep a pending proposal, unless this booking now matches it.
+                from app.trips.proposals import settle_after_recapture
+                settle_after_recapture(existing)
                 flag_modified(existing, "values")
                 act_id = existing.id
             else:

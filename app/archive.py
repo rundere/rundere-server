@@ -418,6 +418,8 @@ def trip_section(session: Session, user: User, trip: Trip) -> dict:
         keys = _own_capture_keys(session, user, trip.id)
         activities = (acts_q.filter(TripActivity.source_item_key.in_(keys))
                       .order_by(TripActivity.starts_at, TripActivity.id).all()) if keys else []
+        # D-252: a viewer's export holds no pure proposal.
+        activities = scope.visible_activities(session, user, trip, activities)
     who = who_svc.activity_map(session, [a.id for a in activities])
 
     # Costs: only the people on a cost see it (D-183), the trip's owner included.

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.trips import proposals
 from app.models import (Bag, DiscoveryExclusion, DiscoveryFinding, InventoryItem,
                         PackingItem, PackingPlan,
                         PackingProfile, PackingTemplate, PackingTemplateItem,
@@ -303,8 +304,9 @@ def generate_plan(session: Session, trip, *, resolve_airport, geocoder,
     # Read now: after a rollback these would reload from a session in trouble.
     trip_id, generated_at, bag_ids_saved = trip.id, plan.generated_at, plan.bag_ids
     try:
-        acts = session.query(TripActivity).filter(
-            TripActivity.trip_id == trip.id).all()
+        # D-252: planning uses firm items; a pure proposal counts for nothing.
+        acts = proposals.counting(session.query(TripActivity).filter(
+            TripActivity.trip_id == trip.id).all())
         derived = derive_locations(acts, resolve_airport=resolve_airport,
                                    geocoder=geocoder)
         # Weather is the same for everyone on the trip, so use this person's own
