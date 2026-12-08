@@ -3965,14 +3965,18 @@ def move_activity_form(trip_id: str, activity_id: str, request: Request,
 def move_activity(trip_id: str, activity_id: str, request: Request,
                   day: str = Form(""), time: str = Form(""),
                   after_id: str = Form(""), before_id: str = Form(""),
+                  same_day: str = Form(""),
                   session: Session = Depends(get_session)):
     """Write a proposal (§16.3): an exact `time` on `day`, or a placement — an
     hour after `after_id`, an hour before `before_id`, else after the day's last
     item, or the person's day start on an empty day. `day=unscheduled` sends a
     proposal to Unscheduled; a firm item is unlocked first (the two-click
-    shortcut, confirmed in the form)."""
+    shortcut, confirmed in the form). `same_day` is the day view's move (D-261):
+    409 unless the new start is on the day the item is shown on now."""
     trip, a = _proposal_item(session, request, trip_id, activity_id)
     uid = _user_id(request)
+    if same_day and day == "unscheduled":
+        raise HTTPException(409, "the day view can't unschedule an item (D-261)")
     if day == "unscheduled":
         _step(lambda: proposals.withdraw(a, unlock_first=True, by=uid))
         session.commit()
@@ -3999,6 +4003,8 @@ def move_activity(trip_id: str, activity_id: str, request: Request,
         user = session.get(User, uid) if uid else None
         start = _step(lambda: proposals.place(day, after=after, before=before,
                                               day_start=getattr(user, "day_start_time", None)))
+    if same_day:
+        _step(lambda: proposals.keep_day(a, start))
     _step(lambda: proposals.propose(a, start, by=uid))
     session.commit()
     return _timeline_fragment(request, session, trip)
@@ -4108,3 +4114,82 @@ def withdraw_proposal(trip_id: str, activity_id: str, request: Request,
     return _timeline_fragment(request, session, trip,
                               message="Proposal discarded." if outcome == "discarded"
                               else "Moved to Unscheduled.")
+
+
+# ----------------------------------------------------------------- the day view (D-261)
+# SPEC-8 §16.7, YONDER-418. One day as an hour grid, opened from its header on
+# the timeline. It only reads: a drag or the time field posts to …/move with
+# same_day (the server refuses another day), and lock and discard use the
+# routes above, so the grid moves and locks exactly as the timeline does. Those
+# answer with the timeline; the grid redraws itself on rundere:timeline.
+
+def _hour_label(h: int) -> str:
+    return f"{h % 12 or 12} {'AM' if h < 12 else 'PM'}"
+
+
+def _day_view_context(session: Session, trip: Trip, user, day: str) -> dict:
+    from datetime import timedelta
+    from app.trips import dayview
+    sees = scope.sees_proposals(session, user, trip)
+    can_edit = scope.can_edit_trip(session, user, trip)
+    # D-252: what this person may see, where they see it — a viewer gets firm
+    # items at firm times and never a proposal, exactly as on the timeline.
+    acts = scope.visible_activities(session, user, trip)
+    names = _roster_names(session, trip.id)
+    tags = who.activity_map(session, [a.id for a in acts]) if len(names) > 1 else {}
+    people = _proposer_names(session, acts) if sees else {}
+    days: set[str] = {day}
+    try:
+        d, last = date.fromisoformat(trip.start_date), date.fromisoformat(trip.end_date)
+        while d <= last and len(days) < 120:
+            days.add(d.isoformat())
+            d += timedelta(days=1)
+    except (TypeError, ValueError):
+        pass
+    items = []
+    for a in acts:
+        if sees and proposals.has_proposal(a):
+            # A proposed start with no proposed end (a date-only booking given
+            # a time) still runs to its firm end: it spans the same days.
+            firm_end = (a.values or {}).get("endWhen") or ""
+            start = a.proposed_start
+            end = a.proposed_end or (firm_end if firm_end[:10] >= start[:10] else "")
+        else:
+            start, end = a.starts_at or "", (a.values or {}).get("endWhen") or ""
+        row = _activity_display(a, tags.get(a.id), names)
+        if sees:
+            row = _plan_display(row, a, people)
+        if proposals.is_day(start[:10]):
+            days.add(start[:10])
+        items.append({"start": start, "end": end, "row": row,
+                      "end_label": fmt_time_only(end)})
+    grid = dayview.layout(day, items)
+    # Moving needs edit access and the editors' view (a demo server has neither,
+    # D-198), and only on an item's first day: a hotel's later nights stay put.
+    movable = sees and can_edit
+    for b in grid["blocks"] + grid["all_day"]:
+        b["can_move"] = movable and b["first_day"] and b["row"].get("can_move", False)
+        b["time"] = (b["row"].get("shown_start") or "")[11:16]
+    order = sorted(days)
+    i = order.index(day)
+    tops = [b["top"] for b in grid["blocks"]]
+    day_start = getattr(user, "day_start_time", None) or proposals.DEFAULT_DAY_START
+    first = min(tops) if tops else int(day_start[:2]) * 60
+    return {"trip": {"id": trip.id}, "day": day, "day_label": fmt_date(day),
+            "prev_day": order[i - 1] if i > 0 else "",
+            "next_day": order[i + 1] if i + 1 < len(order) else "",
+            "blocks": grid["blocks"], "all_day": grid["all_day"],
+            "hours": [{"h": h, "label": _hour_label(h)} for h in range(24)],
+            "scroll_to": max(0, first - 60),
+            "can_drag": movable, "read_only": not can_edit, "snap": dayview.SNAP}
+
+
+@router.get("/{trip_id}/day/{day}", response_class=HTMLResponse)
+def day_view(trip_id: str, day: str, request: Request, session: Session = Depends(get_session)):
+    """The day view (D-261): anyone who can see the trip can open it; only the
+    trip's editors get handles, the time field and proposals."""
+    trip = scope.trip_or_none(session, request, trip_id)
+    if trip is None or not proposals.is_day(day):
+        return HTMLResponse("", status_code=404)
+    return templates.TemplateResponse(request, "_day_view.html",
+                                      _day_view_context(session, trip, scope.user_of(request), day))

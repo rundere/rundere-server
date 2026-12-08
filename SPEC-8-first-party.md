@@ -1113,19 +1113,45 @@ Written into 16.1 to 16.3:
 - **Notes:** a timeline Note is always firm, and undated Notes sit in their
   own **Notes** group that everyone can see.
 
-### 16.7 Later: the day view (separate feature)
+### 16.7 The day view (D-261)
 
-The owner wants this, but as its own feature (2026-11-26), not part of
-406/209. Each day header on the timeline opens an hour-by-hour grid of that
-day.
+> **The feature agreed with the owner on 2026-11-26; D-261 approved by the
+> owner on 2026-12-08; built in 5.1 (YONDER-418).** It is its own feature, not part of 406/209, and
+> moves and locks exactly as 16.3 says, through the same endpoints.
 
-- An item is dragged to a time within that day; its position on the grid is
-  its time.
-- An item can't be moved to another day from the day view. That stays on the
-  main timeline.
-- Moves there write proposals and lock the same way, through the same
-  endpoints.
-- It needs its own Plane item and decision number when it's scheduled.
+Each day on the timeline opens an hour-by-hour grid of that day, where an item's
+position is its time.
+
+- **D-261: a day's hour grid, which never changes the day.**
+  - A **Day view** button on each day header opens the grid for that day, with
+    the previous and next day of the trip a click away. Unscheduled and Notes
+    have no day, so they have no day view.
+  - **Dragging an item up or down writes a proposal** at the time it's dropped
+    on (16.3: the duration is kept, and a firm item keeps counting at its firm
+    time until it's locked). The web grid snaps to **15 minutes**; the apps
+    keep 30 (owner, 2026-12-08). The start stays within the day; a kept end may
+    run past midnight.
+  - **It never moves an item to another day.** The grid's moves carry
+    `same_day`, and the server refuses (409) a move whose new start isn't on
+    the day the item is shown on now. Changing the day stays on the main
+    timeline (Move to…, or a drag between days).
+  - **What it shows.** Everything the person sees on that day (16.2): editors
+    see each item where its proposal puts it, dashed as on the timeline, with
+    a padlock on the card and Lock in and Discard in the list under the grid;
+    viewers see firm items at their firm times,
+    with no handles and no proposals. An item with a date and no time, and a
+    timed Note, are shown but can't be dragged; a date-only item sits in an
+    **All day** strip above the hours.
+  - **Multi-day items show on every day they span** (owner, 2026-12-08): at
+    their time on the first day, then in the All day strip ("night 2", "until
+    11:00 AM" on the last). They can be dragged only on their first day.
+  - **Overlaps sit side by side.** Several items can be proposed for one slot
+    (16.1), so items whose times overlap share the width.
+  - **Without a drag**, each card has a time field that proposes the same way
+    (YONDER-209's accessible fallback), so the grid never needs a pointer.
+  - **The apps** draw their own grid on the same endpoints: `PUT
+    …/proposal` with an exact `start` and `same_day: true`. They gate on the
+    capability `day_view` (D-244), which says the server honours `same_day`.
 
 ### 16.8 Tests
 
@@ -1745,8 +1771,12 @@ A **Map** tab beside Timeline shows the trip's timeline on an interactive map.
     There's a two-step shortcut that runs both in that order.
   - Dismissing deletes only a pure proposal. Discarding a firm item's proposal
     never deletes the booking.
-  - The hour-grid day view is a separate, later feature.
+  - The hour-grid day view is a separate feature, D-261.
   See §16.3–16.5 and §16.7.
 - **D-254 — Agents always propose (YONDER-406; owner, 2026-11-25).** The MCP
   tools write times only as proposals, and there's no MCP lock tool; locking is
   a person's decision. See §16.5.
+- **D-261 — The day view never changes the day (YONDER-418; owner,
+  2026-11-26 and 2026-12-08).** Each day opens an hour grid where a drag
+  proposes a time on that day only (`same_day`, 409 otherwise), snapping to 15
+  minutes on the web. Multi-day items show on every day they span. See §16.7.

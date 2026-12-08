@@ -38,6 +38,7 @@ def current() -> list[str]:
         "my_profiles",         # edit your own discovery and packing profiles: /me/discovery-profile, /me/packing-profile (YONDER-408)
         "my_inventory",        # your inventory, bags and packing templates: /me/inventory, /me/bags, /me/packing-templates (YONDER-408)
         "timeline_proposals",  # proposed vs firm times: ActivityOut plan fields, …/proposal, lock, unlock, day_start_time (D-252, D-253)
+        "day_view",            # same_day on PUT …/proposal: a day's hour grid never changes the day (D-261)
     ]
     if account_deletion.available():
         names.append("account_delete")     # the web Delete page exists (D-242)
