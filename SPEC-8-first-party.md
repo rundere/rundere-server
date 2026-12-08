@@ -832,7 +832,7 @@ pass the guardrails: no migration and no app release.
   at night: the door crowd is drawn in `foam`, which in dark mode is the
   tower's own `feature` colour (one scene draws both modes, D-239). Tags:
   `work`, `business`, `office`, `urban`.
-- **Chosen, never proposed.** A theme package may set `"match": false`. Match my
+- **D-260: chosen, never proposed.** A theme package may set `"match": false`. Match my
   next trip's model is never offered such a theme, because nothing about a
   trip's destination or months says it's a work trip (there is no trip-purpose
   signal). It's left out before the proposal's fingerprint is taken, so
