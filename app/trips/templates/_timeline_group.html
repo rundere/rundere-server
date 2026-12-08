@@ -1,0 +1,91 @@
+{# One day (or the Unscheduled / Notes group) of the timeline, for
+   _timeline.html. `day` is the group; the cards carry what the drag needs:
+   their shown start and title for the live readout (timeline-drag.js). #}
+<details class="bp-group yn-filterable" data-grp="timeline" open
+         {% if day.key == '_unscheduled' %}id="tl-unscheduled"{% elif day.key == '_notes' %}id="tl-notes"{% endif %}
+         data-day="{{ day.day }}"{% if day.key == '_unscheduled' %} data-drop="unscheduled"{% elif day.day %} data-drop="day"{% endif %}>
+  <summary class="bp-group-label">{{ day.label }}
+    <span class="bp-group-count">{{ day.activities | length }}</span></summary>
+  {% if day.key == '_unscheduled' and not read_only %}<p class="yn-tl-hint">Proposed, with no date yet. Use <b>Move to…</b> to put one on a day.</p>{% endif %}
+  {# The timeline component (design README §6, YONDER-262): a 1px line down the
+     day with an 8px node per item; the next moment's node is lit (D-172). #}
+  <div class="card blueprint bp-daycard yn-tl">
+    {% for act in day.activities %}
+    {% set tentative = act.plan in ('proposed', 'change', 'unscheduled') %}
+    <details class="bp-act{% if act.id == next_activity_id %} is-next{% endif %}{% if tentative %} is-proposed{% endif %}"
+             id="act-{{ act.id }}" data-id="{{ act.id }}"
+             {% if act.can_move and can_drag and not read_only %}data-movable="1" data-start="{{ act.shown_start }}"
+             data-title="{{ act.title }}"{% if act.can_unlock %} data-firm="1"{% endif %}{% endif %}>
+      <summary class="yn-actrow">
+        {% if act.can_move and can_drag and not read_only %}<span class="yn-drag-handle" title="Drag to move (proposes a new time)" aria-hidden="true">⠿</span>{% endif %}
+        <span class="yn-tl-node" aria-hidden="true"></span>{% if act.id == next_activity_id %}<span class="sr-only">Next up: </span>{% endif %}
+        <span class="tag tag-chip bp-typetag">{{ icon('plane' if act.type == 'flight' else 'home' if act.type == 'lodging' else 'pin', 14) }}{{ act.type_label }}</span>
+        <div class="bp-act-main">
+          <div class="bp-act-title">{{ act.title }}{% if act.is_pure %} <span class="tag yn-proposed-badge">Proposed</span>{% endif %}</div>
+          {% if act.subtitle %}<div class="bp-act-sub">{{ act.subtitle }}</div>{% endif %}
+        </div>
+        {% if act.traveler_names %}<span class="bp-who" title="Who this is for">{% for n in act.traveler_names %}<span class="tag tag-neutral bp-who-tag">{{ n }}</span>{% endfor %}</span>{% endif %}
+        {% if act.multi_day %}<span class="tag tag-neutral bp-span">{{ act.span_label }}</span>{% endif %}
+        {% if act.time_label or act.was_label %}<div class="bp-act-time">{% if act.was_label %}<s class="yn-was" title="The firm time until this is locked in">{{ act.was_label }}</s> {% endif %}{{ act.time_label }}</div>{% endif %}
+        {% if act.can_lock and not read_only %}
+        <button type="button" class="yn-lock-btn" title="Lock in {{ act.time_label or 'this' }}" aria-label="Lock in {{ act.title }}"
+                hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/lock"
+                hx-target="#timeline-body" hx-swap="outerHTML">{{ icon('lock', 16) }}</button>
+        {% endif %}
+        <span class="bp-chevron">▸</span>
+      </summary>
+      <div class="bp-act-body">
+        {% if act.proposer %}<p class="yn-proposer">{{ 'Suggested' if act.proposer == 'Run·dere' else 'Proposed' }} by {{ act.proposer }}{% if act.was_label %} · firm until it's locked in: {{ act.was_label }}{% endif %}</p>{% endif %}
+        {% if act.fields %}
+        <div class="bp-field-grid">
+          {% for fl in act.fields %}
+          <div class="bp-field-item">
+            <div class="bp-field-label">{{ fl.label }}</div>
+            {% if fl.is_link %}
+              <a href="{{ fl.value }}" target="_blank" rel="noopener" class="bp-field-link">{{ fl.value }}</a>
+            {% else %}
+              <div class="bp-field-value">{{ fl.value }}</div>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+        <div class="bp-act-btns">
+          {% if act.map_url %}
+          <a class="btn btn-secondary bp-sm" href="{{ act.map_url }}" target="_blank" rel="noopener">Map&nbsp;↗</a>
+          {% endif %}
+          {% if not read_only %}
+          {% if act.can_lock %}
+          <button class="btn btn-primary bp-sm" hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/lock"
+                  hx-target="#timeline-body" hx-swap="outerHTML">{{ icon('lock', 14) }} Lock in</button>
+          {% endif %}
+          {% if act.can_move %}
+          <button class="btn btn-secondary bp-sm"
+                  hx-get="/trips/{{ trip.id }}/activity/{{ act.id }}/move" hx-target="#modal-root">Move to…</button>
+          {% endif %}
+          {% if act.plan == 'change' %}
+          <button class="btn btn-ghost bp-sm" title="Keep the booking at its firm time"
+                  hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/proposal/withdraw"
+                  hx-target="#timeline-body" hx-swap="outerHTML">Discard proposal</button>
+          {% elif act.plan == 'proposed' %}
+          <button class="btn btn-ghost bp-sm"
+                  hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/proposal/withdraw"
+                  hx-target="#timeline-body" hx-swap="outerHTML">Move to Unscheduled</button>
+          {% endif %}
+          {% if act.can_unlock and act.plan != 'change' %}
+          <button class="btn btn-ghost bp-sm" title="Make it a proposal again: it stays on its day but stops counting"
+                  hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/unlock"
+                  hx-target="#timeline-body" hx-swap="outerHTML">{{ icon('lock', 14) }} Unlock</button>
+          {% endif %}
+          <button class="btn btn-secondary bp-sm"
+                  hx-get="/trips/{{ trip.id }}/activity/{{ act.id }}/edit" hx-target="#modal-root">Edit</button>
+          <button class="btn btn-danger bp-sm"
+                  hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/delete"
+                  hx-confirm="{{ 'Dismiss this proposal? It is deleted.' if act.is_pure else 'Delete this activity?' }}">{{ 'Dismiss' if act.is_pure else 'Delete' }}</button>
+          {% endif %}
+        </div>
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+</details>

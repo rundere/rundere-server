@@ -79,6 +79,15 @@
         Show the scenery along the foot of the page (travel themes only)</label>
       <button class="act" type="submit" style="margin-top:12px">Save appearance</button>
     </form>
+    <h3 style="margin-top:28px" id="day-start">Timeline</h3>
+    {# SPEC-8 §16.3 (D-253): where an item dropped onto an empty day lands. #}
+    <form method="post" action="/account/day-start">
+      <label>My day starts at
+        <input class="input" type="time" name="day_start_time" value="{{ u.day_start_time or '08:00' }}" required>
+      </label>
+      <button class="act" type="submit">Save</button>
+      <p class="why">An item you move onto an empty day is proposed for this time. You can change its time after.</p>
+    </form>
     {% if default_theme is not none %}
     {# D-258: the theme new accounts start with. Admins only. #}
     <form method="post" action="/account/default-theme" class="ap-default" id="default-theme">
