@@ -200,6 +200,9 @@ if DEPS:
                 assert themes.is_known(theme) and theme != themes.BASE
                 seen.append(theme)
             assert set(seen[:len(travel)]) == set(travel)         # a full cycle
+            # Work (YONDER-423) is in the demo's cycle like any theme: D-260's
+            # `match: false` only keeps it out of Match my next trip.
+            assert "work" in seen
             # An unreadable manifest leaves the theme alone.
             with mock.patch.object(themes, "ids", side_effect=OSError("gone")):
                 assert demo_seed.rotate_theme(s, TODAY + timedelta(days=1)) is None
