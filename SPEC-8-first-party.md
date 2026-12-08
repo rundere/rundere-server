@@ -1115,9 +1115,8 @@ Written into 16.1 to 16.3:
 
 ### 16.7 The day view (D-261)
 
-> **The feature agreed with the owner on 2026-11-26; D-261 written from the
-> owner's answers of 2026-12-08, awaiting their approval; built in 5.1
-> (YONDER-418).** It is its own feature, not part of 406/209, and
+> **The feature agreed with the owner on 2026-11-26; D-261 approved by the
+> owner on 2026-12-08; built in 5.1 (YONDER-418).** It is its own feature, not part of 406/209, and
 > moves and locks exactly as 16.3 says, through the same endpoints.
 
 Each day on the timeline opens an hour-by-hour grid of that day, where an item's
