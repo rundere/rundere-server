@@ -69,9 +69,14 @@ def _money(m) -> tuple[Decimal, str] | None:
 def amounts(payload: dict) -> dict | None:
     """{"total": (amount, cur) | None, "paid": … | None, "due_date": str | None},
     or None when there's no price to log. The total is the printed total, else
-    `cost`, else paid + due when they're in one currency."""
+    paid + due when they're in one currency.
+
+    Only `payment` (schema 1.5.0) counts, never a bare `cost`: re-extracting
+    real confirmations showed older `cost` values were often a bag fee or a
+    figure the email doesn't print, so a capture from before 1.5.0 logs no
+    costs unless someone enters its price on review (which writes `payment`)."""
     pay = payload.get("payment") or {}
-    total = _money(pay.get("total")) or _money(payload.get("cost"))
+    total = _money(pay.get("total"))
     paid, due = _money(pay.get("paid")), _money(pay.get("due"))
     if total is None and (paid or due):
         parts = [p for p in (paid, due) if p]
@@ -193,6 +198,9 @@ def log(session: Session, item: TravelItem, payload: dict, trip_id: str | None,
     payer = review.get("cost_payer_id")
     if payer not in roster:
         payer = getattr(owner, "traveler_id", None)
+    if not roster:
+        return {**row, "operation": "skip",
+                "skipped": "this trip has no travellers yet, so its costs weren't logged"}
     if owner is None or payer not in roster:
         return {**row, "operation": "skip",
                 "skipped": "the person who captured it isn't a traveller on this trip, "

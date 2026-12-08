@@ -149,7 +149,10 @@ people up and make the trip's actual cost.
   - **One Plan line per booking, plus an Actual for what was paid.** On
     logging:
     - The **Plan line** is a kept planned cost for the booking's full price
-      (`total`, else `paid` + `due` in one currency). It carries the due date,
+      (`total`, else `paid` + `due` in one currency). Only `payment` counts:
+      a capture from before schema 1.5.0 has just `cost`, which logs nothing.
+      Re-extracting real confirmations on NEXT (2026-12-08) showed those older
+      values were often a bag fee or a figure the email doesn't print. It carries the due date,
       when one is given, and is linked to the timeline item.
     - The **Actual** is an expense for the `paid` amount, linked to that Plan
       line (D-181) and to the timeline item.

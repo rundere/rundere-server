@@ -241,6 +241,15 @@ def test_an_amendment_leaves_hand_edits_and_hand_deletes_alone(w):
     assert plan.amount == "520" and not paid
 
 
+def test_a_bare_cost_from_before_payment_logs_nothing(w):
+    """Real captures showed pre-1.5.0 `cost` values were often a bag fee: only
+    `payment` reaches Costs."""
+    old = _stay("BC-OLD", _pay(total=EUR(47)))
+    old.pop("payment")
+    _, row = _log(w, old, key="bc-old")
+    assert row is None and _costs(w)[0] == []
+
+
 def test_costs_off_and_the_reviewers_payer(w):
     _, row = _log(w, _stay("BC-OFF", _pay(total=EUR(90), paid=EUR(90))), key="bc-off",
                   review={"costs_off": True})
