@@ -819,7 +819,8 @@ pass the guardrails: no migration and no app release.
 
 ### Work, a theme that's chosen, not matched (D-260)
 
-> **Agreed with the owner on 2026-12-06; built in 5.1 (YONDER-423).** It amends
+> **Agreed with the owner on 2026-12-06 (the theme) and 2026-12-07 (D-260);
+> built in 5.1 (YONDER-423).** It amends
 > D-259's "the installed travel themes".
 
 - **Work** is a sixth travel theme, a Metro variant for business travel: Metro's
