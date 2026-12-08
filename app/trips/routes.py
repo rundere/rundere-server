@@ -297,6 +297,53 @@ def _activity_display(a: TripActivity, tagged: list[int] | None = None,
     }
 
 
+def _plan_display(row: dict, a: TripActivity, people: dict[int, str]) -> dict:
+    """An editor's view of one item (SPEC-8 §16.4, D-252): where its proposal
+    puts it, the firm time it would replace, who proposed it, and which of
+    lock / unlock / move / unschedule apply. Viewers never get here, so their
+    rows stay exactly as before: firm times only (§16.2)."""
+    start, end = a.proposed_start, a.proposed_end
+    note = a.type == proposals.NOTE
+    pure = proposals.is_pure_proposal(a)
+    firm_when = (a.values or {}).get("when") or ""
+    if proposals.has_proposal(a):
+        state = "proposed" if pure else "change"
+    else:
+        state = "note" if note else ("unscheduled" if pure else "firm")
+    row.update({"plan": state, "is_note": note, "is_pure": pure,
+                "can_move": not note, "can_unlock": not note and not pure,
+                "can_lock": not note and proposals.has_proposal(a),
+                "proposed_start": start or "", "was_label": "", "proposer": ""})
+    if not proposals.has_proposal(a):
+        return row
+    # The card shows the proposed slot; the firm time it would replace is struck
+    # through, with its date when the proposal moved it to another day.
+    row["time_label"] = fmt_time_only(start)
+    if firm_when and firm_when != start:
+        row["was_label"] = (fmt_time_only(firm_when) if firm_when[:10] == start[:10]
+                            else fmt_datetime(firm_when))
+    multi = bool(end and end[:10] != start[:10])
+    row["multi_day"] = multi
+    row["span_label"] = ("→ " + fmt_date_short(end)) if multi else ""
+    # A seeded hotel time has no proposer (§16.1): Run·dere suggested it.
+    row["proposer"] = people.get(a.proposed_by, "") if a.proposed_by else "Run·dere"
+    return row
+
+
+def _proposer_names(session: Session, acts) -> dict[int, str]:
+    """User id → the name a card shows ("proposed by Ben"): the person's
+    traveller name when linked, else their username."""
+    from app.models import User
+    ids = {a.proposed_by for a in acts if getattr(a, "proposed_by", None)}
+    if not ids:
+        return {}
+    out = {}
+    for u in session.query(User).filter(User.id.in_(ids)).all():
+        t = session.get(TravelerIdentity, u.traveler_id) if u.traveler_id else None
+        out[u.id] = (t.display_name if t else None) or u.username
+    return out
+
+
 def _roster_names(session: Session, trip_id: str) -> dict[int, str]:
     ids = who.roster_ids(session, trip_id)
     if not ids:
@@ -349,36 +396,47 @@ def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
     }}
 
 
-def timeline_day_groups(session: Session, trip: Trip, acts=None) -> list[dict]:
+UNSCHEDULED, NOTES = "_unscheduled", "_notes"
+
+
+def timeline_day_groups(session: Session, trip: Trip, acts=None, *,
+                        proposals_shown: bool = False) -> list[dict]:
     """The timeline as day groups of display-ready activities — shared by the
     trip page and the PDF export. `acts` is what the caller may show: the
-    person's visible items on the page, firm items in the PDF (D-252)."""
+    person's visible items on the page, firm items in the PDF (D-252).
+
+    With `proposals_shown` (the trip's editors, scope.sees_proposals) an item
+    sits where its proposal puts it and carries its plan state (§16.4);
+    otherwise everything is placed by its firm time, as the PDF and viewers
+    need. Undated items go last: **Unscheduled** (pure proposals, D-252
+    amending D-210), then **Notes** (an undated Note is firm, owner 2026-11-26)."""
     acts = list(trip_activities(session, trip.id) if acts is None else acts)
-    # Sort by the denormalized starts_at; '' (undated) sorts to the end.
-    acts.sort(key=lambda a: (a.starts_at or "￿"))
+    at = proposals.shown_start if proposals_shown else (lambda a: a.starts_at or "")
+    # Sort by the shown start; '' (undated) sorts to the end.
+    acts.sort(key=lambda a: (at(a) or "￿"))
     names = _roster_names(session, trip.id)
     tags = who.activity_map(session, [a.id for a in acts]) if len(names) > 1 else {}
+    people = _proposer_names(session, acts) if proposals_shown else {}
     day_groups: list[dict] = []
     index: dict[str, dict] = {}
     for a in acts:
-        key = (a.starts_at or "")[:10] or "_unscheduled"
+        key = at(a)[:10] or (NOTES if a.type == proposals.NOTE else UNSCHEDULED)
         grp = index.get(key)
         if grp is None:
-            grp = {"label": "Date not set" if key == "_unscheduled"
-                   else fmt_date(key), "day": "" if key == "_unscheduled" else key,
-                   "activities": []}
+            grp = {"label": {UNSCHEDULED: "Unscheduled", NOTES: "Notes"}.get(key)
+                   or fmt_date(key), "day": "" if key.startswith("_") else key,
+                   "key": key, "activities": []}
             index[key] = grp
             day_groups.append(grp)
-        grp["activities"].append(_activity_display(a, tags.get(a.id), names))
+        row = _activity_display(a, tags.get(a.id), names)
+        grp["activities"].append(_plan_display(row, a, people) if proposals_shown else row)
+    # The sort put both undated groups after every day; Notes goes very last.
+    day_groups.sort(key=lambda g: g["key"] == NOTES)
     return day_groups
 
 
 def _detail_context(session: Session, trip: Trip, user=None) -> dict:
     al = _al_clients(session, user)
-    # D-252: a viewer never sees a pure proposal (scope.visible_activities).
-    day_groups = timeline_day_groups(session, trip,
-                                     scope.visible_activities(session, user, trip))
-    acts = [a for g in day_groups for a in g["activities"]]
     notes = (trip.notes or "").strip()
     # D-199 (YONDER-185): a view-only share sees the trip without its edit
     # controls, packing or travellers' profile details. The server still refuses
@@ -399,9 +457,7 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
             "adventurelog_url": _collection_url(trip.adventurelog_collection_id,
                                                 al.public_url),
         },
-        "day_groups": day_groups,
-        "has_activities": bool(acts),
-        "next_activity_id": _next_activity_id(session, trip, user),
+        **_timeline_context(session, trip, user),
         "inbox_waiting": _inbox_waiting(session, trip, user),
         "linked_captures": _linked_captures(session, trip.id),
         **_push_state(trip, al),
@@ -413,6 +469,28 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
         "journal": _journal_context(session, trip, user),
         "pdf_topics": _pdf_topics(session, trip, user),
         "trip_map": _map_context(user),
+    }
+
+
+def _timeline_context(session: Session, trip: Trip, user) -> dict:
+    """What the Timeline tab draws (`_timeline.html`), on the page and in the
+    fragment the move and lock routes answer with (§16.4)."""
+    # D-252: a viewer never sees a pure proposal (scope.visible_activities), and
+    # sees firm items at their firm times.
+    sees = scope.sees_proposals(session, user, trip)
+    day_groups = timeline_day_groups(session, trip, scope.visible_activities(session, user, trip),
+                                     proposals_shown=sees)
+    rows = [a for g in day_groups for a in g["activities"]]
+    pending = [a["id"] for a in rows if a.get("can_lock")]
+    return {
+        "day_groups": day_groups,
+        "has_activities": bool(rows),
+        "next_activity_id": _next_activity_id(session, trip, user),
+        "sees_proposals": sees,
+        # The proposals bar: what Lock all would lock, in timeline order, so
+        # "next" can walk through them (§16.4). Hidden from viewers.
+        "proposal_ids": pending if sees else [],
+        "unscheduled_count": sum(1 for a in rows if a.get("plan") == "unscheduled"),
     }
 
 
@@ -3752,3 +3830,248 @@ def delete_activity(trip_id: str, activity_id: str, request: Request,
         session.delete(a)
         session.commit()
     return _redirect(f"/trips/{trip_id}")
+
+
+# ----------------------------------------------------------------- proposals (D-253)
+# SPEC-8 §16.3/§16.4, the web twin of the /api/v1 proposal endpoints. Each
+# step is `proposals.*`, so the web, the API and MCP move and lock alike. Every
+# route needs edit access: trip_or_none answers a viewer's write with 403 (and
+# a demo server's, where nobody may edit, D-198), a stranger's with 404. Each
+# answers with the Timeline fragment, so a move doesn't reload the page.
+
+def _proposal_item(session: Session, request: Request, trip_id: str, activity_id: str):
+    trip = scope.trip_or_none(session, request, trip_id)
+    a = session.get(TripActivity, activity_id) if trip is not None else None
+    if a is None or a.trip_id != trip_id:
+        raise HTTPException(404, "activity not found")
+    return trip, a
+
+
+def _user_id(request: Request):
+    return getattr(scope.user_of(request), "id", None)
+
+
+def _timeline_fragment(request: Request, session: Session, trip: Trip,
+                       undo: list[dict] | None = None, message: str = "") -> HTMLResponse:
+    """The Timeline tab's body, re-rendered after a step. `undo` is what a lock
+    replaced (§16.3: no confirm, but ten seconds to take it back)."""
+    import json
+    user = scope.user_of(request)
+    ctx = {"request": request, "trip": {"id": trip.id},
+           "read_only": not scope.can_edit_trip(session, user, trip),
+           **_timeline_context(session, trip, user),
+           "undo": json.dumps(undo) if undo else "", "toast": message}
+    resp = templates.TemplateResponse(request, "_timeline.html", ctx)
+    # Costs and the map count only firm items: tell them the timeline changed.
+    resp.headers["HX-Trigger"] = "rundere:timeline"
+    return resp
+
+
+def _step(fn):
+    """A proposals step the item's state forbids → 409 with its reason."""
+    try:
+        return fn()
+    except proposals.NotAllowed as err:
+        raise HTTPException(409, str(err)) from None
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from None
+
+
+def _lock_snapshot(a: TripActivity) -> dict:
+    """Everything a lock overwrites, so Undo can put it back exactly."""
+    v = a.values or {}
+    return {"id": a.id, "when": v.get("when") or "", "endWhen": v.get("endWhen") or "",
+            "starts_at": a.starts_at or "", "proposed_start": a.proposed_start,
+            "proposed_end": a.proposed_end, "proposed_by": a.proposed_by,
+            "proposed_at": a.proposed_at.isoformat() if a.proposed_at else None}
+
+
+def _day_choices(session: Session, trip: Trip, user) -> list[dict]:
+    """Move to…'s days: the trip's date range, plus any day an item already
+    sits on outside it."""
+    from datetime import timedelta
+    days: set[str] = set()
+    try:
+        d, end = date.fromisoformat(trip.start_date), date.fromisoformat(trip.end_date)
+        while d <= end and len(days) < 120:
+            days.add(d.isoformat())
+            d += timedelta(days=1)
+    except (TypeError, ValueError):
+        pass
+    for a in scope.visible_activities(session, user, trip):
+        s = proposals.shown_start(a)[:10]
+        if proposals.is_day(s):
+            days.add(s)
+    return [{"day": d, "label": fmt_date(d)} for d in sorted(days)]
+
+
+@router.get("/{trip_id}/activity/{activity_id}/move", response_class=HTMLResponse)
+def move_activity_form(trip_id: str, activity_id: str, request: Request,
+                       session: Session = Depends(get_session)):
+    """Move to… (§16.3): the non-drag way to move an item, YONDER-209's
+    accessible fallback. Opens only for someone who could make the move."""
+    trip = scope.trip_or_none(session, request, trip_id)
+    a = session.get(TripActivity, activity_id) if trip is not None else None
+    if a is None or a.trip_id != trip_id:
+        return HTMLResponse("", status_code=404)
+    user = scope.user_of(request)
+    if not scope.can_edit_trip(session, user, trip):
+        return HTMLResponse("", status_code=403)
+    if a.type == proposals.NOTE:
+        return HTMLResponse("", status_code=409)
+    t = activity_types.get_type(a.type)
+    shown = proposals.shown_start(a)
+    return templates.TemplateResponse(request, "_move_modal.html", {
+        "trip_id": trip_id, "act": {"id": a.id, "title": t.title(a.values or {})},
+        "days": _day_choices(session, trip, user),
+        "current_day": shown[:10], "current_time": shown[11:16],
+        "is_firm": proposals.has_firm_date(a)})
+
+
+@router.post("/{trip_id}/activity/{activity_id}/move", response_class=HTMLResponse)
+def move_activity(trip_id: str, activity_id: str, request: Request,
+                  day: str = Form(""), time: str = Form(""),
+                  after_id: str = Form(""), before_id: str = Form(""),
+                  session: Session = Depends(get_session)):
+    """Write a proposal (§16.3): an exact `time` on `day`, or a placement — an
+    hour after `after_id`, an hour before `before_id`, else after the day's last
+    item, or the person's day start on an empty day. `day=unscheduled` sends a
+    proposal to Unscheduled; a firm item is unlocked first (the two-click
+    shortcut, confirmed in the form)."""
+    trip, a = _proposal_item(session, request, trip_id, activity_id)
+    uid = _user_id(request)
+    if day == "unscheduled":
+        _step(lambda: proposals.withdraw(a, unlock_first=True, by=uid))
+        session.commit()
+        return _timeline_fragment(request, session, trip)
+    if time:
+        start = f"{day}T{time}"
+    else:
+        def neighbour(aid):
+            if not aid:
+                return None
+            n = session.get(TripActivity, aid)
+            if n is None or n.trip_id != trip_id:      # never another trip's times
+                raise HTTPException(400, "after_id/before_id: not an item on this trip")
+            return n
+        after, before = neighbour(after_id), neighbour(before_id)
+        if after is None and before is None and proposals.is_day(day):
+            # Move to… with no time: after whatever is already on that day.
+            on_day = sorted((o for o in scope.visible_activities(session, scope.user_of(request), trip)
+                             if o.id != a.id and proposals.shown_start(o)[:10] == day
+                             and proposals.parse_local(proposals.shown_start(o))),
+                            key=proposals.shown_start)
+            after = on_day[-1] if on_day else None
+        from app.models import User
+        user = session.get(User, uid) if uid else None
+        start = _step(lambda: proposals.place(day, after=after, before=before,
+                                              day_start=getattr(user, "day_start_time", None)))
+    _step(lambda: proposals.propose(a, start, by=uid))
+    session.commit()
+    return _timeline_fragment(request, session, trip)
+
+
+@router.post("/{trip_id}/activity/{activity_id}/lock", response_class=HTMLResponse)
+def lock_activity(trip_id: str, activity_id: str, request: Request,
+                  session: Session = Depends(get_session)):
+    """Lock it in: the proposed times become the firm ones (§16.3)."""
+    trip, a = _proposal_item(session, request, trip_id, activity_id)
+    before = _lock_snapshot(a)
+    _step(lambda: proposals.lock(a))
+    session.commit()
+    return _timeline_fragment(request, session, trip, undo=[before], message="Locked in.")
+
+
+@router.post("/{trip_id}/lock", response_class=HTMLResponse)
+def lock_all_activities(trip_id: str, request: Request, session: Session = Depends(get_session)):
+    """Lock all: every item with a proposed time. Unscheduled items have no time
+    to lock and stay where they are; Notes are always firm."""
+    trip = scope.trip_or_none(session, request, trip_id)
+    if trip is None:
+        raise HTTPException(404, "trip not found")
+    acts = (session.query(TripActivity)
+            .filter(TripActivity.trip_id == trip.id, TripActivity.proposed_start.isnot(None),
+                    TripActivity.type != proposals.NOTE).order_by(TripActivity.id).all())
+    undo = []
+    for a in acts:
+        undo.append(_lock_snapshot(a))
+        proposals.lock(a)
+    session.commit()
+    n = len(undo)
+    return _timeline_fragment(request, session, trip, undo=undo,
+                              message=f"Locked in {n} item{'' if n == 1 else 's'}.")
+
+
+@router.post("/{trip_id}/lock/undo", response_class=HTMLResponse)
+def undo_lock(trip_id: str, request: Request, undo: str = Form(""),
+              session: Session = Depends(get_session)):
+    """Undo a lock (§16.3's ten seconds). Each item goes back to exactly what it
+    was, but only if it's still as the lock left it — firm at the locked time,
+    nothing proposed since — so a late Undo can't overwrite someone's newer
+    change. Only items on this trip; the times are checked like any other."""
+    import json
+    trip = scope.trip_or_none(session, request, trip_id)
+    if trip is None:
+        raise HTTPException(404, "trip not found")
+    try:
+        rows = json.loads(undo or "[]")
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list) or len(rows) > 1000:
+        raise HTTPException(400, "undo: not a lock to take back")
+    restored = 0
+    for r in rows:
+        a = session.get(TripActivity, str((r or {}).get("id", ""))) if isinstance(r, dict) else None
+        if a is None or a.trip_id != trip.id or a.type == proposals.NOTE:
+            continue
+        locked_at = r.get("proposed_start") or ""
+        if proposals.has_proposal(a) or (a.starts_at or "") != locked_at:
+            continue                                   # changed since: leave it
+        ok = all(not v or proposals.is_day(v) or proposals.parse_local(v)
+                 for v in (r.get("when"), r.get("endWhen"), r.get("starts_at"),
+                           r.get("proposed_start"), r.get("proposed_end")))
+        if not ok:
+            continue
+        v = dict(a.values or {})
+        for key in ("when", "endWhen"):
+            if r.get(key):
+                v[key] = r[key]
+            else:
+                v.pop(key, None)
+        a.values = v
+        a.starts_at = r.get("starts_at") or ""
+        a.proposed_start, a.proposed_end = r.get("proposed_start"), r.get("proposed_end") or None
+        by = r.get("proposed_by")
+        a.proposed_by = by if isinstance(by, int) else None
+        try:
+            a.proposed_at = datetime.fromisoformat(r["proposed_at"]) if r.get("proposed_at") else None
+        except ValueError:
+            a.proposed_at = None
+        restored += 1
+    session.commit()
+    return _timeline_fragment(request, session, trip,
+                              message="Undone." if restored else "Changed since, so left as it is.")
+
+
+@router.post("/{trip_id}/activity/{activity_id}/unlock", response_class=HTMLResponse)
+def unlock_activity(trip_id: str, activity_id: str, request: Request,
+                    session: Session = Depends(get_session)):
+    """Firm to proposed at the same times: it stays on its day, dashed, and
+    stops counting towards planning (§16.3 step 1)."""
+    trip, a = _proposal_item(session, request, trip_id, activity_id)
+    _step(lambda: proposals.unlock(a, by=_user_id(request)))
+    session.commit()
+    return _timeline_fragment(request, session, trip)
+
+
+@router.post("/{trip_id}/activity/{activity_id}/proposal/withdraw", response_class=HTMLResponse)
+def withdraw_proposal(trip_id: str, activity_id: str, request: Request,
+                      session: Session = Depends(get_session)):
+    """Discard a firm item's proposal (the booking stays), or move a pure
+    proposal to Unscheduled. Never deletes the item: Dismiss is Delete."""
+    trip, a = _proposal_item(session, request, trip_id, activity_id)
+    outcome = _step(lambda: proposals.withdraw(a, by=_user_id(request)))
+    session.commit()
+    return _timeline_fragment(request, session, trip,
+                              message="Proposal discarded." if outcome == "discarded"
+                              else "Moved to Unscheduled.")

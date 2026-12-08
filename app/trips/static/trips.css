@@ -898,3 +898,39 @@ details.yn-finding[open] > summary .yn-finding-caret { transform: rotate(90deg);
   .tm-map { height: 60vh; }
   .tm-side { max-height: none; }
 }
+
+/* ---- Proposed times on the timeline (SPEC-8 §16.4, D-252) ----
+   A proposal is a dashed outline and a muted fill; a pure proposal also wears
+   a "Proposed" badge, and a firm item with a change shows its old time struck
+   through. The proposals bar sticks to the top of the timeline. */
+.yn-tl .bp-act.is-proposed > .yn-actrow {
+  outline: 1px dashed var(--rd-border); outline-offset: -4px;
+  background: color-mix(in srgb, var(--rd-surface-raised) 60%, transparent); }
+.yn-tl .bp-act.is-proposed .yn-tl-node { background: transparent;
+  box-shadow: inset 0 0 0 1px var(--rd-text-muted); border: 1px dashed var(--rd-text-muted); }
+.yn-tl .bp-act.is-flash > .yn-actrow { outline-color: var(--rd-accent); outline-style: solid; }
+.yn-proposed-badge { font-size: 11px; padding: 1px 6px; border: 1px dashed var(--rd-text-muted);
+  border-radius: var(--rd-radius-pill); color: var(--rd-text-muted); background: transparent;
+  vertical-align: middle; }
+.yn-was { color: var(--rd-text-muted); margin-right: 4px; }
+.yn-proposer { margin: 0 0 8px; color: var(--rd-text-muted); font-size: 13px; }
+.yn-tl-hint { margin: 4px 0 8px; color: var(--rd-text-muted); font-size: 13px; }
+.yn-lock-btn { display: inline-flex; align-items: center; justify-content: center;
+  min-width: var(--rd-control-sm); min-height: var(--rd-control-sm); padding: 0;
+  border: 1px solid var(--rd-border); border-radius: var(--rd-radius-control);
+  background: var(--rd-surface); color: var(--rd-text); cursor: pointer; }
+.yn-lock-btn:hover { border-color: var(--rd-accent); }
+.yn-propbar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap;
+  align-items: center; gap: 8px 12px; margin: 0 0 12px; padding: 8px 12px;
+  border: 1px dashed var(--rd-border); border-radius: var(--rd-radius-control);
+  background: var(--rd-surface-raised); }
+.yn-propbar-count { border: 0; background: none; padding: 0; font: inherit; font-weight: 600;
+  color: var(--rd-text); cursor: pointer; min-height: var(--rd-control-sm); }
+.yn-propbar-pill { margin-left: auto; color: var(--rd-text-muted); min-height: var(--rd-control-sm);
+  display: inline-flex; align-items: center; }
+.yn-tl-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 50;
+  display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px;
+  border: 1px solid var(--rd-border); border-radius: var(--rd-radius-control);
+  background: var(--rd-surface-raised); color: var(--rd-text);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .25); }
+.yn-tl-toast form { margin: 0; }
