@@ -1242,6 +1242,52 @@ A **Map** tab beside Timeline shows the trip's timeline on an interactive map.
   - The iOS and Android contract snapshots are refreshed from the app repos as
     usual. The app work is tracked in their own projects.
 
+## 18. Skills over MCP (D-262)
+
+> **Agreed with the owner on 2026-11-27 (YONDER-419); the skills chosen on
+> 2026-12-08. D-262 awaits their approval; built in 5.1.**
+
+MCP's skills extension (SEP-2640, `io.modelcontextprotocol/skills`; the SEP
+is final since 2026-09-13, the extension spec still beta) lets a server ship skills beside its tools: instructions a client
+loads only when a task needs them. Run·dere's research kits were already skill
+folders, served as prompts and as zips. This section serves them, and four new
+guides, as MCP skills.
+
+- **D-262: Run·dere ships its skills over MCP, static and the same for
+  everyone.**
+  - **What's served.** Every research kit (`research_kits/<slug>/SKILL.md`)
+    and every guide (`skills/<slug>/SKILL.md`). The guides, chosen by the owner
+    on 2026-12-08:
+    - `rundere-planning`: reading a trip, who may change what, and that
+      agents only propose (D-254);
+    - `rundere-preferences`: the profile and the trip's combined preferences
+      (D-251), never guessing whose a constraint is;
+    - `rundere-packing`: the user's own list, regenerated safely;
+    - `rundere-saved-places`: the Places Library, dry runs first, filing
+      undated or as a proposal.
+  - **Where.** All of them are MCP skills and zips (`GET /api/v1/skills`,
+    `GET /api/v1/skills/{slug}.zip`). Only the research kits are also
+    `research_*` prompts, because the guides are how-tos rather than tasks.
+    `/api/v1/research-kits` is unchanged.
+  - **On the wire.** The server declares the extension with no settings (so no
+    `resources/directory/read`), and answers `skills/list` and `skills/get`.
+    Each skill's files are resources at `skill://rundere/<name>/<file>`, listed
+    with their SHA-256 digest and size. The header is passed through as
+    written. The SDK declares the extension on the 2026-07-28 handshake
+    (`server/discover`); the two methods answer on every protocol version.
+  - **Graceful (D-146).** A client without the extension never asks for
+    skills, and sees the same tools and prompts as before. Its
+    `resources/list` now also shows the skills' `skill://` files, which it
+    may read or ignore.
+  - **Trust.** Skills are files in the repo, reviewed like code. Nothing in
+    them is generated per user or holds user data, so every caller gets the
+    same answer and a client may cache it for an hour, shared across sign-ins
+    (`cacheScope: public`). A skill changes only with a deploy.
+  - No new runtime dependency: the `mcp` SDK (2.2 and later) has the
+    extension framework. The tests add PyYAML to the dev extra.
+  - No skills-capable client had loaded these when they were built; the tests
+    check the server against the spec.
+
 ## Build order
 
 1. **D-149 stopgap and its test** (YONDER-191): a possible leak today.
@@ -1780,3 +1826,7 @@ A **Map** tab beside Timeline shows the trip's timeline on an interactive map.
   2026-11-26 and 2026-12-08).** Each day opens an hour grid where a drag
   proposes a time on that day only (`same_day`, 409 otherwise), snapping to 15
   minutes on the web. Multi-day items show on every day they span. See §16.7.
+- **D-262 — Skills over MCP, static and the same for everyone (YONDER-419;
+  owner, 2026-11-27 and 2026-12-08).** Every research kit and four guides
+  (planning, preferences, packing, saved places) are MCP skills (SEP-2640) and
+  zips; only the kits are prompts. No user data, nothing per user. See §18.
