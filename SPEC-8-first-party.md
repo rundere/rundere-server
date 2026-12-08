@@ -1245,7 +1245,7 @@ A **Map** tab beside Timeline shows the trip's timeline on an interactive map.
 ## 18. Skills over MCP (D-262)
 
 > **Agreed with the owner on 2026-11-27 (YONDER-419); the skills chosen on
-> 2026-12-08. D-262 awaits their approval; built in 5.1.**
+> 2026-12-08; D-262 approved by the owner on 2026-12-08; built in 5.1.**
 
 MCP's skills extension (SEP-2640, `io.modelcontextprotocol/skills`; the SEP
 is final since 2026-09-13, the extension spec still beta) lets a server ship skills beside its tools: instructions a client
@@ -1827,6 +1827,6 @@ guides, as MCP skills.
   proposes a time on that day only (`same_day`, 409 otherwise), snapping to 15
   minutes on the web. Multi-day items show on every day they span. See §16.7.
 - **D-262 — Skills over MCP, static and the same for everyone (YONDER-419;
-  owner, 2026-11-27 and 2026-12-08).** Every research kit and four guides
+  owner, 2026-11-27 and 2026-12-08; approved 2026-12-08).** Every research kit and four guides
   (planning, preferences, packing, saved places) are MCP skills (SEP-2640) and
   zips; only the kits are prompts. No user data, nothing per user. See §18.
