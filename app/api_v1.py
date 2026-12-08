@@ -4541,6 +4541,11 @@ class MapFeatureOut(BaseModel):
     subtitle: str | None = None
     starts_at: str | None = None
     ends_at: str | None = None
+    # D-252 (§16.2): the trip's editors only; null for a viewer. plan_status
+    # firm | proposed; the proposed times are the item's pending proposal.
+    plan_status: str | None = None
+    proposed_starts_at: str | None = None
+    proposed_ends_at: str | None = None
     colour: str
     pins: list[MapPinOut]
     line: MapLineOut | None = None
@@ -4555,6 +4560,11 @@ class MapUnplacedOut(BaseModel):
     subtitle: str | None = None
     starts_at: str | None = None
     ends_at: str | None = None
+    # D-252 (§16.2): the trip's editors only; null for a viewer. plan_status
+    # firm | proposed; the proposed times are the item's pending proposal.
+    plan_status: str | None = None
+    proposed_starts_at: str | None = None
+    proposed_ends_at: str | None = None
     no_date: bool               # Unscheduled (D-210); drawn too if it has a pin
     no_pin: bool                # nothing to put on the map
 
@@ -4565,6 +4575,9 @@ class TripMapOut(BaseModel):
     hidden: list[str]           # the caller's own choice, the same on every trip
     features: list[MapFeatureOut]
     unplaced: list[MapUnplacedOut]
+    # D-252: true for the trip's editors, who get proposals as a layer the
+    # "proposals" entry in `hidden` switches off (it's not a kind).
+    proposals: bool = False
 
 
 class MapFiltersIn(BaseModel):
@@ -4592,13 +4605,15 @@ def api_trip_map(trip_id: str, user=Depends(authn.current_user),
 def api_put_trip_map_filters(body: MapFiltersIn, user=Depends(authn.current_user),
                              session: Session = Depends(get_session)):
     """Save which trip-map kinds you turned off (D-256): the same on every trip,
-    device and app. Send the whole list; [] shows everything."""
+    device and app. Send the whole list; [] shows everything. `proposals`
+    switches off an editor's proposals layer (D-252)."""
     from app.trips import trip_map
-    unknown = sorted(set(body.hidden) - trip_map.KIND_KEYS)
+    unknown = sorted(set(body.hidden) - trip_map.HIDE_KEYS)
     if unknown:
         raise HTTPException(status_code=422,
                             detail=f"hidden: unknown kind {', '.join(unknown)}; "
-                                   f"use {', '.join(k for k, _, _ in trip_map.KINDS)}")
+                                   f"use {', '.join(k for k, _, _ in trip_map.KINDS)} "
+                                   f"or {trip_map.PROPOSALS}")
     me = session.get(User, user.id)
     me.trip_map_hidden = trip_map.clean_hidden(body.hidden) or None
     session.commit()

@@ -898,3 +898,6 @@ details.yn-finding[open] > summary .yn-finding-caret { transform: rotate(90deg);
   .tm-map { height: 60vh; }
   .tm-side { max-height: none; }
 }
+/* SPEC-8 §16.2: the editors' proposals layer — dashed, as on the timeline. */
+.tm-swatch-proposed { background: transparent; border: 1.5px dashed var(--rd-text-muted); box-sizing: border-box; }
+.tm-pop-proposed { font-style: italic; }

@@ -222,6 +222,11 @@
       <label class="tm-kind"><input type="checkbox" data-map-kind="{{ k.key }}"{% if k.on %} checked{% endif %}>
         <span class="tm-swatch" style="background:{{ k.colour }}" aria-hidden="true"></span>{{ k.label }}</label>
       {% endfor %}
+      {% if trip_map.proposals %}
+      {# SPEC-8 §16.2: proposals not locked in yet, drawn dashed. Editors only. #}
+      <label class="tm-kind tm-kind-proposals"><input type="checkbox" data-map-kind="proposals"{% if trip_map.proposals_on %} checked{% endif %}>
+        <span class="tm-swatch tm-swatch-proposed" aria-hidden="true"></span>Proposals</label>
+      {% endif %}
     </div>
   </div>
   <div class="tm-body">

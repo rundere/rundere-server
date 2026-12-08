@@ -412,11 +412,11 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
         **_costs_context(session, trip, user),
         "journal": _journal_context(session, trip, user),
         "pdf_topics": _pdf_topics(session, trip, user),
-        "trip_map": _map_context(user),
+        "trip_map": _map_context(session, trip, user),
     }
 
 
-def _map_context(user) -> dict:
+def _map_context(session: Session, trip: Trip, user) -> dict:
     """The Map tab's toggles and tiles (SPEC-8 §17, D-256). The data itself is
     fetched when the tab is first shown. Tiles come through the server's own
     route (D-218); with no tile template the map is drawn on a plain background."""
@@ -425,6 +425,9 @@ def _map_context(user) -> dict:
     from app.trips import trip_map
     hidden = trip_map.clean_hidden(getattr(user, "trip_map_hidden", None)) if user else []
     return {"kinds": [{**k, "on": k["key"] not in hidden} for k in trip_map.kinds_out()],
+            # D-252: the editors' proposals layer, a toggle beside the kinds.
+            "proposals": scope.sees_proposals(session, user, trip),
+            "proposals_on": trip_map.PROPOSALS not in hidden,
             "tiles": "/places/map/tiles/{z}/{x}/{y}.png" if map_enabled() else "",
             "attribution": settings.map_tile_attribution if map_enabled() else "",
             # Saved on the account when there is one to write to; with sign-in
