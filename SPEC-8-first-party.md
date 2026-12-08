@@ -1247,8 +1247,8 @@ A **Map** tab beside Timeline shows the trip's timeline on an interactive map.
 > **Agreed with the owner on 2026-11-27 (YONDER-419); the skills chosen on
 > 2026-12-08. D-262 awaits their approval; built in 5.1.**
 
-MCP's skills extension (SEP-2640, `io.modelcontextprotocol/skills`, final
-2026-09-13) lets a server ship skills beside its tools: instructions a client
+MCP's skills extension (SEP-2640, `io.modelcontextprotocol/skills`; the SEP
+is final since 2026-09-13, the extension spec still beta) lets a server ship skills beside its tools: instructions a client
 loads only when a task needs them. Run·dere's research kits were already skill
 folders, served as prompts and as zips. This section serves them, and four new
 guides, as MCP skills.
@@ -1276,12 +1276,17 @@ guides, as MCP skills.
     written. The SDK declares the extension on the 2026-07-28 handshake
     (`server/discover`); the two methods answer on every protocol version.
   - **Graceful (D-146).** A client without the extension never asks for
-    skills, and sees the same tools and prompts as before.
+    skills, and sees the same tools and prompts as before. Its
+    `resources/list` now also shows the skills' `skill://` files, which it
+    may read or ignore.
   - **Trust.** Skills are files in the repo, reviewed like code. Nothing in
     them is generated per user or holds user data, so every caller gets the
     same answer and a client may cache it for an hour, shared across sign-ins
     (`cacheScope: public`). A skill changes only with a deploy.
-  - No new dependency: the `mcp` SDK (2.3) has the extension framework.
+  - No new runtime dependency: the `mcp` SDK (2.2 and later) has the
+    extension framework. The tests add PyYAML to the dev extra.
+  - No skills-capable client had loaded these when they were built; the tests
+    check the server against the spec.
 
 ## Build order
 

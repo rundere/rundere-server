@@ -16,8 +16,8 @@ and change the user's own.
   user's packing profile (their bags, templates and home settings), and
   returns the list.
 - **Generating again is safe.** Lines the user ticked off, removed or edited
-  by hand keep their state, so regenerate after the plans change rather than
-  adding everything yourself.
+  by hand keep their state, and lines added with `add_packing_item` stay, so
+  regenerate after the plans change rather than adding everything yourself.
 - Only **booked** timeline items count. A pure proposal doesn't change the
   list until someone locks it in, so say so if the user expects something
   that's still a proposal.
@@ -33,9 +33,9 @@ missing, with `add_packing_item(trip_id, label, category, quantity)`:
 - documents from the visa and entry research;
 - plug adapters from the plugs and voltage finding.
 
-Categories: `clothing`, `toiletries`, `documents`, `electronics`, `activity`.
-Check the list first, so you don't add a second line for something already on
-it.
+Use a category like `clothing`, `toiletries`, `documents`, `electronics` or
+`activity`. Check the list first, so you don't add a second line for
+something already on it.
 
 ## Keep it tidy
 
@@ -43,8 +43,8 @@ it.
   another bag.
 - `set_packing_status` ticks a line off (`packed`), back on (`draft`), or
   drops it (`removed`). Only tick things off when the user says they're packed.
-- The user's bags and templates are set on the web. Mention them if the list
-  needs a different bag; don't guess sizes or weights.
+- The user's bags and templates aren't set through these tools. Mention them
+  if the list needs a different bag; don't guess sizes or weights.
 
 ## Report back
 

@@ -57,7 +57,7 @@ it in).
 | New trip | `create_trip`, then `add_trip_traveler` for who's going |
 | Add, change, remove timeline items | `add_activity`, `update_activity`, `delete_activity` |
 | A Discover restaurant, event or activity onto the timeline | `add_item_to_timeline` |
-| A booking confirmation or booking link | `capture_url` (it goes to the user's review queue) |
+| A booking page or directions link | `capture_url` (it goes to the user's review queue) |
 | Saved Maps places | the **rundere-saved-places** skill |
 | Research a city | the `research_*` prompts (food and drink, events and activities, safety and transport, visa and entry, local phrases) |
 | Plan the days | the `research_itinerary` prompt |
