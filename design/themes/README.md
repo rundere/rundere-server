@@ -18,7 +18,9 @@ design/themes/<id>/
 1. Copy a folder and rename it. The id is a lowercase slug and matches the
    folder; `base`, `random`, `next-trip` and `system` are taken.
 2. In `theme.json`, set `name`, `description`, `tags` (what *Match my next trip*
-   matches against a destination, D-240), and for both `light` and `dark`:
+   matches against a destination, D-240), optionally `"match": false` for a
+   theme people choose but *Match my next trip* never proposes (Work, D-260),
+   and for both `light` and `dark`:
    - `color`: all 15 semantic roles, as `#RRGGBB` (`border-subtle` may be `rgba()`);
    - `effect`: `shadow-raised` and `glow-color`;
    - `scene`: the nine scene roles (`far`, `mid`, `near`, `feature`, `detail`,

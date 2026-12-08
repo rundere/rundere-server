@@ -132,6 +132,7 @@
           }
         }
       },
+      "match": true,
       "scene": {
         "title": "Coast floor: sea, headland lighthouse, palm and sand",
         "svg": "coast/scene.svg",
@@ -231,6 +232,7 @@
           }
         }
       },
+      "match": true,
       "scene": {
         "title": "Desert floor: mesas, dunes and saguaro",
         "svg": "desert/scene.svg",
@@ -330,6 +332,7 @@
           }
         }
       },
+      "match": true,
       "scene": {
         "title": "Forest floor: hills and two rows of pines",
         "svg": "forest/scene.svg",
@@ -427,6 +430,7 @@
           }
         }
       },
+      "match": true,
       "scene": {
         "title": "Metro floor: skyline with lit windows and street lamps",
         "svg": "metro/scene.svg",
@@ -526,6 +530,7 @@
           }
         }
       },
+      "match": true,
       "scene": {
         "title": "Winter floor: snowy peaks, pines, a lit ski chalet and a snowman",
         "svg": "winter/scene.svg",
@@ -539,6 +544,106 @@
           "dark": {
             "2x": "winter/scene-dark@2x.png",
             "3x": "winter/scene-dark@3x.png"
+          }
+        }
+      }
+    },
+    {
+      "id": "work",
+      "name": "Work",
+      "kind": "travel",
+      "version": 1,
+      "description": "Concrete and asphalt grounds, a steel-navy accent and a taxi-yellow signal.",
+      "tags": [
+        "work",
+        "business",
+        "office",
+        "urban"
+      ],
+      "modes": {
+        "light": {
+          "color": {
+            "bg": "#F2F2F0",
+            "surface": "#FFFFFF",
+            "surface-raised": "#FFFFFF",
+            "border": "#CFCFCB",
+            "border-subtle": "rgba(30,30,32,0.10)",
+            "text": "#1C1D20",
+            "text-secondary": "#45474D",
+            "text-muted": "#5C5E65",
+            "accent": "#2E4A6E",
+            "accent-hover": "#3B5D87",
+            "on-accent": "#FFFFFF",
+            "highlight": "#855A08",
+            "success": "#1C774C",
+            "danger": "#B3341C",
+            "focus-ring": "#3B5D87"
+          },
+          "effect": {
+            "shadow-raised": "0 4px 16px rgba(28, 29, 32, 0.10), inset 0 0 0 1px rgba(28, 29, 32, 0.08)",
+            "glow-color": "rgba(59, 93, 135, 0.35)"
+          },
+          "scene": {
+            "far": "#DDDDDE",
+            "mid": "#C9CEC8",
+            "near": "#BDBEC2",
+            "feature": "#99A1AC",
+            "detail": "#AAAFB6",
+            "sun": "#D1C4AA",
+            "light": "#FCFCFC",
+            "star": "#F2F2F0",
+            "foam": "#6F7783"
+          }
+        },
+        "dark": {
+          "color": {
+            "bg": "#121316",
+            "surface": "#1B1C20",
+            "surface-raised": "#25262B",
+            "border": "#3A3C43",
+            "border-subtle": "rgba(220,220,225,0.14)",
+            "text": "#ECECEE",
+            "text-secondary": "#BDBEC4",
+            "text-muted": "#9A9CA3",
+            "accent": "#93B4D8",
+            "accent-hover": "#B7CEE8",
+            "on-accent": "#121316",
+            "highlight": "#F5C542",
+            "success": "#4CC38A",
+            "danger": "#FF7F5C",
+            "focus-ring": "#B7CEE8"
+          },
+          "effect": {
+            "shadow-raised": "0 8px 24px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(236, 236, 238, 0.08)",
+            "glow-color": "rgba(183, 206, 232, 0.45)"
+          },
+          "scene": {
+            "far": "#232429",
+            "mid": "#2A312D",
+            "near": "#3A3C43",
+            "feature": "#4A5162",
+            "detail": "#454A54",
+            "sun": "#AFAFB2",
+            "light": "#D3AA3B",
+            "star": "#8A8A8D",
+            "foam": "#4A5162"
+          }
+        }
+      },
+      "match": false,
+      "scene": {
+        "title": "Work floor: an office supertall beside a park with trees, a path and lamps",
+        "svg": "work/scene.svg",
+        "light": "work/scene-light.svg",
+        "dark": "work/scene-dark.svg",
+        "png": {
+          "light": {
+            "2x": "work/scene-light@2x.png",
+            "3x": "work/scene-light@3x.png"
+          },
+          "dark": {
+            "2x": "work/scene-dark@2x.png",
+            "3x": "work/scene-dark@3x.png"
           }
         }
       }
