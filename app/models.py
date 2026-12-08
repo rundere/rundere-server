@@ -1319,7 +1319,10 @@ class TripExpense(Base):
     # D-181: the planned item this actual fulfils (soft link), for plan vs actual.
     budget_item_id: Mapped[str | None] = mapped_column(String(36), index=True)
     notes: Mapped[str | None] = mapped_column(Text)
-    source: Mapped[str] = mapped_column(String(16), default="api")        # ios | web | mcp | api
+    source: Mapped[str] = mapped_column(String(16), default="api")        # ios | web | mcp | api | capture
+    # D-263: the booking it was logged from, and what was logged (hand edits differ).
+    source_key: Mapped[str | None] = mapped_column(String(200), index=True)
+    source_sig: Mapped[str | None] = mapped_column(String(64))
     # Where the person was when they logged it (YONDER-212). Captured by the iOS
     # app only; web, MCP and agents send none. Same names as JournalEntry.
     place_lat: Mapped[float | None] = mapped_column(Float)
@@ -1360,7 +1363,11 @@ class TripBudgetItem(Base):
     activity_id: Mapped[str | None] = mapped_column(String(36), index=True)
     notes: Mapped[str | None] = mapped_column(Text)
     sources: Mapped[list | None] = mapped_column(JsonCol)                 # [{title, url}]
-    source: Mapped[str] = mapped_column(String(16), default="api")        # ios | web | mcp | api
+    source: Mapped[str] = mapped_column(String(16), default="api")        # ios | web | mcp | api | capture
+    # D-263: when a booking's balance is due; the booking it came from, as on TripExpense.
+    due_on: Mapped[str | None] = mapped_column(String(10))
+    source_key: Mapped[str | None] = mapped_column(String(200), index=True)
+    source_sig: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now)

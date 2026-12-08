@@ -510,7 +510,8 @@ def _view(item: TravelItem) -> dict:
         # reason but an ENABLED button, never the old reasonless dead end.
         "blocked": bucket == "attention" and resolve_state != "ok",
         "writes": sm.write_preview(payload, resolution, item.revision,
-                                   trip_name=_trip_name(item)),
+                                   trip_name=_trip_name(item),
+                                   costs_off=bool((item.review or {}).get("costs_off"))),
         "payload": payload,
         "source": item.source or {},
     }
@@ -1420,6 +1421,8 @@ def _label_plans(session: Session, summary: dict) -> None:
             system, label = sm._TARGET_LABEL.get(r.get("target"), ("", r.get("target")))
             if r.get("target") == "yonder.activity":
                 label = f"On {trip.name}" if trip is not None else "On your trip"
+            elif r.get("target") == "yonder.costs" and r.get("text"):
+                label = r["text"]                        # D-263: what it adds to Costs
             r["system"], r["label"] = system, label
 
 

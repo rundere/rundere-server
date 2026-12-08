@@ -4051,7 +4051,8 @@ class BudgetItemOut(BaseModel):
     activity_id: str | None = None
     notes: str | None = None
     sources: list[dict] = []
-    source: str = "api"
+    source: str = "api"                    # … | capture (D-263: from a booking)
+    due_on: str | None = None              # D-263: when a booking's balance is due
     actual: str = "0"                      # actuals logged against it (trip currency)
     owner_id: str | None = None
     # D-252: planned for a pure proposal, so shown but left out of every total.
@@ -4327,6 +4328,7 @@ def _budget_out(line, actual: str = "0", nm: dict[int, str] | None = None) -> Bu
         total=None if line.total is None else format(line.total.normalize(), "f"),
         rate=b.rate, rate_source=b.rate_source, rate_date=b.rate_date, status=b.status, place_key=b.place_key,
         activity_id=b.activity_id, notes=b.notes, sources=b.sources or [], source=b.source,
+        due_on=b.due_on,
         actual=actual, owner_id=b.owner_id, proposed=getattr(line, "proposed", False))
 
 

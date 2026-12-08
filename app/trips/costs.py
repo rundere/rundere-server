@@ -123,6 +123,7 @@ def costs_context(session: Session, trip, user, sub: str = "") -> dict:
                 "actual": _money(b.actual, cur) if Decimal(b.actual or "0") else None,
                 "for": ", ".join(n for n in b.traveler_names if n),
                 "when": " – ".join(x for x in (b.start_date, b.end_date) if x),
+                "due": b.due_on,                          # D-263: a booking's balance
                 "draft": b.status == expenses_svc.DRAFT,
                 "proposed": b.proposed})          # D-252: not in the totals
     can_edit = scope.can_edit_trip(session, user, trip)

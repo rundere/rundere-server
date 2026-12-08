@@ -157,6 +157,7 @@
         <div class="bp-act-sub">
           {% if costs.shared and b.for %}for {{ b.for }}{% endif %}{% if b.when %}{% if costs.shared and b.for %} · {% endif %}{{ b.when }}{% endif %}
           {% if b.actual %} · {{ b.actual }} spent{% endif %}
+          {% if b.due %} · balance due {{ b.due }}{% endif %}
         </div>
       </div>
       <div class="yn-costs-amt">
