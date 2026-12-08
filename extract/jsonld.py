@@ -233,6 +233,24 @@ def _nodes(doc) -> list[dict]:
     return []
 
 
+def _price(res: dict) -> dict | None:
+    """A reservation's totalPrice + priceCurrency as Money, else None (D-263).
+    totalPrice may be a number, a numeric string or a PriceSpecification; a
+    price without a 3-letter currency is dropped rather than guessed."""
+    total, cur = res.get("totalPrice"), res.get("priceCurrency")
+    if isinstance(total, dict):                      # PriceSpecification
+        cur = total.get("priceCurrency") or cur
+        total = total.get("price")
+    try:
+        amount = float(str(total).replace(",", "")) if total is not None else None
+    except ValueError:
+        return None
+    cur = str(cur or "").strip().upper()
+    if amount is None or amount < 0 or not re.fullmatch(r"[A-Z]{3}", cur):
+        return None
+    return {"amount": amount, "currency": cur}
+
+
 def extract_jsonld(html: str) -> list[dict]:
     """Returns schema-conformant Payloads for every reservation found."""
     payloads = []
@@ -246,5 +264,12 @@ def extract_jsonld(html: str) -> list[dict]:
             if handler:
                 p = handler(node)
                 if p:
+                    # schema.org gives the price, not whether it was paid, so
+                    # it is the booking's total and nothing more (D-263).
+                    total = _price(node)
+                    if total:
+                        p["cost"] = total
+                        p["payment"] = {"total": total, "paid": None,
+                                        "due": None, "due_date": None}
                     payloads.append(p)
     return payloads

@@ -140,6 +140,41 @@ def test_jsonld_flight_regional_operator_and_reservation_id():
     assert p["booking_reference"] == "JMVRLE"           # read from reservationId
 
 
+def test_jsonld_price_is_the_total_only():
+    """D-263: schema.org gives a reservation's price, not whether it was paid,
+    so it is the booking's total — no paid or due is invented."""
+    for price in ({"totalPrice": "1,284.50", "priceCurrency": "eur"},
+                  {"totalPrice": {"@type": "PriceSpecification", "price": 1284.5,
+                                  "priceCurrency": "EUR"}}):
+        items = jsonld.extract_jsonld(_ld_html({**FLIGHT_LD, **price}))
+        _assert_valid(items)
+        total = {"amount": 1284.5, "currency": "EUR"}
+        assert items[0]["cost"] == total
+        assert items[0]["payment"] == {"total": total, "paid": None,
+                                       "due": None, "due_date": None}
+    # No currency, or no price: nothing, never a guess.
+    for price in ({"totalPrice": 99}, {}):
+        p = jsonld.extract_jsonld(_ld_html({**FLIGHT_LD, **price}))[0]
+        assert "payment" not in p and "cost" not in p
+
+
+def test_payment_schema_and_grammar():
+    """D-263: a payment is total / paid / due / due_date and nothing else (no
+    card digits, no tax lines), and the grammar makes the model decide on it."""
+    from extract.llm import build_format_schema
+    eur = lambda a: {"amount": a, "currency": "EUR"}
+    item = jsonld.extract_jsonld(_ld_html(FLIGHT_LD))[0]
+    item["payment"] = {"total": eur(1200), "paid": eur(300), "due": eur(900),
+                       "due_date": "2027-09-01"}
+    _assert_valid([item])
+    for bad in ({**item["payment"], "card_last4": "4242"},
+                {**item["payment"], "due_date": "1 Sept"}):
+        assert validate_schema({"items": [{**item, "payment": bad}],
+                                "declared_segment_count": None}, SCHEMA)
+    variants = build_format_schema(SCHEMA)["properties"]["items"]["items"]["anyOf"]
+    assert all("payment" in v["required"] for v in variants)
+
+
 def test_jsonld_lodging_and_graph():
     lodging = {
         "@type": "LodgingReservation", "reservationNumber": "HX-1",
