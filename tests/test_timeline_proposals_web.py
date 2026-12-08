@@ -111,9 +111,10 @@ if DEPS:
         assert "is-proposed" not in firm and "Unlock" in firm and "Move to…" in firm
         pure = _card(html, ids["proposal"])
         assert "Proposed</span>" in pure and "Dismiss" in pure
-        # Unscheduled, then Notes, after every day; the Note is firm, no controls to move it.
-        assert html.index(f"act-{ids['firm']}") < html.index('id="tl-unscheduled"') \
-            < html.index('id="tl-notes"')
+        # Notes after every day; Unscheduled in its own tray beside them (§16.4).
+        # The Note is firm, with no controls to move it.
+        assert html.index(f"act-{ids['firm']}") < html.index('id="tl-notes"') \
+            < html.index('id="tl-tray"') < html.index('id="tl-unscheduled"')
         note = _card(html, ids["note"])
         assert "Move to…" not in note and "Unlock" not in note and "is-proposed" not in note
         assert "1 proposed change" in html and "Lock all" in html and "1 unscheduled" in html
@@ -255,3 +256,46 @@ if DEPS:
         assert "Move to…" not in html and f'hx-post="/trips/{ids['trip']}/lock"' not in html
         assert client.post(steps[0][1], data=steps[0][2],
                            cookies=ck["owner"]).status_code == 403
+
+    # ------------------------------------------------------------ dragging (part 4b)
+
+    def test_editors_get_drag_handles_and_empty_days(world):
+        ids, ck = world
+        html = client.get(f"/trips/{ids['trip']}", cookies=ck["owner"]).text
+        assert 'data-drag="1"' in html and 'data-day-start="08:00"' in html
+        late = _card(html, ids["late"])
+        assert 'data-movable="1"' in late and f'data-start="{DAY}T19:00"' in late
+        assert 'data-firm="1"' in late and "yn-drag-handle" in late
+        assert 'data-movable' not in _card(html, ids["note"])     # a Note never moves
+        # The trip's empty days are drop targets (§16.3: they land at the day start).
+        for day in ("2031-05-01", "2031-05-03", "2031-05-04"):
+            assert f'class="bp-group yn-tl-empty-day" data-day="{day}"' in html
+        # The tray is always there for them, even with nothing in it, as a drop target.
+        client.post(_url(ids, "proposal", "move"), data={"day": DAY, "time": "12:00"},
+                    cookies=ck["owner"])
+        html = client.get(f"/trips/{ids['trip']}", cookies=ck["owner"]).text
+        assert 'id="tl-tray"' in html and 'data-drop="unscheduled"' in html
+        assert "has-tray-items" not in html                       # no side panel when empty
+        r = client.post("/account/day-start", data={"day_start_time": "07:30"},
+                        cookies=ck["owner"], follow_redirects=False)
+        html = client.get(f"/trips/{ids['trip']}", cookies=ck["owner"]).text
+        assert 'data-day-start="07:30"' in html
+
+    def test_no_drag_for_a_viewer_or_a_demo_visitor(world, monkeypatch):
+        ids, ck = world
+        html = client.get(f"/trips/{ids['trip']}", cookies=ck["viewer"]).text
+        assert "data-drag" not in html and "data-movable" not in html
+        assert "yn-tl-empty-day" not in html and 'id="tl-tray"' not in html
+        monkeypatch.setattr(demo, "read_only", lambda: True)
+        html = client.get(f"/trips/{ids['trip']}", cookies=ck["owner"]).text
+        assert "data-drag" not in html and "data-movable" not in html
+        assert "yn-drag-handle" not in html and "yn-tl-empty-day" not in html
+        # The demo visitor still sees the Unscheduled item, in its tray, read-only.
+        assert 'id="tl-unscheduled"' in html and 'data-drop="unscheduled"' in html
+
+    def test_the_drag_script_is_served_and_needs_no_inline_code(world):
+        ids, ck = world
+        html = client.get(f"/trips/{ids['trip']}", cookies=ck["owner"]).text
+        assert "/trips/static/timeline-drag.js" in html
+        js = client.get("/trips/static/timeline-drag.js")
+        assert js.status_code == 200 and "/move" in js.text and "eval(" not in js.text
