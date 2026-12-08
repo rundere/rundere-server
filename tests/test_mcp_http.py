@@ -1044,6 +1044,67 @@ if DEPS:
         assert client.get("/api/v1/research-kits/nope", headers=h).status_code == 404
         assert client.get("/api/v1/research-kits/..%2Fapp.zip", headers=h).status_code == 404
 
+    # ------------------------------------------------------------------ skills over MCP (5.1, D-262)
+    def test_skills_over_mcp(client, w):
+        import hashlib
+        import yaml
+        from app import research_kits
+        tok = _tok(w["alice"])
+        # The extension is declared on the 2026-07-28 handshake (SEP-2640)…
+        meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
+                "io.modelcontextprotocol/clientCapabilities": {}}
+
+        def modern(method, params=None):
+            return _rpc(client, tok, method, {**(params or {}), "_meta": meta},
+                        headers={"mcp-protocol-version": "2026-07-28", "mcp-method": method})
+        caps = modern("server/discover").json()["result"]["capabilities"]
+        assert caps["extensions"]["io.modelcontextprotocol/skills"] == {}   # no directoryRead
+        assert "resources" in caps
+        listed = modern("skills/list").json()["result"]
+        # …and an older client that never asks still gets the same answer.
+        assert _rpc(client, tok, "skills/list").json()["result"]["skills"] == listed["skills"]
+        assert listed["resultType"] == "complete" and listed["cacheScope"] == "public"
+        by = {s["frontmatter"]["name"]: s for s in listed["skills"]}
+        # every kit and guide in the repo, and nothing else
+        assert set(by) == {k.name for k in research_kits.all_skills()}
+        assert {"rundere-itinerary", "rundere-planning", "rundere-preferences",
+                "rundere-packing", "rundere-saved-places"} <= set(by)
+        for kit in research_kits.all_skills():
+            s = by[kit.name]
+            assert s["uri"] == f"skill://rundere/{kit.name}/SKILL.md"
+            # the header is the SKILL.md's own YAML, exactly (a host checks it)
+            assert s["frontmatter"] == yaml.safe_load(kit.text.split("---\n")[1])
+            md = _rpc(client, tok, "resources/read", {"uri": s["uri"]}).json()["result"]
+            raw = md["contents"][0]["text"].encode()
+            assert md["contents"][0]["text"] == kit.text
+            assert s["resources"][0] == {"uri": s["uri"], "size": len(raw),
+                                         "digest": "sha256:" + hashlib.sha256(raw).hexdigest()}
+        got = _rpc(client, tok, "skills/get",
+                   {"uri": "skill://rundere/rundere-packing/SKILL.md"}).json()["result"]
+        assert got["skill"] == by["rundere-packing"]
+        bad = _rpc(client, tok, "skills/get", {"uri": "skill://rundere/nope/SKILL.md"}).json()
+        assert bad["error"]["code"] == -32602
+        # the same for everyone: no user, trip or token in what's served
+        other = _rpc(client, _tok(w["bob"]), "skills/list").json()["result"]
+        assert other["skills"] == listed["skills"]
+        assert not any(x in json.dumps(listed) for x in (w["shared"], "traveller@", "Bearer"))
+        # guides are skills and zips, never research_* prompts
+        prompts = {p["name"] for p in _rpc(client, tok, "prompts/list").json()["result"]["prompts"]}
+        assert "research_itinerary" in prompts and not any("packing" in p for p in prompts)
+
+    def test_skills_api(client, w):
+        import io, zipfile
+        h = {"authorization": f"Bearer {_tok(w['alice'])}"}
+        assert client.get("/api/v1/skills").status_code == 401
+        by = {s["slug"]: s for s in client.get("/api/v1/skills", headers=h).json()}
+        assert by["packing"]["kind"] == "guide" and by["packing"]["mcp_prompt"] is None
+        assert by["itinerary"]["mcp_prompt"] == "research_itinerary"
+        assert by["planning"]["mcp_skill"] == "skill://rundere/rundere-planning/SKILL.md"
+        z = client.get("/api/v1/skills/saved-places.zip", headers=h)
+        assert zipfile.ZipFile(io.BytesIO(z.content)).namelist() == ["rundere-saved-places/SKILL.md"]
+        assert client.get("/api/v1/skills/nope.zip", headers=h).status_code == 404
+
 
     # ------------------------------------------------------------------ likes & dislikes, safety (4.5)
     def test_profile_notes_and_not_my_thing(client, w):

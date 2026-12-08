@@ -72,7 +72,9 @@ get); for a city's local phrases use save_phrases; for Safety & Transport use
 save_safety. Items in get_trip's
 `discovery_items` can go on the timeline with add_item_to_timeline. The
 research_* prompts are step-by-step research kits for these;
-research_itinerary plans the days onto the timeline as proposals. Dates are
+research_itinerary plans the days onto the timeline as proposals. Clients that
+support MCP skills also get these kits and Run·dere's guides (planning,
+preferences, packing, saved places) as skills. Dates are
 ISO (YYYY-MM-DD, or YYYY-MM-DDTHH:MM local time for timeline items).
 Any time you give a timeline item is a proposal: add_activity, update_activity,
 add_item_to_timeline and file_saved_place write it as the item's proposed time
@@ -97,7 +99,12 @@ balances and settle-up. Every cost is for the travellers tagged on it and only
 they (and whoever entered it) see it — tag planned costs with traveler_ids and
 never spread them to others. list_expenses shows both."""
 
-mcp = MCPServer("Run·dere", instructions=INSTRUCTIONS, version=settings.app_version)
+# D-262: Run·dere's skills over MCP (SEP-2640), for clients that support them;
+# the others see the same tools and prompts as before.
+from app.mcp_skills import Skills  # noqa: E402
+
+mcp = MCPServer("Run·dere", instructions=INSTRUCTIONS, version=settings.app_version,
+                extensions=[Skills()])
 
 
 # --------------------------------------------------------------------------- plumbing

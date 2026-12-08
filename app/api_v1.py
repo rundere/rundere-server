@@ -3150,6 +3150,37 @@ def api_research_kit(slug: str, user=Depends(authn.current_user)):
     return _kit_out(kit, full=True)
 
 
+# --------------------------------------------------------------------------- skills (5.1, D-262)
+def _skill_out(kit) -> dict:
+    from app import mcp_skills
+    return {"slug": kit.slug, "name": kit.name, "title": kit.title,
+            "description": kit.description, "kind": kit.kind,
+            # Only research kits are prompts; guides are skills and zips (D-262).
+            "mcp_prompt": ("research_" + kit.slug.replace("-", "_")
+                           if kit.kind == "research_kit" else None),
+            "mcp_skill": mcp_skills.skill_uri(kit),
+            "download": f"/api/v1/skills/{kit.slug}.zip"}
+
+
+@router.get("/skills")
+def api_skills(user=Depends(authn.current_user)):
+    """Every skill Run·dere ships, research kits and guides, as Skills over
+    MCP serves them, each downloadable as a skill zip."""
+    from app import research_kits
+    return [_skill_out(k) for k in research_kits.all_skills()]
+
+
+@router.get("/skills/{slug}.zip")
+def api_skill_zip(slug: str, user=Depends(authn.current_user)):
+    from fastapi import Response
+    from app import research_kits
+    kit = research_kits.get_skill(slug)
+    if not kit:
+        raise HTTPException(404, "No such skill")
+    return Response(research_kits.zip_bytes(kit), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{kit.name}.zip"'})
+
+
 @router.post("/trips/{trip_id}/findings", response_model=FindingOut, status_code=201)
 def api_save_finding(trip_id: str, body: FindingIn, request: Request,
                      user=Depends(authn.current_user),
