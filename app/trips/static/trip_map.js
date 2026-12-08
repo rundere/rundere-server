@@ -12,7 +12,16 @@
   if (!el) return;
   var panel = el.closest('.yn-tabpanel');
   var map = null, data = null, loading = false;
-  var layers = {};                       // kind -> L.layerGroup
+  var layers = {};                       // kind (or kind + '~p') -> L.layerGroup
+  var PROP = 'proposals';                // the editors' proposals layer (D-252)
+
+  // A pure proposal (no firm date yet) is drawn in its kind's proposals
+  // layer, dashed; the "Proposals" toggle hides them all (SPEC-8 §16.2). Only
+  // the trip's editors ever get one: a viewer's data has none.
+  function isProp(f) { return f.plan_status === 'proposed'; }
+  function shown(kind, prop, off) {
+    return off.indexOf(kind) === -1 && (!prop || off.indexOf(PROP) === -1);
+  }
   var STORE = 'rundere.tripMapHidden';   // sign-in off: the browser remembers (D-256)
 
   function status(text) {
@@ -52,8 +61,13 @@
   }
 
   function when(f) {
-    if (!f.starts_at) return 'No date yet';
-    var d = f.starts_at.slice(0, 10), t = f.starts_at.slice(11, 16);
+    if (isProp(f)) {
+      return f.proposed_starts_at ? 'Proposed ' + day(f.proposed_starts_at) : 'Proposed, no date yet';
+    }
+    return f.starts_at ? day(f.starts_at) : 'No date yet';
+  }
+  function day(iso) {
+    var d = iso.slice(0, 10), t = iso.slice(11, 16);
     var day = new Date(d + 'T00:00:00Z');
     var txt = isNaN(day) ? d : day.toLocaleDateString(undefined,
       { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
@@ -95,6 +109,13 @@
     meta.textContent = f.type_label + ' · ' + when(f);
     box.appendChild(h);
     box.appendChild(meta);
+    if (!isProp(f) && f.proposed_starts_at) {
+      // A firm item with a change proposed: firm until it's locked in (§16.1).
+      var change = document.createElement('div');
+      change.className = 'tm-pop-meta tm-pop-proposed';
+      change.textContent = 'Proposed: ' + day(f.proposed_starts_at);
+      box.appendChild(change);
+    }
     if (f.subtitle) {
       var sub = document.createElement('div');
       sub.className = 'tm-pop-sub';
@@ -118,19 +139,20 @@
     layers = {};
     (data.kinds || []).forEach(function (k) { layers[k.key] = L.layerGroup(); });
     (data.features || []).forEach(function (f) {
-      var group = layers[f.kind] || (layers[f.kind] = L.layerGroup());
+      var prop = isProp(f), key = prop ? f.kind + '~p' : f.kind;
+      var group = layers[key] || (layers[key] = L.layerGroup());
       var line = f.line && f.line.points && f.line.points.length > 1 ? f.line.points : null;
       if (line) {
-        L.polyline(line, { color: f.colour, weight: 3, opacity: 0.85,
-                           dashArray: f.line.dashed ? '6 7' : null })
+        L.polyline(line, { color: f.colour, weight: 3, opacity: prop ? 0.6 : 0.85,
+                           dashArray: (prop || f.line.dashed) ? '6 7' : null })
           .bindPopup(function () { return popup(f); }).addTo(group);
       }
       (f.pins || []).forEach(function (p, i) {
         var lon = p.lon;
         if (line) lon = nearLon(lon, (i === 0 ? line[0] : line[line.length - 1])[1]);
-        var m = L.circleMarker([p.lat, lon], {
-          radius: 7, color: '#fff', weight: 2, fillColor: f.colour, fillOpacity: 1
-        }).bindPopup(function () { return popup(f); });
+        var m = L.circleMarker([p.lat, lon], prop
+          ? { radius: 7, color: f.colour, weight: 2, dashArray: '3 3', fillColor: f.colour, fillOpacity: 0.3 }
+          : { radius: 7, color: '#fff', weight: 2, fillColor: f.colour, fillOpacity: 1 }).bindPopup(function () { return popup(f); });
         if (p.label) m.bindTooltip(p.label, { direction: 'top', offset: [0, -6] });
         m.addTo(group);
       });
@@ -144,7 +166,7 @@
     var off = hidden();
     var bounds = null;
     Object.keys(layers).forEach(function (k) {
-      var on = off.indexOf(k) === -1;
+      var on = shown(k.split('~')[0], k.slice(-2) === '~p', off);
       if (on) {
         layers[k].addTo(map);
         layers[k].eachLayer(function (l) {
@@ -160,9 +182,9 @@
       if (bounds && bounds.isValid()) map.fitBounds(bounds, { padding: [32, 32], maxZoom: 14 });
       else map.setView([20, 0], 2);
     }
-    var shown = (data.features || []).filter(function (f) { return off.indexOf(f.kind) === -1; });
+    var visible = (data.features || []).filter(function (f) { return shown(f.kind, isProp(f), off); });
     status(data.features && data.features.length
-      ? (shown.length ? '' : 'Everything on this trip is hidden by the filters above.')
+      ? (visible.length ? '' : 'Everything on this trip is hidden by the filters above.')
       : 'Nothing on this trip has a place on the map yet.');
   }
 
@@ -171,7 +193,7 @@
     var empty = document.getElementById('tm-side-empty');
     if (!list) return;
     list.textContent = '';
-    var rows = (data.unplaced || []).filter(function (u) { return off.indexOf(u.kind) === -1; });
+    var rows = (data.unplaced || []).filter(function (u) { return shown(u.kind, isProp(u), off); });
     rows.forEach(function (u) {
       var li = document.createElement('li');
       li.className = 'tm-side-item';
@@ -179,7 +201,7 @@
       t.className = 'tm-side-title';
       t.textContent = u.title;
       var why = [];
-      if (u.no_date) why.push('No date yet');
+      if (u.no_date) why.push(isProp(u) ? 'Unscheduled' : 'No date yet');
       if (u.no_pin) why.push('No place found');
       var meta = document.createElement('div');
       meta.className = 'tm-side-meta';
@@ -227,6 +249,17 @@
       save();
       if (map && data) apply(false);
     });
+  });
+
+  // A move or lock on the timeline (D-253) can change what's firm: once the map
+  // is built, fetch its data again and redraw. Before that, the first build
+  // fetches it fresh anyway.
+  document.addEventListener('rundere:timeline', function () {
+    if (!map || loading) return;
+    fetch(el.dataset.url, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (json) { data = json; if (map) draw(); })
+      .catch(function () {});
   });
 
   // Build when the tab is shown: now (a #map link) or on its first click. The

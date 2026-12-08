@@ -1,0 +1,32 @@
+{# Move to… (SPEC-8 §16.3, YONDER-209): the non-drag way to move an item. It
+   writes the same proposal a drag does; the firm time stays until it's locked.
+   The timeline answers with its new body and closes this dialog. #}
+<div class="dialog-backdrop" hx-get="/trips/close" hx-target="#modal-root"
+     hx-trigger="click target:.dialog-backdrop">
+  <div class="dialog blueprint">
+    <div class="dialog-title">Move “{{ act.title }}”</div>
+    <form class="dialog-body yn-move-form" hx-post="/trips/{{ trip_id }}/activity/{{ act.id }}/move"
+          hx-target="#timeline-body" hx-swap="outerHTML">
+      <div class="field">
+        <label for="move-day">Day</label>
+        <select class="input" id="move-day" name="day" data-action-change="tl-move-day">
+          {% for d in days %}<option value="{{ d.day }}"{% if d.day == current_day %} selected{% endif %}>{{ d.label }}</option>{% endfor %}
+          <option value="unscheduled"{% if not current_day %} selected{% endif %}>Unscheduled (no date)</option>
+        </select>
+      </div>
+      <div class="field yn-move-time">
+        <label for="move-time">Time</label>
+        <input class="input" id="move-time" type="time" name="time" value="{{ current_time }}">
+        <div class="bp-who-hint">Leave it empty to go an hour after the day's last item, or at your day start on an empty day.</div>
+      </div>
+      {% if is_firm %}
+      <p class="bp-who-hint yn-move-unlock">Unscheduled unlocks it first: it stops counting towards planning until it's back on a day and locked in.</p>
+      {% endif %}
+      <p class="bp-who-hint">This proposes the new time. {% if is_firm %}The booked time stays in force until someone locks it in.{% endif %}</p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost" hx-get="/trips/close" hx-target="#modal-root">Cancel</button>
+        <button type="submit" class="btn btn-primary">Propose</button>
+      </div>
+    </form>
+  </div>
+</div>

@@ -34,6 +34,11 @@ KIND_KEYS = frozenset(k for k, _, _ in KINDS)
 _KIND_OF = {t: k for k, _, types in KINDS for t in types}
 _LINE_TYPES = {"drive", "train", "taxi", "carRental", "cruise"}
 _NEVER = {"note"}                 # reference text, never a place (as Next up, D-172)
+# SPEC-8 §16.2 (D-252): the editors' "show proposals" layer. Not a kind — a
+# proposed flight is still a flight — but it's switched off and remembered
+# with the kinds, in the same saved list.
+PROPOSALS = "proposals"
+HIDE_KEYS = KIND_KEYS | {PROPOSALS}
 
 
 def kind_of(atype: str) -> str:
@@ -43,9 +48,10 @@ def kind_of(atype: str) -> str:
 
 
 def clean_hidden(raw) -> list[str]:
-    """Stored or sent kinds, reduced to known ones, in toggle order."""
+    """Stored or sent kinds, reduced to known ones, in toggle order, then the
+    proposals layer (§16.2) if it was switched off."""
     got = set(raw or []) if isinstance(raw, (list, tuple, set)) else set()
-    return [k for k, _, _ in KINDS if k in got]
+    return [k for k, _, _ in KINDS if k in got] + ([PROPOSALS] if PROPOSALS in got else [])
 
 
 def kinds_out() -> list[dict]:
@@ -105,10 +111,18 @@ def _line(a, points: list[dict]) -> dict | None:
     return {"points": _pairs(unwrap([(p["lat"], p["lon"]) for p in points])), "dashed": True}
 
 
-def build(activities) -> dict:
-    """{features, unplaced} for a trip's timeline items, in timeline order."""
+def build(activities, proposals_shown: bool = False) -> dict:
+    """{features, unplaced} for a trip's timeline items, in timeline order.
+
+    `starts_at`/`ends_at` are the firm times. With `proposals_shown` (the
+    trip's editors, §16.2) each item also says whether it's a proposal and
+    carries its proposed times, and a proposal with a proposed date isn't
+    "no date": it's drawn, in the proposals layer. For anyone else those fields
+    are null and a pure proposal never reaches here (scope.visible_activities)."""
+    from app.trips import proposals
     features, unplaced = [], []
-    for a in sorted(activities, key=lambda a: (a.starts_at is None, a.starts_at or "")):
+    at = proposals.shown_start if proposals_shown else (lambda a: a.starts_at or "")
+    for a in sorted(activities, key=lambda a: (not at(a), at(a))):
         if a.type in _NEVER:
             continue
         v = a.values or {}
@@ -118,9 +132,12 @@ def build(activities) -> dict:
         base = {"id": a.id, "type": a.type, "type_label": t.label,
                 "kind": kind_of(a.type), "title": t.title(v) or t.label,
                 "subtitle": t.subtitle(v) or None,
-                "starts_at": a.starts_at or None, "ends_at": v.get("endWhen") or None}
-        if not a.starts_at or not points:
-            unplaced.append({**base, "no_date": not a.starts_at, "no_pin": not points})
+                "starts_at": a.starts_at or None, "ends_at": v.get("endWhen") or None,
+                "plan_status": proposals.plan_status(a) if proposals_shown else None,
+                "proposed_starts_at": a.proposed_start if proposals_shown else None,
+                "proposed_ends_at": a.proposed_end if proposals_shown else None}
+        if not at(a) or not points:
+            unplaced.append({**base, "no_date": not at(a), "no_pin": not points})
         if not points:
             continue
         line = _line(a, points) if (a.type == "flight" or a.type in _LINE_TYPES) else None
@@ -137,12 +154,14 @@ def trip_map(session, trip, user=None) -> dict:
     """Everything the Map tab and the apps need for `trip`. The caller has
     already checked the person may view it (`scope.require_trip`)."""
     from app.models import TripActivity
-    # D-252: a viewer never sees a pure proposal. Editors keep seeing undated
-    # items in the side panel (owner, 2026-11-25); the "show proposals" layer
-    # for placed proposals comes with the web timeline work (SPEC-8 §16.2).
+    # D-252: a viewer never sees a pure proposal, nor a firm item's proposed
+    # time. Editors get the proposals as a layer they can switch off (§16.2,
+    # `proposals` true); undated ones stay in the side panel (owner, 2026-11-25).
     from app import scope
     acts = scope.visible_activities(
         session, user, trip,
         session.query(TripActivity).filter(TripActivity.trip_id == trip.id).all())
+    sees = scope.sees_proposals(session, user, trip)
     hidden = clean_hidden(getattr(user, "trip_map_hidden", None)) if user else []
-    return {"trip_id": trip.id, "kinds": kinds_out(), "hidden": hidden, **build(acts)}
+    return {"trip_id": trip.id, "kinds": kinds_out(), "hidden": hidden,
+            "proposals": sees, **build(acts, proposals_shown=sees)}

@@ -467,6 +467,22 @@ def account_set_appearance(ui_theme: str = Form(""), scenery: str = Form(""),
     return RedirectResponse("/account?msg=Appearance+saved#appearance", status_code=303)
 
 
+@router.post("/account/day-start")
+def account_set_day_start(day_start_time: str = Form(""),
+                          user: User = Depends(authn.first_party_user),
+                          session: Session = Depends(get_session)):
+    """Your day start (SPEC-8 §16.3, D-253): an item dropped onto an empty day
+    is proposed for this time. The web's twin of PATCH /api/v1/auth/me's
+    day_start_time, and like it writes only the caller's own row."""
+    import re
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", day_start_time or ""):
+        return RedirectResponse("/account?err=Give+a+time+like+08:00#day-start", status_code=303)
+    user = session.get(User, user.id)
+    user.day_start_time = day_start_time
+    session.commit()
+    return RedirectResponse("/account?msg=Day+start+saved#day-start", status_code=303)
+
+
 @router.post("/account/default-theme")
 def account_set_default_theme(request: Request, default_theme: str = Form(""),
                               session: Session = Depends(get_session)):

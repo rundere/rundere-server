@@ -898,3 +898,82 @@ details.yn-finding[open] > summary .yn-finding-caret { transform: rotate(90deg);
   .tm-map { height: 60vh; }
   .tm-side { max-height: none; }
 }
+
+/* ---- Proposed times on the timeline (SPEC-8 §16.4, D-252) ----
+   A proposal is a dashed outline and a muted fill; a pure proposal also wears
+   a "Proposed" badge, and a firm item with a change shows its old time struck
+   through. The proposals bar sticks to the top of the timeline. */
+.yn-tl .bp-act.is-proposed > .yn-actrow {
+  outline: 1px dashed var(--rd-border); outline-offset: -4px;
+  background: color-mix(in srgb, var(--rd-surface-raised) 60%, transparent); }
+.yn-tl .bp-act.is-proposed .yn-tl-node { background: transparent;
+  box-shadow: inset 0 0 0 1px var(--rd-text-muted); border: 1px dashed var(--rd-text-muted); }
+.yn-tl .bp-act.is-flash > .yn-actrow { outline-color: var(--rd-accent); outline-style: solid; }
+.yn-proposed-badge { font-size: 11px; padding: 1px 6px; border: 1px dashed var(--rd-text-muted);
+  border-radius: var(--rd-radius-pill); color: var(--rd-text-muted); background: transparent;
+  vertical-align: middle; }
+.yn-was { color: var(--rd-text-muted); margin-right: 4px; }
+.yn-proposer { margin: 0 0 8px; color: var(--rd-text-muted); font-size: 13px; }
+.yn-tl-hint { margin: 4px 0 8px; color: var(--rd-text-muted); font-size: 13px; }
+.yn-lock-btn { display: inline-flex; align-items: center; justify-content: center;
+  min-width: var(--rd-control-sm); min-height: var(--rd-control-sm); padding: 0;
+  border: 1px solid var(--rd-border); border-radius: var(--rd-radius-control);
+  background: var(--rd-surface); color: var(--rd-text); cursor: pointer; }
+.yn-lock-btn:hover { border-color: var(--rd-accent); }
+.yn-propbar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap;
+  align-items: center; gap: 8px 12px; margin: 0 0 12px; padding: 8px 12px;
+  border: 1px dashed var(--rd-border); border-radius: var(--rd-radius-control);
+  background: var(--rd-surface-raised); }
+.yn-propbar-count { border: 0; background: none; padding: 0; font: inherit; font-weight: 600;
+  color: var(--rd-text); cursor: pointer; min-height: var(--rd-control-sm); }
+.yn-propbar-pill { margin-left: auto; color: var(--rd-text-muted); min-height: var(--rd-control-sm);
+  display: inline-flex; align-items: center; }
+.yn-tl-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 50;
+  display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px;
+  border: 1px solid var(--rd-border); border-radius: var(--rd-radius-control);
+  background: var(--rd-surface-raised); color: var(--rd-text);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .25); }
+.yn-tl-toast form { margin: 0; }
+
+/* ---- Dragging on the timeline (SPEC-8 §16.4, YONDER-209) ----
+   The Unscheduled tray is a side panel on a wide screen and a bottom sheet on
+   a phone. Empty days and the tray become drop targets only while dragging. */
+.yn-tl-layout.has-tray { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+@media (min-width: 1100px) {
+  .yn-tl-layout.has-tray-items { grid-template-columns: minmax(0, 1fr) 280px; align-items: start; }
+  .has-tray-items .yn-tl-tray { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; }
+}
+.yn-tl-tray-close { display: none; }
+@media (max-width: 1099px) {
+  .yn-tl-tray.is-sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+    max-height: 60vh; overflow: auto; padding: 12px 12px 24px;
+    border-top: 1px solid var(--rd-border); border-radius: var(--rd-radius-control) var(--rd-radius-control) 0 0;
+    background: var(--rd-surface-raised); box-shadow: 0 -8px 32px rgba(0, 0, 0, .3); }
+  .yn-tl-tray.is-sheet .yn-tl-tray-close { display: inline-flex; float: right; }
+}
+.yn-tl-dropzone { padding: 10px 12px; border: 1px dashed var(--rd-border);
+  border-radius: var(--rd-radius-control); color: var(--rd-text-muted); font-size: 13px; }
+/* An empty day or an empty tray only shows while dragging: it's a target, not content. */
+.yn-tl-empty-day, #tl-tray > div#tl-unscheduled { display: none; }
+.yn-dragging .yn-tl-empty-day, .yn-dragging #tl-tray > div#tl-unscheduled { display: block; }
+.yn-drop-target > .bp-daycard, .yn-drop-target .yn-tl-dropzone,
+details.yn-drop-target > summary { outline: 2px solid var(--rd-accent); outline-offset: 2px;
+  border-radius: var(--rd-radius-control); }
+.yn-drag-handle { display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; min-height: var(--rd-control-sm); margin-right: 4px; color: var(--rd-text-muted);
+  cursor: grab; touch-action: none; user-select: none; }
+.yn-dragging, .yn-dragging * { cursor: grabbing !important; user-select: none; }
+.yn-tl .bp-act.is-drag-source > .yn-actrow { opacity: .4; }
+.yn-drag-ghost { position: fixed; left: 0; top: 0; z-index: 60; pointer-events: none; list-style: none;
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px; opacity: .95;
+  border: 1px dashed var(--rd-accent); border-radius: var(--rd-radius-control);
+  background: var(--rd-surface-raised); box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
+.yn-drag-ghost .yn-lock-btn, .yn-drag-ghost .bp-chevron, .yn-drag-ghost .yn-tl-node { display: none; }
+.yn-drag-readout { position: absolute; left: 12px; top: 100%; margin-top: 6px; white-space: nowrap;
+  padding: 3px 8px; border-radius: var(--rd-radius-pill); font-size: 13px; font-weight: 600;
+  background: var(--rd-accent); color: var(--rd-surface); }
+.yn-drop-line { position: fixed; z-index: 59; height: 2px; pointer-events: none;
+  background: var(--rd-accent); border-radius: 1px; }
+/* SPEC-8 §16.2: the editors' proposals layer — dashed, as on the timeline. */
+.tm-swatch-proposed { background: transparent; border: 1.5px dashed var(--rd-text-muted); box-sizing: border-box; }
+.tm-pop-proposed { font-style: italic; }
