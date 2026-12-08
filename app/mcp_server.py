@@ -71,7 +71,8 @@ Activities use save_city_guide (a city summary plus rows — for food, say what 
 get); for a city's local phrases use save_phrases; for Safety & Transport use
 save_safety. Items in get_trip's
 `discovery_items` can go on the timeline with add_item_to_timeline. The
-research_* prompts are step-by-step research kits for these. Dates are
+research_* prompts are step-by-step research kits for these;
+research_itinerary plans the days onto the timeline as proposals. Dates are
 ISO (YYYY-MM-DD, or YYYY-MM-DDTHH:MM local time for timeline items).
 Any time you give a timeline item is a proposal: add_activity, update_activity,
 add_item_to_timeline and file_saved_place write it as the item's proposed time
@@ -951,7 +952,9 @@ def save_research(trip_id: TripId,
                       description="Which place: a country code (\"CA\") or city key "
                                   "(\"CA:Banff\") — reuse the place_key of the matching "
                                   "finding in get_trip's `discovery`. Required except for "
-                                  "topic=research, where omitting it means the whole trip")] = None,
+                                  "topic=research, where omitting it means the whole trip, "
+                                  "and \"itinerary\" is the day-by-day plan's own slot "
+                                  "(research_itinerary)")] = None,
                   sources: Annotated[list[dict[str, str]] | None, Field(
                       description="Sources as [{\"title\": \"…\", \"url\": \"https://…\"}]")] = None,
                   ) -> dict[str, Any]:

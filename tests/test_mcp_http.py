@@ -535,6 +535,25 @@ if DEPS:
             s.commit()
             assert s.get(DiscoveryFinding, f["id"]) is not None
 
+    def test_itinerary_note_has_its_own_slot(client, w):
+        # YONDER-407: research_itinerary saves its plan under place "itinerary",
+        # so it never supersedes the whole-trip research, nor is it swept as a
+        # place that left the trip.
+        tok = _tok(w["alice"])
+        trip = ok(client, tok, "save_research", trip_id=w["shared"], title="Day hikes",
+                  body_md="x")
+        plan = ok(client, tok, "save_research", trip_id=w["shared"], title="Day-by-day plan",
+                  body_md="### Day 1\n- 9:30 AM museum", place_key="itinerary")
+        again = ok(client, tok, "save_research", trip_id=w["shared"], title="Day-by-day plan",
+                   body_md="### Day 1\n- 10:00 AM museum", place_key="itinerary")
+        assert plan["id"] != trip["id"] and again["id"] == plan["id"]
+        from discover.runner import _prune_stale_drafts
+        with SessionLocal() as s:
+            _prune_stale_drafts(s, w["shared"], set(), w["alice"])
+            s.commit()
+            assert "Day hikes" in s.get(DiscoveryFinding, trip["id"]).body_md
+            assert "10:00 AM" in s.get(DiscoveryFinding, plan["id"]).body_md
+
     def test_research_api_endpoint(client, w):
         tok = _tok(w["alice"])
         r = client.post(f"/api/v1/trips/{w['shared']}/findings",
@@ -996,7 +1015,8 @@ if DEPS:
         names = {p["name"]: p for p in r.json()["result"]["prompts"]}
         assert {"research_food_and_drink", "research_events_and_activities",
                 "research_local_phrases", "research_safety_and_transport",
-                "research_visa_and_entry", "research_trip_budget"} <= set(names)
+                "research_visa_and_entry", "research_trip_budget",
+                "research_itinerary"} <= set(names)
         args = {a["name"]: a.get("required") for a in names["research_food_and_drink"]["arguments"]}
         assert args["trip_id"] is True and not args.get("place_key")
         r = _rpc(client, tok, "prompts/get", {"name": "research_food_and_drink",
@@ -1012,7 +1032,8 @@ if DEPS:
         kits = client.get("/api/v1/research-kits", headers=h).json()
         by = {k["slug"]: k for k in kits}
         assert set(by) >= {"food-and-drink", "events-and-activities", "local-phrases",
-                           "safety-and-transport", "visa-and-entry", "trip-budget"}
+                           "safety-and-transport", "visa-and-entry", "trip-budget",
+                           "itinerary"}
         assert by["local-phrases"]["mcp_prompt"] == "research_local_phrases"
         assert by["food-and-drink"]["name"] == "rundere-food-and-drink"
         one = client.get("/api/v1/research-kits/events-and-activities", headers=h).json()
