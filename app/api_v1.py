@@ -336,13 +336,14 @@ class ReviewFieldOut(BaseModel):
     """One editable field of a capture (same specs as the web detail pane)."""
     label: str
     path: str                    # JSON pointer; PATCH `fields` keys
-    kind: str                    # text | datetime | select
+    kind: str                    # text | datetime | select | number | currency | date (D-263)
     value: str = ""
     tz: str | None = None        # datetime: the place's zone (display only)
     precision: str | None = None  # datetime: date | datetime
     options: list[str] | None = None
     missing: bool = False        # required and empty — why it can't log yet
     editable: bool = True
+    group: str | None = None     # "costs": the booking's price (D-263)
 
 
 class TravelerOptionOut(BaseModel):
@@ -359,6 +360,17 @@ class TripOptionOut(BaseModel):
     end_date: str | None = None
     contains: bool = False       # the trip's dates contain the capture's
     selected: bool = False
+
+
+class ReviewCostsOut(BaseModel):
+    """D-263: how a booking's price will reach the trip's Costs. The amounts
+    themselves are `fields` with group "costs"; PATCH `costs_off` and
+    `cost_payer_id` to change these."""
+    off: bool = False                  # log no costs for this booking
+    priced: bool = False               # it has a total, paid or due amount
+    paid: bool = False                 # something was paid, so an Actual is logged
+    payer_id: int | None = None        # who paid; defaults to whoever captured it
+    payers: list[TravelerOptionOut] = []   # the trip's travellers, once it's filed
 
 
 class ReviewItemDetail(ReviewItemOut):
@@ -378,6 +390,8 @@ class ReviewItemDetail(ReviewItemOut):
     # Others filed to a 2+ traveller trip: "Who is this for" (that trip's roster).
     who: list[TravelerOptionOut] | None = None
     trip_options: list[TripOptionOut] = []   # trips the caller can FILE into
+    # D-263: a priced booking's Costs controls (null for notes and unknowns).
+    costs: ReviewCostsOut | None = None
     can_approve: bool = False
     can_unapprove: bool = False
     can_ignore: bool = False
@@ -387,6 +401,8 @@ class ReviewPatch(BaseModel):
     fields: dict[str, str | None] | None = None   # {path: value} — editable fields only
     passengers: list[str] | None = None           # flights: identity ids ([] clears)
     traveler_ids: list[int] | None = None         # others: that trip's traveller ids
+    costs_off: bool | None = None                 # D-263: log no costs for it
+    cost_payer_id: int | None = None              # D-263: who paid (that trip's traveller)
     approve: bool = False                         # "Save & approve"
 
 
@@ -1083,7 +1099,7 @@ def _review_detail(session: Session, item: TravelItem, user) -> ReviewItemDetail
     import rules as rules_module
     from app.resolving import load_enablement
     from app.review.routes import (_fields, _is_logged, _passenger_context,
-                                   _rule_shape, _view, _who_context)
+                                   _rule_shape, _view, _who_context, costs_context)
     from resolve.targets import item_date_span
     v = _view(item)
     payload = v["payload"]
@@ -1120,6 +1136,10 @@ def _review_detail(session: Session, item: TravelItem, user) -> ReviewItemDetail
         who=([TravelerOptionOut(id=str(t["id"]), name=t["name"], selected=t["checked"])
               for t in who_ctx["travelers"]] if who_ctx else None),
         trip_options=trip_opts,
+        costs=(ReviewCostsOut(**{**c, "payers": [
+            TravelerOptionOut(id=str(t["id"]), name=t["name"],
+                              selected=t["id"] == c["payer_id"]) for t in c["payers"]]})
+               if (c := costs_context(session, item, payload)) else None),
         can_approve=(not ignored and not logged and v["bucket"] != "staged"
                      and not v["blocked"]),
         can_unapprove=v["bucket"] == "staged" and not logged,
@@ -1156,6 +1176,8 @@ def api_review_edit(item_id: str, body: ReviewPatch, user=Depends(authn.current_
         changed = service.apply_edits(session, item, fields=body.fields,
                                       passenger_ids=body.passengers,
                                       traveler_ids=body.traveler_ids,
+                                      costs_off=body.costs_off,
+                                      cost_payer_id=body.cost_payer_id,
                                       strict=True, resolved_by="api")
     except service.ReviewError as e:
         raise HTTPException(400, str(e))

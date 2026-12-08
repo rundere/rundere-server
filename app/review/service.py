@@ -9,6 +9,7 @@ nothing here writes to AirTrail or AdventureLog (D-31).
 from __future__ import annotations
 
 import copy
+import re
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
@@ -34,6 +35,7 @@ def _mark(item: TravelItem, *attrs: str) -> None:
 def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | None = None,
                 passenger_ids: list[str] | None = None,
                 traveler_ids: list[int] | None = None,
+                costs_off: bool | None = None, cost_payer_id: int | None = None,
                 strict: bool = False, resolved_by: str = "review-ui") -> list[str]:
     """Apply a reviewer's corrections, then re-resolve. Returns the changed
     payload pointers.
@@ -45,6 +47,9 @@ def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | 
       text); [] clears the list. None = unchanged.
     - `traveler_ids`: non-flights — "who is this for", kept on the review.
       None = unchanged.
+    - `costs_off` / `cost_payer_id`: D-263 — log no costs for this booking;
+      who paid (a traveller on the item's trip). Kept on the review, like
+      traveler_ids. None = unchanged.
     `strict` (the API) rejects unknown/non-editable paths, unparseable dates and
     unknown ids with ReviewError; the web form silently skips them as before.
     """
@@ -70,8 +75,20 @@ def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | 
                               "(use YYYY-MM-DD or YYYY-MM-DDTHH:MM)")
         if strict and spec["kind"] == "select" and raw and raw not in spec.get("options", []):
             raise ReviewError(f"{path} must be one of {spec.get('options')}")
+        if strict and raw.strip() and spec["kind"] in _TYPED:
+            from app.review.routes import parse_amount
+            ok = {"number": lambda v: parse_amount(v) is not None,
+                  "currency": lambda v: re.fullmatch(r"[A-Za-z]{3}", v),
+                  "date": lambda v: re.fullmatch(r"\d{4}-\d{2}-\d{2}", v)}[spec["kind"]]
+            if not ok(raw.strip()):
+                raise ReviewError(f"can't read {raw!r} for {path}: {_TYPED[spec['kind']]}")
         if _apply_edit(payload, path, raw, spec["kind"]):
             changed.append(path)
+
+    if any(p.startswith("/payment/") for p in changed):
+        problem = tidy_payment(payload)
+        if problem and strict:
+            raise ReviewError(problem)
 
     if passenger_ids is not None:
         from app.resolving import load_identities
@@ -107,6 +124,26 @@ def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | 
             _mark(item, "review")
             session.commit()
 
+    if costs_off is not None or cost_payer_id is not None:
+        review = dict(item.review or {})
+        before = (review.get("costs_off"), review.get("cost_payer_id"))
+        if costs_off is not None:
+            review["costs_off"] = bool(costs_off)
+        if cost_payer_id is not None:
+            from app.trips import who
+            if not item.trip_id or cost_payer_id not in who.roster_ids(session, item.trip_id):
+                if strict:
+                    raise ReviewError("cost_payer_id must be a traveller on this item's trip"
+                                      if item.trip_id else
+                                      "file the item to a trip first (the payer is one of "
+                                      "that trip's travellers)")
+            else:
+                review["cost_payer_id"] = int(cost_payer_id)
+        if (review.get("costs_off"), review.get("cost_payer_id")) != before:
+            item.review = review
+            _mark(item, "review")
+            session.commit()
+
     if changed and extraction.get("extractor") in _DIRECTIONS:
         _own_route_dates(item, payload, changed)
 
@@ -127,6 +164,46 @@ def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | 
         session.commit()
         _reresolve(session, item)
     return changed
+
+
+_TYPED = {"number": "use a plain amount, e.g. 1200.50",
+          "currency": "use a 3-letter currency code, e.g. EUR",
+          "date": "use YYYY-MM-DD"}
+
+
+def tidy_payment(payload: dict) -> str | None:
+    """Put a reviewer-edited price back into schema shape (D-263): every amount
+    is a whole {amount, currency}; a blank amount drops its slot; an amount
+    entered without a currency takes the booking's other currency. `cost` stays
+    the total, as the schema says. Returns why it couldn't (an amount with no
+    currency anywhere), having dropped that amount."""
+    pay = payload.get("payment")
+    if not isinstance(pay, dict):
+        return None
+    slots = ("total", "paid", "due")
+    known = [m.get("currency") for s in slots
+             if isinstance(m := pay.get(s), dict) and m.get("currency")]
+    fallback = known[0] if known else (payload.get("cost") or {}).get("currency")
+    problem = None
+    for s in slots:
+        m = pay.get(s)
+        if not isinstance(m, dict) or m.get("amount") is None:
+            pay[s] = None
+            continue
+        cur = m.get("currency") or fallback
+        if not cur:
+            problem = f"give a currency for the {s} amount"
+            pay[s] = None
+            continue
+        pay[s] = {"amount": m["amount"], "currency": cur}
+    pay.setdefault("due_date", None)
+    if not any(pay.get(s) for s in slots) and not pay.get("due_date"):
+        payload["payment"] = None
+        payload["cost"] = None
+        return problem
+    payload["payment"] = {s: pay.get(s) for s in (*slots, "due_date")}
+    payload["cost"] = pay.get("total")
+    return problem
 
 
 _DIRECTIONS = {"maps_url", "apple_maps_url"}            # rules.DIRECTIONS_EXTRACTORS
