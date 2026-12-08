@@ -1,0 +1,93 @@
+{# The day view (SPEC-8 §16.7, D-261, YONDER-418): one day as an hour grid,
+   opened from its header on the timeline. An item's place on the grid is its
+   time. Dragging one up or down proposes the time it lands on (snapped to
+   `snap` minutes) through …/move with same_day, so it can never change the
+   day; the list under the grid does the same without a pointer. Lock and
+   discard post to the timeline's own routes. Each of those answers with the
+   timeline, and day-view.js redraws this grid on rundere:timeline.
+   Viewers see firm items only, with no handles (D-252). #}
+<div class="dialog-backdrop" hx-get="/trips/close" hx-target="#modal-root"
+     hx-trigger="click target:.dialog-backdrop">
+  <div class="dialog blueprint yn-dayview" id="dayview" role="dialog" aria-modal="true"
+       aria-labelledby="dayview-title" data-trip="{{ trip.id }}" data-day="{{ day }}"
+       data-scroll="{{ scroll_to }}" data-snap="{{ snap }}"{% if can_drag %} data-drag="1"{% endif %}>
+    <div class="yn-dv-head">
+      {% if prev_day %}<button type="button" class="btn btn-ghost bp-sm" aria-label="Previous day"
+              hx-get="/trips/{{ trip.id }}/day/{{ prev_day }}" hx-target="#modal-root">‹</button>{% endif %}
+      <div class="dialog-title" id="dayview-title">{{ day_label }}</div>
+      {% if next_day %}<button type="button" class="btn btn-ghost bp-sm" aria-label="Next day"
+              hx-get="/trips/{{ trip.id }}/day/{{ next_day }}" hx-target="#modal-root">›</button>{% endif %}
+      <button type="button" class="btn btn-ghost bp-sm yn-dv-close" aria-label="Close the day view"
+              hx-get="/trips/close" hx-target="#modal-root">×</button>
+    </div>
+    {% if can_drag %}<p class="yn-tl-hint">Drag an item up or down to propose a new time on this day. To move it to another day, use the timeline.</p>{% endif %}
+
+    {% if all_day %}
+    <div class="yn-dv-allday" aria-label="All day">
+      <span class="yn-dv-allday-label">All day</span>
+      {% for b in all_day %}
+      {% set tentative = b.row.plan in ('proposed', 'change') %}
+      <span class="tag yn-dv-chip{% if tentative %} is-proposed{% endif %}">{{ b.row.title }}{% if b.note %} · {{ b.note }}{% endif %}</span>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="yn-dv-scroll" tabindex="-1">
+      <div class="yn-dv-grid">
+        {% for hr in hours %}<div class="yn-dv-hour"><span>{{ hr.label }}</span></div>{% endfor %}
+        <div class="yn-dv-col">
+          {% for b in blocks %}
+          {% set tentative = b.row.plan in ('proposed', 'change') %}
+          <div class="yn-dv-block{% if tentative %} is-proposed{% endif %}{% if b.can_move %} is-movable{% endif %}"
+               style="--top:{{ b.top }};--len:{{ b.bottom - b.top }};--lane:{{ b.lane }};--lanes:{{ b.lanes }}"
+               data-id="{{ b.row.id }}" data-top="{{ b.top }}" data-len="{{ b.bottom - b.top }}"
+               data-title="{{ b.row.title }}"{% if b.can_move %} data-movable="1"{% endif %}>
+            <div class="yn-dv-time">{% if b.row.was_label %}<s class="yn-was">{{ b.row.was_label }}</s> {% endif %}{{ b.row.time_label }}</div>
+            <div class="yn-dv-title">{{ b.row.title }}{% if b.row.is_pure %} <span class="tag yn-proposed-badge">Proposed</span>{% endif %}</div>
+            {% if b.row.can_lock and not read_only %}
+            <button type="button" class="yn-lock-btn" title="Lock in {{ b.row.time_label or 'this' }}" aria-label="Lock in {{ b.row.title }}"
+                    hx-post="/trips/{{ trip.id }}/activity/{{ b.row.id }}/lock"
+                    hx-target="#timeline-body" hx-swap="outerHTML">{{ icon('lock', 14) }}</button>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+
+    {# The same moves without a pointer (YONDER-209's fallback): each item on
+       this day, with a time field that proposes on this day only. #}
+    {% set listed = blocks | selectattr('first_day') | list + all_day | selectattr('first_day') | list %}
+    {% if listed %}
+    <ul class="yn-dv-list" aria-label="Items on this day">
+      {% for b in listed %}
+      <li class="yn-dv-item{% if b.row.plan in ('proposed', 'change') %} is-proposed{% endif %}">
+        <span class="yn-dv-item-title">{{ b.row.title }}{% if b.row.proposer %} <span class="yn-proposer">· {{ 'suggested' if b.row.proposer == 'Run·dere' else 'proposed' }} by {{ b.row.proposer }}</span>{% endif %}</span>
+        {% if b.can_move %}
+        <form class="yn-dv-timeform" hx-post="/trips/{{ trip.id }}/activity/{{ b.row.id }}/move"
+              hx-target="#timeline-body" hx-swap="outerHTML">
+          <input type="hidden" name="day" value="{{ day }}">
+          <input type="hidden" name="same_day" value="1">
+          <label class="sr-only" for="dv-time-{{ b.row.id }}">Time for {{ b.row.title }}</label>
+          <input class="input bp-sm" id="dv-time-{{ b.row.id }}" type="time" name="time" required
+                 step="{{ snap * 60 }}" value="{{ b.time }}">
+          <button type="submit" class="btn btn-secondary bp-sm">Propose</button>
+        </form>
+        {% elif b.row.time_label %}<span class="bp-act-time">{{ b.row.time_label }}</span>{% endif %}
+        {% if not read_only %}
+        {% if b.row.can_lock %}
+        <button type="button" class="btn btn-primary bp-sm" hx-post="/trips/{{ trip.id }}/activity/{{ b.row.id }}/lock"
+                hx-target="#timeline-body" hx-swap="outerHTML">{{ icon('lock', 14) }} Lock in</button>
+        {% endif %}
+        {% if b.row.plan == 'change' %}
+        <button type="button" class="btn btn-ghost bp-sm" title="Keep the booking at its firm time"
+                hx-post="/trips/{{ trip.id }}/activity/{{ b.row.id }}/proposal/withdraw"
+                hx-target="#timeline-body" hx-swap="outerHTML">Discard proposal</button>
+        {% endif %}
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+</div>

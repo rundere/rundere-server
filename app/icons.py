@@ -24,6 +24,8 @@ _PATHS = {
     "alert": '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.01"/>',
     # Edit: a pencil
     "edit": '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+    # Clock: the day view's hour grid (D-261)
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
 }
 
 

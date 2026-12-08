@@ -2080,6 +2080,9 @@ class ProposalIn(BaseModel):
     day: str | None = Field(None, description="YYYY-MM-DD: drop onto this day.")
     after_id: str | None = None
     before_id: str | None = None
+    # D-261 (capability day_view): a day view's move. 409 unless the new start
+    # is on the day the item is shown on now; the day view never changes days.
+    same_day: bool = False
 
 
 class ProposalOut(BaseModel):
@@ -2159,6 +2162,8 @@ def api_propose(trip_id: str, activity_id: str, body: ProposalIn,
         end = None
     else:
         raise HTTPException(400, "give start, or day (with after_id or before_id)")
+    if body.same_day:
+        _step_or_409(lambda: proposals.keep_day(a, start))
     _step_or_409(lambda: proposals.propose(a, start, end, by=getattr(user, "id", None)))
     session.commit()
     return _proposal_out(a)

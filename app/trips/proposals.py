@@ -216,6 +216,14 @@ def propose(a, start: str, end: str | None = None, *, by: str | None) -> None:
     a.proposed_at = datetime.now(timezone.utc)
 
 
+def keep_day(a, start: str) -> None:
+    """The day view's guard (D-261): a move from an hour grid stays on the day
+    the item is shown on now. Changing the day is the main timeline's job."""
+    shown = shown_start(a)[:10]
+    if not is_day(shown) or (start or "")[:10] != shown:
+        raise NotAllowed("the day view can't move an item to another day (D-261)")
+
+
 def lock(a) -> None:
     """Copy the proposed times into the firm ones and clear the proposal. The
     values dict is replaced, not edited, so the JSON column sees the change."""

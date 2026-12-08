@@ -5,7 +5,10 @@
          {% if day.key == '_unscheduled' %}id="tl-unscheduled"{% elif day.key == '_notes' %}id="tl-notes"{% endif %}
          data-day="{{ day.day }}"{% if day.key == '_unscheduled' %} data-drop="unscheduled"{% elif day.day %} data-drop="day"{% endif %}>
   <summary class="bp-group-label">{{ day.label }}
-    <span class="bp-group-count">{{ day.activities | length }}</span></summary>
+    <span class="bp-group-count">{{ day.activities | length }}</span>
+    {% if day.day %}{# D-261: the day as an hour grid. #}<button type="button" class="btn btn-ghost bp-sm yn-dv-open"
+            hx-get="/trips/{{ trip.id }}/day/{{ day.day }}" hx-target="#modal-root"
+            aria-label="Day view of {{ day.label }}" title="Day view">{{ icon('clock', 14) }} Day view</button>{% endif %}</summary>
   {% if day.key == '_unscheduled' and not read_only %}<p class="yn-tl-hint">Proposed, with no date yet. Use <b>Move to…</b> to put one on a day.</p>{% endif %}
   {# The timeline component (design README §6, YONDER-262): a 1px line down the
      day with an 8px node per item; the next moment's node is lit (D-172). #}
