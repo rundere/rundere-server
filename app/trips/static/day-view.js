@@ -18,6 +18,8 @@
   var drag = null;      // the drag in progress
   var keepScroll = null;
   var justEnded = false;
+  var failed = "";      // why the last step was refused, shown once the grid redraws
+  var EDGE = 40;        // px from the grid's top or bottom where a drag scrolls it
 
   function view() { return document.getElementById("dayview"); }
   function scroller() { var v = view(); return v && v.querySelector(".yn-dv-scroll"); }
@@ -43,16 +45,39 @@
       s.scrollTop = keepScroll !== null ? keepScroll
         : (parseInt(v.getAttribute("data-scroll"), 10) || 0) * perMinute();
       keepScroll = null;
+      if (failed) {
+        var p = document.createElement("p");
+        p.className = "yn-dv-error";
+        p.setAttribute("role", "alert");
+        p.textContent = failed;
+        s.parentNode.insertBefore(p, s);
+        failed = "";
+      }
     });
   }
 
-  document.addEventListener("rundere:timeline", function () {
+  function redraw() {
     var v = view();
     if (!v || !window.htmx) return;
     var s = scroller();
     keepScroll = s ? s.scrollTop : null;
     htmx.ajax("GET", "/trips/" + v.getAttribute("data-trip") + "/day/" + v.getAttribute("data-day"),
               { target: "#modal-root", swap: "innerHTML" });
+  }
+  document.addEventListener("rundere:timeline", redraw);
+
+  // A step the server refused (409: someone moved the item to another day
+  // since the grid was drawn; 403; 404) sends no rundere:timeline, so the
+  // grid would keep showing the drop. Redraw it as it really is, and say why.
+  document.addEventListener("htmx:responseError", function (e) {
+    var xhr = e.detail && e.detail.xhr;
+    if (!view() || !xhr || !/\/trips\/[^/]+\/(activity|lock)/.test(e.detail.pathInfo &&
+        e.detail.pathInfo.requestPath || "")) return;
+    var why = "";
+    try { why = JSON.parse(xhr.responseText).detail || ""; } catch (err) {}
+    why = typeof why === "string" && why ? why.replace(/[.\s]*$/, ".") : "it was refused.";
+    failed = "That didn't work: " + why + " The grid shows the day as it is now.";
+    redraw();
   });
 
   // The Day view button sits in a day's header (a <summary>): its click opens
@@ -72,7 +97,9 @@
 
   function start(p) {
     var b = p.block, step = parseInt(view().getAttribute("data-snap"), 10) || 15;
-    drag = { block: b, y0: p.y, top: parseInt(b.getAttribute("data-top"), 10) || 0,
+    var sc = scroller();
+    drag = { block: b, y0: p.y, y: p.y, s0: sc ? sc.scrollTop : 0,
+             top: parseInt(b.getAttribute("data-top"), 10) || 0,
              len: parseInt(b.getAttribute("data-len"), 10) || 60, step: step,
              time: b.querySelector(".yn-dv-time"), was: null, at: null };
     drag.was = drag.time ? drag.time.innerHTML : "";
@@ -82,20 +109,43 @@
   }
 
   function move(y) {
-    var d = drag, ppm = perMinute();
-    var mins = d.top + (y - d.y0) / ppm;
+    var d = drag, ppm = perMinute(), sc = scroller();
+    d.y = y;
+    // The grid may have scrolled under the pointer since the drag began.
+    var mins = d.top + (y - d.y0 + (sc ? sc.scrollTop - d.s0 : 0)) / ppm;
     mins = Math.round(mins / d.step) * d.step;
     mins = Math.max(0, Math.min(24 * 60 - d.step, mins));   // the start stays on this day
     d.at = mins;
     d.block.style.setProperty("--top", mins);
     if (d.time) d.time.textContent = label(mins);
     d.block.setAttribute("aria-label", d.block.getAttribute("data-title") + ", " + label(mins));
+    autoscroll(y);
+  }
+
+  // Near the grid's top or bottom edge, scroll it, so an item can go to any
+  // hour of the day and not only the ones on screen.
+  var scrollTimer = null;
+  function autoscroll(y) {
+    var sc = scroller();
+    clearInterval(scrollTimer); scrollTimer = null;
+    if (!sc || !drag) return;
+    var r = sc.getBoundingClientRect();
+    var step = y < r.top + EDGE ? -8 : y > r.bottom - EDGE ? 8 : 0;
+    if (!step) return;
+    scrollTimer = setInterval(function () {
+      if (!drag) { clearInterval(scrollTimer); scrollTimer = null; return; }
+      var before = sc.scrollTop;
+      sc.scrollTop += step;
+      if (sc.scrollTop === before) { clearInterval(scrollTimer); scrollTimer = null; return; }
+      move(drag.y);
+    }, 16);
   }
 
   function end(commit) {
     if (!drag) return;
     var d = drag;
     drag = null;
+    clearInterval(scrollTimer); scrollTimer = null;
     justEnded = true;
     setTimeout(function () { justEnded = false; }, 0);
     d.block.classList.remove("is-dragging");

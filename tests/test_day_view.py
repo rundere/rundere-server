@@ -96,6 +96,9 @@ if DEPS:
                 "idea": TripActivity(trip_id=trip.id, type="event", starts_at="",
                                      proposed_start=f"{DAY}T18:00",
                                      values={"name": "Example supper idea"}),
+                "festival": TripActivity(trip_id=trip.id, type="event", starts_at=DAY,
+                                         values={"name": "Example street festival", "when": DAY,
+                                                 "endWhen": "2031-06-05"}),
                 "note": TripActivity(trip_id=trip.id, type="note", starts_at=f"{DAY}T08:00",
                                      values={"title": "Example timed note", "when": f"{DAY}T08:00"}),
             }
@@ -173,6 +176,14 @@ if DEPS:
             a = s.get(TripActivity, ids["museum"])
             assert (a.proposed_start, a.proposed_end, a.starts_at) == \
                 (f"{DAY}T13:15", f"{DAY}T15:15", f"{DAY}T10:00")
+
+    def test_a_date_only_item_given_a_time_still_spans_its_days(world):
+        ids, ck = world
+        client.post(f"/trips/{ids['trip']}/activity/{ids['festival']}/move",
+                    data={"day": DAY, "time": "11:00", "same_day": "1"}, cookies=ck["owner"])
+        assert "--top:660;--len:780" in _block(_grid(ids, ck, "owner").text, ids["festival"])
+        for who in ("owner", "viewer"):
+            assert "Example street festival · day 2" in _grid(ids, ck, who, day="2031-06-04").text
 
     def test_the_api_honours_same_day(world):
         ids, ck = world

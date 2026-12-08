@@ -4149,7 +4149,11 @@ def _day_view_context(session: Session, trip: Trip, user, day: str) -> dict:
     items = []
     for a in acts:
         if sees and proposals.has_proposal(a):
-            start, end = a.proposed_start, a.proposed_end or ""
+            # A proposed start with no proposed end (a date-only booking given
+            # a time) still runs to its firm end: it spans the same days.
+            firm_end = (a.values or {}).get("endWhen") or ""
+            start = a.proposed_start
+            end = a.proposed_end or (firm_end if firm_end[:10] >= start[:10] else "")
         else:
             start, end = a.starts_at or "", (a.values or {}).get("endWhen") or ""
         row = _activity_display(a, tags.get(a.id), names)

@@ -1019,9 +1019,12 @@ details.yn-drop-target > summary { outline: 2px solid var(--rd-accent); outline-
   box-shadow: 0 8px 24px rgba(0, 0, 0, .3); }
 .yn-dayview.is-dragging, .yn-dayview.is-dragging * { cursor: grabbing !important; user-select: none; }
 .yn-dv-time { font-weight: 600; white-space: nowrap; }
+.yn-dv-error { margin: 0; padding: 6px 10px; border: 1px solid var(--rd-danger);
+  border-radius: var(--rd-radius-control); font-size: 13px; }
 .yn-dv-title { min-width: 0; }
-.yn-dv-block .yn-lock-btn { position: absolute; top: 2px; right: 2px;
-  min-width: 26px; min-height: 26px; }
+/* The small control size (design README: 32), as on the timeline; a block too
+   short for it still has Lock in in the list under the grid. */
+.yn-dv-block .yn-lock-btn { position: absolute; top: 2px; right: 2px; }
 .yn-dv-list { list-style: none; margin: 0; padding: 8px 0 0; border-top: 1px solid var(--rd-border);
   display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto; max-height: 26vh; overflow-y: auto; }
 .yn-dv-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }

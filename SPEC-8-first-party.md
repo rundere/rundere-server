@@ -1138,7 +1138,8 @@ position is its time.
     timeline (Move to…, or a drag between days).
   - **What it shows.** Everything the person sees on that day (16.2): editors
     see each item where its proposal puts it, dashed as on the timeline, with
-    Lock and Discard on the card; viewers see firm items at their firm times,
+    a padlock on the card and Lock in and Discard in the list under the grid;
+    viewers see firm items at their firm times,
     with no handles and no proposals. An item with a date and no time, and a
     timed Note, are shown but can't be dragged; a date-only item sits in an
     **All day** strip above the hours.
