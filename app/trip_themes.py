@@ -156,8 +156,13 @@ def months(trip) -> list[str]:
 
 
 def _pool() -> list[dict]:
+    """The themes the model may propose: every installed travel theme except
+    those marked `match: false` (D-260), such as Work, which says what a trip is
+    for rather than where it goes. Filtered here, before `fingerprint`, so
+    installing such a theme doesn't make every trip ask again."""
     from app import themes
-    return [t for t in themes.manifest("")["themes"] if t["id"] != themes.BASE]
+    return [t for t in themes.manifest("")["themes"]
+            if t["id"] != themes.BASE and t.get("match", True)]
 
 
 def fingerprint(source: list[str], when: list[str], pool: list[dict]) -> str:

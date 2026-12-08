@@ -678,6 +678,8 @@ glow stays dark-grounds-only.
   hills and two rows of pines; Metro, a skyline whose windows and street lamps
   light up at night; Winter, snowy peaks and pines, a ski chalet with lit
   windows and a snowman.
+  Work (5.1, D-260): an office supertall beside a park, with lit windows and
+  fewer people at night, and a dog and a cat.
 - **It's the floor, never the wallpaper.** On the web it's the last element of
   the page, full width, keeping the scene's 6:1 shape (at least 96px and at
   most 320px tall), cropped to the middle of the scene on narrow screens
@@ -814,6 +816,33 @@ pass the guardrails: no migration and no app release.
     it). Trips carry `theme` and `theme_suggestion`. Capability
     `theme_next_trip` (D-244).
   - The data export includes `theme_fallback` and each trip's `theme`.
+
+### Work, a theme that's chosen, not matched (D-260)
+
+> **Agreed with the owner on 2026-12-06 (the theme) and 2026-12-07 (D-260);
+> built in 5.1 (YONDER-423).** It amends
+> D-259's "the installed travel themes".
+
+- **Work** is a sixth travel theme, a Metro variant for business travel: Metro's
+  concrete and asphalt grounds, text and signals, with a calm steel-navy accent
+  (`#2E4A6E` / `#93B4D8`, hover and focus `#3B5D87` / `#B7CEE8`) in place of the
+  neon rose. Its floor is one generic stepped, banded office supertall (no real
+  building) beside a park with trees, a path, a pond and lamps; the tower's
+  windows light up at night. Small figures go in and out of the door by day,
+  with a few walkers, a dog and a cat on the path and a hedge. Fewer people show
+  at night: the door crowd is drawn in `foam`, which in dark mode is the
+  tower's own `feature` colour (one scene draws both modes, D-239). Tags:
+  `work`, `business`, `office`, `urban`.
+- **D-260: chosen, never proposed.** A theme package may set `"match": false`. Match my
+  next trip's model is never offered such a theme, because nothing about a
+  trip's destination or months says it's a work trip (there is no trip-purpose
+  signal). It's left out before the proposal's fingerprint is taken, so
+  installing it doesn't make every trip ask again. Work is the only such theme.
+- **Everything else treats it as any theme:** a person's `ui_theme` and
+  `theme_fallback`, a trip's own `theme` (the way to say "this one is a work
+  trip"), the server's default (D-258) and the Surprise me rotation (D-257).
+- `match` is in the generated `themes.json` and the server's own manifest only;
+  `GET /api/v1/themes` doesn't serve it, as the apps never propose themes.
 
 ### What the server can do (D-244) and scenes as PNG (D-245)
 

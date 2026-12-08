@@ -45,6 +45,23 @@ def test_the_model_must_answer_with_an_installed_theme(monkeypatch):
     assert trip_themes.ask(object(), ["Somewhere, XX"], ["May 2031"], pool) is None
 
 
+def test_work_is_chosen_never_proposed():
+    """D-260 (YONDER-423): Work is installed and choosable, but `match: false`
+    keeps it out of the model's pool, and out of the fingerprint, so installing
+    it doesn't make every trip ask again."""
+    assert "work" in themes.ids()
+    pool = trip_themes._pool()
+    assert "work" not in [t["id"] for t in pool] and "metro" in [t["id"] for t in pool]
+    everything = [t for t in themes.manifest("")["themes"] if t["id"] != themes.BASE]
+    assert [t["id"] for t in everything if not t["match"]] == ["work"]
+    before = [t for t in everything if t["id"] != "work"]
+    assert (trip_themes.fingerprint(["Rio de Janeiro, BR"], ["December 2031"], pool)
+            == trip_themes.fingerprint(["Rio de Janeiro, BR"], ["December 2031"], before))
+    # Surprise me (D-257) still rotates through it.
+    from datetime import date
+    assert "work" in {themes.rotation("someone", date(2031, 1, 1 + d)) for d in range(len(everything))}
+
+
 if DEPS:
     from app import authn
     from app.config import settings
@@ -222,6 +239,28 @@ if DEPS:
         r = client.patch(f"/api/v1/trips/{ids['rio']}", headers=heads["ana"], json={"theme": ""})
         assert r.json()["theme"] is None
         assert "theme_next_trip" in client.get("/api/v1/auth/methods").json()["capabilities"]
+
+    def test_work_can_be_chosen_everywhere_a_theme_is(world):
+        """D-260: not proposed, but a person, a trip editor and an admin can all
+        choose Work; the API serves it without the server-side match flag."""
+        ids, prompts = world
+        with SessionLocal() as s:
+            head = {"Authorization": f"Bearer {authn.issue_access_token(s.get(User, ids['ana']))}"}
+        r = client.patch("/api/v1/auth/me", headers=head,
+                         json={"ui_theme": "work"})
+        assert r.status_code == 200 and r.json()["resolved_theme"] == "work"
+        r = client.patch("/api/v1/auth/me", headers=head,
+                         json={"ui_theme": "next-trip", "theme_fallback": "work"})
+        assert r.status_code == 200 and r.json()["theme_fallback"] == "work"
+        r = client.patch(f"/api/v1/trips/{ids['rio']}", headers=head, json={"theme": "work"})
+        assert r.status_code == 200 and r.json()["theme"] == "work"
+        with SessionLocal() as s:
+            themes.set_default_choice(s, "work", None)
+            assert themes.default_choice(s) == "work"
+        served = {t["id"]: t for t in client.get("/api/v1/themes", headers=head).json()["themes"]}
+        assert "work" in served and "match" not in served["work"]
+        trip_themes.refresh(ids["lisbon"])
+        assert prompts and all("- work:" not in p for p in prompts)
 
     def test_the_trip_form_offers_and_saves_a_theme(world):
         ids, _ = world

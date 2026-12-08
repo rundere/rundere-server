@@ -185,6 +185,9 @@ def manifest(base_url: str) -> dict:
     for t in _load()["themes"]:
         item = {k: t.get(k) for k in ("id", "name", "kind", "version", "description")}
         item["tags"] = list(t.get("tags") or [])
+        # D-260: false for a theme people choose but Match my next trip never
+        # proposes (Work). Server-side only: ThemeOut leaves it out of the API.
+        item["match"] = t.get("match", True) is not False
         item["modes"] = t.get("modes") or {}
         scene = t.get("scene")
         if scene:
