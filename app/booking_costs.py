@@ -17,9 +17,10 @@ entered by hand. Each row carries `source_key` (the booking, plus "#plan" or
 "#paid") and `source_sig` (what was logged), so:
 
 - a two-leg flight, or the same confirmation logged again, finds its costs
-  and adds none;
-- an amended confirmation updates their amounts and due date (the title
-  stays as first logged), unless someone changed them by hand
+  and adds none; a booking's other legs never rewrite them, even when they
+  print a different price;
+- an amended confirmation (it updates the same timeline item) updates their
+  amounts and due date (the title stays as first logged), unless someone changed them by hand
   (the row no longer matches its sig) or deleted them (an earlier commit on
   the trip logged that key and the row is gone) — those are left alone and the
   result says so.
@@ -43,6 +44,11 @@ log = logging.getLogger("yonder.booking_costs")
 
 TARGET = "yonder.costs"
 SOURCE = "capture"
+# A cost is revised only from the timeline item it was logged with: an amended
+# confirmation updates that same item (keyed on its canonical key), while the
+# booking's other legs, or another item sharing its reference, are different
+# items and never rewrite it, whatever price they print.
+SIBLING = "already logged with another part of this booking"
 _CATEGORY = {"flight": "transport", "ground_transport": "transport",
              "lodging": "lodging", "event": "activities"}
 
@@ -124,8 +130,8 @@ def _fmt(a: Decimal, cur: str) -> str:
     return f"{cur} {expenses.money(a, cur):,}"
 
 
-def describe(payload: dict) -> str | None:
-    """One line for the review's "what logging this will write"."""
+def describe(payload: dict, *, update: bool = False) -> str | None:
+    """One line for "what logging this will write"."""
     a = amounts(payload)
     if not a:
         return None
@@ -135,6 +141,8 @@ def describe(payload: dict) -> str | None:
         parts.append(f"a Plan line of {_fmt(*a['total'])}{due}")
     if a["paid"]:
         parts.append(f"an Actual of {_fmt(*a['paid'])} paid")
+    if update:
+        return "Update its Costs to " + " and ".join(parts)
     return "Add " + " and ".join(parts) + " to the trip's Costs"
 
 
@@ -193,13 +201,13 @@ def log(session: Session, item: TravelItem, payload: dict, trip_id: str | None,
               if activity_id else [])
     people = [t for t in tagged if t in roster] or list(roster)
     if dry_run:
-        return row
+        return _preview(session, item, trip, key, a, row)
 
     title = title_of(payload)
     category = _CATEGORY.get(payload.get("item_type"), "other")
     done: list[dict] = []
+    plan = None
     try:
-        plan = None
         if a["total"]:
             plan, state = _upsert_plan(session, owner, trip, key + "#plan", title, category,
                                        a["total"], a["due_date"], people, activity_id)
@@ -214,9 +222,13 @@ def log(session: Session, item: TravelItem, payload: dict, trip_id: str | None,
     except ValueError as ex:
         # A cost the rules refuse (e.g. an amount out of range) never blocks the
         # timeline write. The message is about the cost, never a credential.
+        # A Plan line created just now goes again, so a booking never keeps
+        # half its costs (the expenses service flushes, it doesn't commit).
+        if plan is not None and done and done[0]["state"] == "created":
+            expenses.delete_budget(session, plan)
+            session.flush()
         log.info("booking costs for %s not logged: %s", item.id, ex)
-        return {**row, "operation": "skip", "skipped": f"costs not logged: {ex}",
-                "costs": done}
+        return {**row, "operation": "skip", "skipped": f"costs not logged: {ex}"}
     states = {c["state"] for c in done}
     row["operation"] = ("create" if "created" in states else
                         "update" if "updated" in states else "skip")
@@ -225,25 +237,73 @@ def log(session: Session, item: TravelItem, payload: dict, trip_id: str | None,
     return {**row, "costs": done}
 
 
+_NO_DUE = object()          # an Actual has no due date to compare
+
+
+def _would(row, logged_before: bool, activity_id, amount: Decimal, cur: str,
+           due_date=_NO_DUE) -> str:
+    """What logging would do to one slot: "created", "updated" or why not."""
+    if row is None:
+        return "deleted by hand, not added again" if logged_before else "created"
+    if row.activity_id != activity_id:
+        return SIBLING
+    if row.source_sig != sig(row.amount, row.currency, row.title):
+        return "changed by hand, left as it is"
+    same = (row.amount, row.currency) == (expenses._fmt(expenses.money(amount, cur)), cur)
+    if same and (due_date is _NO_DUE or row.due_on == due_date):
+        return "already logged"
+    return "updated"
+
+
+def item_payload(item: TravelItem) -> dict:
+    return (item.extraction or {}).get("payload") or {}
+
+
+def _preview(session: Session, item: TravelItem, trip: Trip, key: str, a: dict,
+             row: dict) -> dict:
+    """The dry run's row: what the real run will do, read without writing. The
+    timeline item an update would revise is the one already keyed on this
+    item's canonical key."""
+    from app.models import TripActivity
+    act = (session.query(TripActivity)
+           .filter(TripActivity.trip_id == trip.id,
+                   TripActivity.source_item_key == item.canonical_key).first()
+           if item.canonical_key else None)
+    act_id = act.id if act else None
+    states = []
+    for slot, model, money_, due in (("plan", TripBudgetItem, a["total"], a["due_date"]),
+                                     ("paid", TripExpense, a["paid"], _NO_DUE)):
+        if not money_:
+            continue
+        k = f"{key}#{slot}"
+        existing = (session.query(model)
+                    .filter(model.trip_id == trip.id, model.source_key == k).first())
+        before = existing is None and _logged_before(session, trip.id, k)
+        states.append(_would(existing, before, act_id, *money_, due_date=due))
+    if "created" in states:
+        return row
+    if "updated" in states:
+        return {**row, "operation": "update",
+                "text": describe(item_payload(item), update=True)}
+    return {**row, "operation": "skip", "skipped": "; ".join(sorted(set(states)))}
+
+
 def _upsert_plan(session, owner, trip, key, title, category, total, due_date, people,
                  activity_id):
     amount, cur = total
     b = (session.query(TripBudgetItem)
          .filter(TripBudgetItem.trip_id == trip.id, TripBudgetItem.source_key == key).first())
-    if b is None:
-        if _logged_before(session, trip.id, key):
-            return None, "deleted by hand, not added again"
+    state = _would(b, b is None and _logged_before(session, trip.id, key), activity_id,
+                   amount, cur, due_date)
+    if state == "created":
         b = expenses.create_budget(session, owner, trip, expenses.BudgetInput(
             amount=amount, currency=cur, title=title, category=category,
             traveler_ids=people, activity_id=activity_id, source=SOURCE))
         b.due_on, b.source_key = due_date, key
         b.source_sig = sig(b.amount, b.currency, b.title)
-        return b, "created"
-    if b.source_sig != sig(b.amount, b.currency, b.title):
-        return b, "changed by hand, left as it is"
-    new_amount = expenses._fmt(expenses.money(amount, cur))
-    if (b.amount, b.currency, b.due_on) == (new_amount, cur, due_date):
-        return b, "already logged"
+        return b, state
+    if state != "updated":
+        return b, state
     # The title stays as first logged: a booking's other legs name themselves
     # differently, and that isn't a change to its price.
     expenses.update_budget(session, owner, trip, b, {"amount": amount, "currency": cur})
@@ -257,21 +317,18 @@ def _upsert_paid(session, owner, trip, key, title, category, paid, payer, people
     amount, cur = paid
     e = (session.query(TripExpense)
          .filter(TripExpense.trip_id == trip.id, TripExpense.source_key == key).first())
-    if e is None:
-        if _logged_before(session, trip.id, key):
-            return None, "deleted by hand, not added again"
+    state = _would(e, e is None and _logged_before(session, trip.id, key), activity_id,
+                   amount, cur)
+    if state == "created":
         e = expenses.create(session, owner, trip, expenses.ExpenseInput(
             amount=amount, currency=cur, payer_id=payer, title=title, spent_on=spent_on,
             traveler_ids=people, category=category, activity_id=activity_id,
             budget_item_id=plan_id, source=SOURCE))
         e.source_key = key
         e.source_sig = sig(e.amount, e.currency, e.title)
-        return e, "created"
-    if e.source_sig != sig(e.amount, e.currency, e.title):
-        return e, "changed by hand, left as it is"
-    new_amount = expenses._fmt(expenses.money(amount, cur))
-    if (e.amount, e.currency) == (new_amount, cur):
-        return e, "already logged"
+        return e, state
+    if state != "updated":
+        return e, state
     expenses.update(session, owner, trip, e, {"amount": amount, "currency": cur})
     e.source_sig = sig(e.amount, e.currency, e.title)
     return e, "updated"

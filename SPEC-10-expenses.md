@@ -175,7 +175,11 @@ people up and make the trip's actual cost.
     So:
     - a two-leg flight logs its fare once, linked to the first leg;
     - re-logging changes nothing;
-    - an amended or re-sent confirmation updates the costs it logged.
+    - an amended or re-sent confirmation (which revises the same timeline
+      item) updates the amounts and due date it logged; the title stays as
+      first logged;
+    - the booking's other legs, or another item sharing its reference, never
+      rewrite those costs, whatever price they print.
   - **Amendments leave hand edits alone.** A cost someone has changed by hand
     (its amount, currency or title) keeps their values, and a cost they deleted
     stays deleted. The logging result says so.

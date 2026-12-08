@@ -197,10 +197,22 @@ def test_two_legs_of_one_booking_log_the_fare_once(w):
                      key="bc-leg2")
     plan, paid, _, _ = _costs(w)
     assert len(plan) == 1 and len(paid) == 1
-    assert first["operation"] == "create" and second.get("skipped") == "already logged"
+    assert first["operation"] == "create"
+    assert second.get("skipped") == "already logged with another part of this booking"
     # Logging the same booking again changes nothing.
     _log(w, _leg("BCRT22", "300", "LIS", "FAO", "2027-03-17T08:00", fare), key="bc-leg1")
     assert len(_costs(w)[0]) == 1
+
+
+def test_a_booking_s_other_legs_never_rewrite_its_costs(w):
+    """Per-leg fares, or a flight and hotel under one itinerary number: the
+    first item's costs stay as logged, whatever the second one prints."""
+    _log(w, _leg("BCPL33", "410", "LIS", "OPO", "2027-03-18T09:00",
+                 _pay(total=EUR(120), paid=EUR(120))), key="bc-pl1")
+    _, row = _log(w, _stay("BCPL33", _pay(total=EUR(400), paid=EUR(400))), key="bc-pl2")
+    assert row["operation"] == "skip"
+    (plan,), (paid,), _, _ = _costs(w)
+    assert (plan.amount, paid.amount) == ("120", "120")
 
 
 def test_an_amendment_updates_what_nobody_touched(w):
@@ -263,6 +275,31 @@ def test_only_the_people_on_a_booking_see_its_costs(w):
     out = client.get(f"/api/v1/trips/{w['trip']}/expenses", headers=kim).json()
     assert paid.id not in {e["id"] for e in out["expenses"]}
     assert plan.id not in {b["id"] for b in out["plan"]["items"]}
+
+
+def test_the_logging_preview_matches_what_logging_does(w):
+    """Dry run: "Add" for a new booking, "Update" for an amended price, and
+    nothing promised for costs that will be left alone."""
+    stay = lambda total: _stay("BC-DRY", _pay(total=EUR(total)))   # noqa: E731
+
+    def preview(total):
+        with SessionLocal() as s:
+            it = TravelItem(item_type="lodging", owner_id=w["u_pat"], trip_id=w["trip"],
+                            canonical_key="bc-dry", extraction={"payload": stay(total)},
+                            resolution={"targets": ["yonder.activity"]},
+                            review={"action_taken": "approved"})
+            s.add(it); s.flush()
+            env = committing.commit_item(s, it, None, None, identities=[], dry_run=True,
+                                         external=False)
+            s.rollback()
+        return next(r for r in env["results"] if r["target"] == "yonder.costs")
+    assert preview(100)["operation"] == "create"
+    _log(w, stay(100), key="bc-dry")
+    assert preview(100)["skipped"] == "already logged"
+    up = preview(150)
+    assert up["operation"] == "update"
+    assert up["text"] == "Update its Costs to a Plan line of EUR 150.00"
+    assert _costs(w)[0][0].amount == "100"                 # a preview writes nothing
 
 
 def test_the_preview_says_what_reaches_costs(w):
