@@ -229,6 +229,17 @@
     });
   });
 
+  // A move or lock on the timeline (D-253) can change what's firm: once the map
+  // is built, fetch its data again and redraw. Before that, the first build
+  // fetches it fresh anyway.
+  document.addEventListener('rundere:timeline', function () {
+    if (!map || loading) return;
+    fetch(el.dataset.url, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (json) { data = json; if (map) draw(); })
+      .catch(function () {});
+  });
+
   // Build when the tab is shown: now (a #map link) or on its first click. The
   // page's tab code only flips classes, so watch for that.
   function maybe() { if (panel && panel.classList.contains('active')) build(); }

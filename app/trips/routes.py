@@ -313,7 +313,8 @@ def _plan_display(row: dict, a: TripActivity, people: dict[int, str]) -> dict:
     row.update({"plan": state, "is_note": note, "is_pure": pure,
                 "can_move": not note, "can_unlock": not note and not pure,
                 "can_lock": not note and proposals.has_proposal(a),
-                "proposed_start": start or "", "was_label": "", "proposer": ""})
+                "proposed_start": start or "", "shown_start": proposals.shown_start(a),
+                "was_label": "", "proposer": ""})
     if not proposals.has_proposal(a):
         return row
     # The card shows the proposed slot; the firm time it would replace is struck
@@ -482,8 +483,14 @@ def _timeline_context(session: Session, trip: Trip, user) -> dict:
                                      proposals_shown=sees)
     rows = [a for g in day_groups for a in g["activities"]]
     pending = [a["id"] for a in rows if a.get("can_lock")]
+    can_drag = sees and scope.can_edit_trip(session, user, trip)
+    if can_drag:
+        day_groups = _with_empty_days(trip, day_groups)
     return {
         "day_groups": day_groups,
+        "can_drag": can_drag,
+        # §16.3: where a drop onto an empty day lands; the drag readout shows it.
+        "day_start": (getattr(user, "day_start_time", None) or proposals.DEFAULT_DAY_START),
         "has_activities": bool(rows),
         "next_activity_id": _next_activity_id(session, trip, user),
         "sees_proposals": sees,
@@ -492,6 +499,29 @@ def _timeline_context(session: Session, trip: Trip, user) -> dict:
         "proposal_ids": pending if sees else [],
         "unscheduled_count": sum(1 for a in rows if a.get("plan") == "unscheduled"),
     }
+
+
+def _with_empty_days(trip: Trip, day_groups: list[dict]) -> list[dict]:
+    """The trip's days with nothing on them yet, as empty groups in date order,
+    so an item can be dragged onto an empty day (§16.3: it lands at the day
+    start). Only for the people who can drag; nobody else needs them."""
+    from datetime import timedelta
+    try:
+        d, end = date.fromisoformat(trip.start_date), date.fromisoformat(trip.end_date)
+    except (TypeError, ValueError):
+        return day_groups
+    have = {g["day"] for g in day_groups}
+    empty = []
+    while d <= end and len(empty) < 120:
+        k = d.isoformat()
+        if k not in have:
+            empty.append({"label": fmt_date(k), "day": k, "key": k, "activities": [],
+                          "empty": True})
+        d += timedelta(days=1)
+    if not empty:
+        return day_groups
+    dated = sorted([g for g in day_groups if g["day"]] + empty, key=lambda g: g["day"])
+    return dated + [g for g in day_groups if not g["day"]]
 
 
 def _map_context(user) -> dict:

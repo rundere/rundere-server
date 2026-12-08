@@ -3,7 +3,8 @@
    a reload. Editors (sees_proposals) see each item where its proposal puts it;
    viewers see firm times only and never a proposal (D-252). `read_only` hides
    every control: a viewer, or a demo server's visitor (D-198). #}
-<div class="yn-sec-body" id="timeline-body">
+<div class="yn-sec-body" id="timeline-body" data-trip="{{ trip.id }}"
+     {% if can_drag and not read_only %}data-drag="1" data-day-start="{{ day_start }}"{% endif %}>
 
 {% if sees_proposals and (proposal_ids or unscheduled_count) %}
 {# The proposals bar: sticks to the top of the timeline while anything is
@@ -19,7 +20,7 @@
   {% endif %}
   {% endif %}
   {% if unscheduled_count %}
-  <a class="yn-propbar-pill" href="#tl-unscheduled" data-action="tl-to-unscheduled">{{ unscheduled_count }} unscheduled ↓</a>
+  <a class="yn-propbar-pill" href="#tl-unscheduled" data-action="tl-to-unscheduled" aria-controls="tl-tray">{{ unscheduled_count }} unscheduled ↓</a>
   {% endif %}
 </div>
 {% endif %}
@@ -38,93 +39,36 @@
 {% endif %}
 
 {% if has_activities %}
-  {% for day in day_groups %}
-  <details class="bp-group yn-filterable" data-grp="timeline" open
-           {% if day.key == '_unscheduled' %}id="tl-unscheduled"{% elif day.key == '_notes' %}id="tl-notes"{% endif %}
-           data-day="{{ day.day }}">
-    <summary class="bp-group-label">{{ day.label }}
-      <span class="bp-group-count">{{ day.activities | length }}</span></summary>
-    {% if day.key == '_unscheduled' and not read_only %}<p class="yn-tl-hint">Proposed, with no date yet. Use <b>Move to…</b> to put one on a day.</p>{% endif %}
-    {# The timeline component (design README §6, YONDER-262): a 1px line down the
-       day with an 8px node per item; the next moment's node is lit (D-172). #}
-    <div class="card blueprint bp-daycard yn-tl">
-      {% for act in day.activities %}
-      {% set tentative = act.plan in ('proposed', 'change', 'unscheduled') %}
-      <details class="bp-act{% if act.id == next_activity_id %} is-next{% endif %}{% if tentative %} is-proposed{% endif %}"
-               id="act-{{ act.id }}" data-id="{{ act.id }}">
-        <summary class="yn-actrow">
-          <span class="yn-tl-node" aria-hidden="true"></span>{% if act.id == next_activity_id %}<span class="sr-only">Next up: </span>{% endif %}
-          <span class="tag tag-chip bp-typetag">{{ icon('plane' if act.type == 'flight' else 'home' if act.type == 'lodging' else 'pin', 14) }}{{ act.type_label }}</span>
-          <div class="bp-act-main">
-            <div class="bp-act-title">{{ act.title }}{% if act.is_pure %} <span class="tag yn-proposed-badge">Proposed</span>{% endif %}</div>
-            {% if act.subtitle %}<div class="bp-act-sub">{{ act.subtitle }}</div>{% endif %}
-          </div>
-          {% if act.traveler_names %}<span class="bp-who" title="Who this is for">{% for n in act.traveler_names %}<span class="tag tag-neutral bp-who-tag">{{ n }}</span>{% endfor %}</span>{% endif %}
-          {% if act.multi_day %}<span class="tag tag-neutral bp-span">{{ act.span_label }}</span>{% endif %}
-          {% if act.time_label or act.was_label %}<div class="bp-act-time">{% if act.was_label %}<s class="yn-was" title="The firm time until this is locked in">{{ act.was_label }}</s> {% endif %}{{ act.time_label }}</div>{% endif %}
-          {% if act.can_lock and not read_only %}
-          <button type="button" class="yn-lock-btn" title="Lock in {{ act.time_label or 'this' }}" aria-label="Lock in {{ act.title }}"
-                  hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/lock"
-                  hx-target="#timeline-body" hx-swap="outerHTML">{{ icon('lock', 16) }}</button>
-          {% endif %}
-          <span class="bp-chevron">▸</span>
-        </summary>
-        <div class="bp-act-body">
-          {% if act.proposer %}<p class="yn-proposer">{{ 'Suggested' if act.proposer == 'Run·dere' else 'Proposed' }} by {{ act.proposer }}{% if act.was_label %} · firm until it's locked in: {{ act.was_label }}{% endif %}</p>{% endif %}
-          {% if act.fields %}
-          <div class="bp-field-grid">
-            {% for fl in act.fields %}
-            <div class="bp-field-item">
-              <div class="bp-field-label">{{ fl.label }}</div>
-              {% if fl.is_link %}
-                <a href="{{ fl.value }}" target="_blank" rel="noopener" class="bp-field-link">{{ fl.value }}</a>
-              {% else %}
-                <div class="bp-field-value">{{ fl.value }}</div>
-              {% endif %}
-            </div>
-            {% endfor %}
-          </div>
-          {% endif %}
-          <div class="bp-act-btns">
-            {% if act.map_url %}
-            <a class="btn btn-secondary bp-sm" href="{{ act.map_url }}" target="_blank" rel="noopener">Map&nbsp;↗</a>
-            {% endif %}
-            {% if not read_only %}
-            {% if act.can_lock %}
-            <button class="btn btn-primary bp-sm" hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/lock"
-                    hx-target="#timeline-body" hx-swap="outerHTML">{{ icon('lock', 14) }} Lock in</button>
-            {% endif %}
-            {% if act.can_move %}
-            <button class="btn btn-secondary bp-sm"
-                    hx-get="/trips/{{ trip.id }}/activity/{{ act.id }}/move" hx-target="#modal-root">Move to…</button>
-            {% endif %}
-            {% if act.plan == 'change' %}
-            <button class="btn btn-ghost bp-sm" title="Keep the booking at its firm time"
-                    hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/proposal/withdraw"
-                    hx-target="#timeline-body" hx-swap="outerHTML">Discard proposal</button>
-            {% elif act.plan == 'proposed' %}
-            <button class="btn btn-ghost bp-sm"
-                    hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/proposal/withdraw"
-                    hx-target="#timeline-body" hx-swap="outerHTML">Move to Unscheduled</button>
-            {% endif %}
-            {% if act.can_unlock and act.plan != 'change' %}
-            <button class="btn btn-ghost bp-sm" title="Make it a proposal again: it stays on its day but stops counting"
-                    hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/unlock"
-                    hx-target="#timeline-body" hx-swap="outerHTML">{{ icon('lock', 14) }} Unlock</button>
-            {% endif %}
-            <button class="btn btn-secondary bp-sm"
-                    hx-get="/trips/{{ trip.id }}/activity/{{ act.id }}/edit" hx-target="#modal-root">Edit</button>
-            <button class="btn btn-danger bp-sm"
-                    hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/delete"
-                    hx-confirm="{{ 'Dismiss this proposal? It is deleted.' if act.is_pure else 'Delete this activity?' }}">{{ 'Dismiss' if act.is_pure else 'Delete' }}</button>
-            {% endif %}
-          </div>
-        </div>
-      </details>
-      {% endfor %}
-    </div>
-  </details>
+{% set tray = day_groups | selectattr('key', 'equalto', '_unscheduled') | list %}
+{# §16.4: the Unscheduled tray is a side panel on a wide screen, so an item can
+   be dragged straight onto a day, and a bottom sheet on a phone (the pill opens
+   it). For the people who can drag it's always there, empty, as a drop target:
+   dropping a firm item on it unlocks and unschedules it. #}
+<div class="yn-tl-layout{% if tray or (can_drag and not read_only) %} has-tray{% endif %}{% if tray %} has-tray-items{% endif %}">
+<div class="yn-tl-days">
+  {% for day in day_groups if day.key != '_unscheduled' %}
+  {% if day.empty %}
+  <div class="bp-group yn-tl-empty-day" data-day="{{ day.day }}" data-drop="day">
+    <div class="bp-group-label">{{ day.label }}</div>
+    <div class="yn-tl-dropzone">Nothing planned yet{% if day_start %} · drop here for {{ day_start }}{% endif %}</div>
+  </div>
+  {% else %}
+  {% include "_timeline_group.html" %}
+  {% endif %}
   {% endfor %}
+</div>
+{% if tray or (can_drag and not read_only) %}
+<aside class="yn-tl-tray" id="tl-tray" aria-label="Unscheduled">
+  <button type="button" class="btn btn-ghost bp-sm yn-tl-tray-close" data-action="tl-tray-close" aria-label="Close Unscheduled">×</button>
+  {% for day in tray %}{% include "_timeline_group.html" %}{% else %}
+  <div class="bp-group" id="tl-unscheduled" data-day="" data-drop="unscheduled">
+    <div class="bp-group-label">Unscheduled</div>
+    <div class="yn-tl-dropzone">Drop here to take an item off its day.</div>
+  </div>
+  {% endfor %}
+</aside>
+{% endif %}
+</div>
 {% else %}
   <div class="card blueprint bp-empty-card">
     {% if read_only %}

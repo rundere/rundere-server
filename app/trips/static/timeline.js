@@ -23,12 +23,22 @@
     setTimeout(function () { el.classList.remove("is-flash"); }, 1200);
   });
 
+  // "4 unscheduled ↓": on a wide screen the tray is a side panel already in
+  // view, so it just scrolls there; on a phone it opens as a bottom sheet
+  // (§16.4), and dragging an item out of it closes it (timeline-drag.js).
+  var narrow = window.matchMedia ? window.matchMedia("(max-width: 1099px)") : null;
   Rundere.action("tl-to-unscheduled", function (a, e) {
-    var tray = document.getElementById("tl-unscheduled");
-    if (!tray) return;
+    var tray = document.getElementById("tl-tray");
+    var grp = document.getElementById("tl-unscheduled");
+    if (!tray && !grp) return;
     e.preventDefault();
-    tray.open = true;
-    tray.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (grp && grp.tagName === "DETAILS") grp.open = true;
+    if (tray && narrow && narrow.matches) { tray.classList.add("is-sheet"); return; }
+    (tray || grp).scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  Rundere.action("tl-tray-close", function () {
+    var tray = document.getElementById("tl-tray");
+    if (tray) tray.classList.remove("is-sheet");
   });
 
   // The padlock sits in the card's row (a <summary>): its click locks, it
@@ -46,9 +56,20 @@
 
   // A move or lock answered: close Move to… if it was open. The routes send
   // HX-Trigger: rundere:timeline, which bubbles from the element that asked.
+  // Costs count only firm items (§16.1), so a lock or unlock can change them:
+  // redraw the Costs tab in place, on the sub-tab it was showing. (The Map
+  // listens for the same event, in trip_map.js.) A viewer has no Costs tab.
   document.addEventListener("rundere:timeline", function () {
     var root = document.getElementById("modal-root");
     if (root && root.querySelector(".yn-move-form")) root.innerHTML = "";
+    var costs = document.getElementById("costs-section");
+    var tb = document.getElementById("timeline-body");
+    if (costs && tb && window.htmx) {
+      var sub = costs.getAttribute("data-sub") || "";
+      htmx.ajax("GET", "/trips/" + tb.getAttribute("data-trip") + "/costs" +
+                (sub ? "?sub=" + encodeURIComponent(sub) : ""),
+                { target: "#costs-section", swap: "outerHTML" });
+    }
   });
 
   // Move to… : Unscheduled has no time; a firm item asks first, because it is
