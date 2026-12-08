@@ -253,9 +253,9 @@ def test_undated_activity_groups_last():
     client.post(f"/trips/{tid}/activity",
                 data={"activity_kind": "lodging", "when": "2026-08-14T15:00", "name": "Hotel Nordljos"})
     html = client.get(f"/trips/{tid}").text
-    assert "Date not set" in html and "Hotel Nordljos" in html
+    assert "Notes" in html and "Hotel Nordljos" in html
     # the dated day-group renders before the undated bucket
-    assert html.index("Aug 14, 2026") < html.index("Date not set")
+    assert html.index("Aug 14, 2026") < html.index("id=\"tl-notes\"")
 
 
 def test_delete_trip_cascades_activities():
