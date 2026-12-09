@@ -30,6 +30,11 @@
             },
             "ActivityIn": {
                 "properties": {
+                    "propose": {
+                        "default": false,
+                        "title": "Propose",
+                        "type": "boolean"
+                    },
                     "starts_at": {
                         "anyOf": [
                             {
@@ -74,6 +79,17 @@
             },
             "ActivityOut": {
                 "properties": {
+                    "counts": {
+                        "anyOf": [
+                            {
+                                "type": "boolean"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Counts"
+                    },
                     "end_label": {
                         "anyOf": [
                             {
@@ -141,6 +157,50 @@
                             }
                         ],
                         "title": "Map Url"
+                    },
+                    "plan_status": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Plan Status"
+                    },
+                    "proposed_by": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Proposed By"
+                    },
+                    "proposed_ends_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Proposed Ends At"
+                    },
+                    "proposed_starts_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Proposed Starts At"
                     },
                     "start_label": {
                         "anyOf": [
@@ -225,6 +285,11 @@
             },
             "ActivityPatch": {
                 "properties": {
+                    "propose": {
+                        "default": false,
+                        "title": "Propose",
+                        "type": "boolean"
+                    },
                     "starts_at": {
                         "anyOf": [
                             {
@@ -325,6 +390,19 @@
             "AppearanceBody": {
                 "description": "Both optional: send only what changes.",
                 "properties": {
+                    "day_start_time": {
+                        "anyOf": [
+                            {
+                                "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$|^$",
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "HH:MM: where a timeline drop onto an empty day lands (D-253). \"\" goes back to 08:00.",
+                        "title": "Day Start Time"
+                    },
                     "scenery": {
                         "anyOf": [
                             {
@@ -337,6 +415,35 @@
                         "description": "Show the scenery floor (D-239).",
                         "title": "Scenery"
                     },
+                    "theme_every": {
+                        "anyOf": [
+                            {
+                                "enum": [
+                                    "day",
+                                    "week"
+                                ],
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "How often Surprise me moves on (D-257).",
+                        "title": "Theme Every"
+                    },
+                    "theme_fallback": {
+                        "anyOf": [
+                            {
+                                "maxLength": 32,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "With Match my next trip: the theme id, or \"random\", drawn when no trip decides (D-259). \"\" clears it, so the server's default applies.",
+                        "title": "Theme Fallback"
+                    },
                     "ui_theme": {
                         "anyOf": [
                             {
@@ -347,7 +454,7 @@
                                 "type": "null"
                             }
                         ],
-                        "description": "A theme id from GET /api/v1/themes (e.g. base, desert). Unknown ids are rejected with 422.",
+                        "description": "A theme id from GET /api/v1/themes (e.g. base, desert), \"random\" for Surprise me (D-257, capability theme_surprise) or \"next-trip\" for Match my next trip (D-259, capability theme_next_trip). Unknown ids are rejected with 422.",
                         "title": "Ui Theme"
                     }
                 },
@@ -489,6 +596,130 @@
                     "version"
                 ],
                 "title": "AuthMethodsOut",
+                "type": "object"
+            },
+            "BagIn": {
+                "properties": {
+                    "capacity": {
+                        "anyOf": [
+                            {
+                                "maxLength": 32,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "Free text, e.g. \"40L\".",
+                        "title": "Capacity"
+                    },
+                    "kind": {
+                        "default": "backpack",
+                        "description": "A key from options.bag_kinds.",
+                        "title": "Kind",
+                        "type": "string"
+                    },
+                    "label": {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "title": "Label",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "label"
+                ],
+                "title": "BagIn",
+                "type": "object"
+            },
+            "BagOut": {
+                "properties": {
+                    "capacity": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Capacity"
+                    },
+                    "capacity_l": {
+                        "anyOf": [
+                            {
+                                "type": "number"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "Litres read from `capacity`, if it says litres; null when it can't be.",
+                        "title": "Capacity L"
+                    },
+                    "id": {
+                        "title": "Id",
+                        "type": "string"
+                    },
+                    "kind": {
+                        "title": "Kind",
+                        "type": "string"
+                    },
+                    "label": {
+                        "title": "Label",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "label",
+                    "kind"
+                ],
+                "title": "BagOut",
+                "type": "object"
+            },
+            "BagPatch": {
+                "additionalProperties": false,
+                "properties": {
+                    "capacity": {
+                        "anyOf": [
+                            {
+                                "maxLength": 32,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "null or \"\" clears it.",
+                        "title": "Capacity"
+                    },
+                    "kind": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Kind"
+                    },
+                    "label": {
+                        "anyOf": [
+                            {
+                                "maxLength": 64,
+                                "minLength": 1,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Label"
+                    }
+                },
+                "title": "BagPatch",
                 "type": "object"
             },
             "BalanceOut": {
@@ -767,6 +998,17 @@
                         "title": "Currency",
                         "type": "string"
                     },
+                    "due_on": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Due On"
+                    },
                     "end_date": {
                         "anyOf": [
                             {
@@ -814,6 +1056,11 @@
                             }
                         ],
                         "title": "Place Key"
+                    },
+                    "proposed": {
+                        "default": false,
+                        "title": "Proposed",
+                        "type": "boolean"
                     },
                     "rate": {
                         "anyOf": [
@@ -1413,6 +1660,119 @@
                 "title": "DiscoverIn",
                 "type": "object"
             },
+            "DiscoveryFoodIn": {
+                "properties": {
+                    "allergies": {
+                        "anyOf": [
+                            {
+                                "maxLength": 1000,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Allergies"
+                    },
+                    "budget_ceiling": {
+                        "anyOf": [
+                            {
+                                "maximum": 4.0,
+                                "minimum": 0.0,
+                                "type": "integer"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "0 = no limit, 1\u20134 = $\u2013$$$$.",
+                        "title": "Budget Ceiling"
+                    },
+                    "cuisine_dislikes": {
+                        "anyOf": [
+                            {
+                                "items": {
+                                    "type": "string"
+                                },
+                                "maxItems": 200,
+                                "type": "array"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "Cuisine keys from options.cuisine_groups; never also a like.",
+                        "title": "Cuisine Dislikes"
+                    },
+                    "cuisine_likes": {
+                        "anyOf": [
+                            {
+                                "items": {
+                                    "type": "string"
+                                },
+                                "maxItems": 200,
+                                "type": "array"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "Cuisine keys from options.cuisine_groups.",
+                        "title": "Cuisine Likes"
+                    },
+                    "dietary_restrictions": {
+                        "anyOf": [
+                            {
+                                "items": {
+                                    "maxLength": 200,
+                                    "type": "string"
+                                },
+                                "maxItems": 50,
+                                "type": "array"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "Keys from options.dietary, or your own words (D-93).",
+                        "title": "Dietary Restrictions"
+                    },
+                    "prefer_local": {
+                        "anyOf": [
+                            {
+                                "type": "boolean"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Prefer Local"
+                    }
+                },
+                "title": "DiscoveryFoodIn",
+                "type": "object"
+            },
+            "DiscoveryInterestsIn": {
+                "properties": {
+                    "interests": {
+                        "anyOf": [
+                            {
+                                "items": {
+                                    "type": "string"
+                                },
+                                "maxItems": 50,
+                                "type": "array"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Interests"
+                    }
+                },
+                "title": "DiscoveryInterestsIn",
+                "type": "object"
+            },
             "DiscoveryItemOut": {
                 "description": "A place, event or activity inside a Food & Drink or Events & Activities\nfinding (4.5, YONDER-147). `finding_id` ties it to its city's write-up.",
                 "properties": {
@@ -1793,6 +2153,83 @@
                     }
                 },
                 "title": "DiscoveryPlacesOut",
+                "type": "object"
+            },
+            "DiscoveryPracticalIn": {
+                "properties": {
+                    "mobility": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "A key from options.mobility.",
+                        "title": "Mobility"
+                    }
+                },
+                "title": "DiscoveryPracticalIn",
+                "type": "object"
+            },
+            "DiscoveryProfileIn": {
+                "description": "Your discovery profile, as the keys GET \u2026/discovery-profile/editor returns.",
+                "properties": {
+                    "activity": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/components/schemas/DiscoveryInterestsIn"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    },
+                    "drink": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/components/schemas/DiscoveryInterestsIn"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    },
+                    "food": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/components/schemas/DiscoveryFoodIn"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    },
+                    "notes": {
+                        "anyOf": [
+                            {
+                                "maxLength": 2000,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Notes"
+                    },
+                    "practical": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/components/schemas/DiscoveryPracticalIn"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    }
+                },
+                "title": "DiscoveryProfileIn",
                 "type": "object"
             },
             "DiscoveryStatusOut": {
@@ -2893,6 +3330,68 @@
                 "title": "FileCaptureOut",
                 "type": "object"
             },
+            "FindingEditIn": {
+                "additionalProperties": false,
+                "description": "Send the one field `edit` names in the finding's `edit_kind`: `body`\n(markdown), `summary` (food/events: the city summary), `languages` (codes\nfrom the vetted list) or `rates` (currency).",
+                "properties": {
+                    "body": {
+                        "anyOf": [
+                            {
+                                "maxLength": 50000,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Body"
+                    },
+                    "languages": {
+                        "anyOf": [
+                            {
+                                "items": {
+                                    "type": "string"
+                                },
+                                "maxItems": 20,
+                                "type": "array"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Languages"
+                    },
+                    "rates": {
+                        "anyOf": [
+                            {
+                                "items": {
+                                    "$ref": "#/components/schemas/RateIn"
+                                },
+                                "maxItems": 20,
+                                "type": "array"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Rates"
+                    },
+                    "summary": {
+                        "anyOf": [
+                            {
+                                "maxLength": 20000,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Summary"
+                    }
+                },
+                "title": "FindingEditIn",
+                "type": "object"
+            },
             "FindingIn": {
                 "description": "A finding from an external agent for the caller's Discover tab (YONDER-108).\nFood/events may carry `items` (4.5); language_local carries `phrases`.",
                 "properties": {
@@ -3029,6 +3528,17 @@
                     "data": {
                         "title": "Data"
                     },
+                    "edit_kind": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Edit Kind"
+                    },
                     "external": {
                         "default": false,
                         "title": "External",
@@ -3037,6 +3547,11 @@
                     "id": {
                         "title": "Id",
                         "type": "string"
+                    },
+                    "lockable": {
+                        "default": false,
+                        "title": "Lockable",
+                        "type": "boolean"
                     },
                     "locked": {
                         "default": false,
@@ -3087,6 +3602,29 @@
                 "title": "HTTPValidationError",
                 "type": "object"
             },
+            "HideIn": {
+                "properties": {
+                    "hidden": {
+                        "default": true,
+                        "title": "Hidden",
+                        "type": "boolean"
+                    },
+                    "reason": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "not_my_thing (default), closed or been_there. Only not_my_thing tells agents it's a dislike.",
+                        "title": "Reason"
+                    }
+                },
+                "title": "HideIn",
+                "type": "object"
+            },
             "InboxAddressOut": {
                 "properties": {
                     "address": {
@@ -3109,6 +3647,155 @@
                     "enabled"
                 ],
                 "title": "InboxAddressOut",
+                "type": "object"
+            },
+            "InventoryItemIn": {
+                "properties": {
+                    "category": {
+                        "description": "A key from options.categories.",
+                        "title": "Category",
+                        "type": "string"
+                    },
+                    "label": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "title": "Label",
+                        "type": "string"
+                    },
+                    "quantity": {
+                        "default": 1,
+                        "maximum": 99.0,
+                        "minimum": 1.0,
+                        "title": "Quantity",
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "category",
+                    "label"
+                ],
+                "title": "InventoryItemIn",
+                "type": "object"
+            },
+            "InventoryItemOut": {
+                "properties": {
+                    "category": {
+                        "title": "Category",
+                        "type": "string"
+                    },
+                    "id": {
+                        "title": "Id",
+                        "type": "string"
+                    },
+                    "label": {
+                        "title": "Label",
+                        "type": "string"
+                    },
+                    "must_have": {
+                        "title": "Must Have",
+                        "type": "boolean"
+                    },
+                    "quantity": {
+                        "title": "Quantity",
+                        "type": "integer"
+                    },
+                    "type_key": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "The catalogue item it matched, if any.",
+                        "title": "Type Key"
+                    },
+                    "volume_estimate_l": {
+                        "description": "What the bag fit uses: yours, or the catalogue's estimate.",
+                        "title": "Volume Estimate L",
+                        "type": "number"
+                    },
+                    "volume_l": {
+                        "anyOf": [
+                            {
+                                "type": "number"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "Your own packed size in litres (D-232).",
+                        "title": "Volume L"
+                    }
+                },
+                "required": [
+                    "id",
+                    "label",
+                    "category",
+                    "quantity",
+                    "must_have",
+                    "volume_estimate_l"
+                ],
+                "title": "InventoryItemOut",
+                "type": "object"
+            },
+            "InventoryItemPatch": {
+                "additionalProperties": false,
+                "properties": {
+                    "label": {
+                        "anyOf": [
+                            {
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Label"
+                    },
+                    "must_have": {
+                        "anyOf": [
+                            {
+                                "type": "boolean"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Must Have"
+                    },
+                    "quantity": {
+                        "anyOf": [
+                            {
+                                "maximum": 99.0,
+                                "minimum": 1.0,
+                                "type": "integer"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Quantity"
+                    },
+                    "volume_l": {
+                        "anyOf": [
+                            {
+                                "exclusiveMinimum": 0.0,
+                                "maximum": 50.0,
+                                "type": "number"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "null clears it, so the estimate applies.",
+                        "title": "Volume L"
+                    }
+                },
+                "title": "InventoryItemPatch",
                 "type": "object"
             },
             "ItemIn": {
@@ -3321,6 +4008,11 @@
                             }
                         ],
                         "title": "Notes"
+                    },
+                    "propose": {
+                        "default": false,
+                        "title": "Propose",
+                        "type": "boolean"
                     },
                     "starts_at": {
                         "anyOf": [
@@ -3792,6 +4484,58 @@
                 "title": "JournalPatch",
                 "type": "object"
             },
+            "LockAllIn": {
+                "properties": {
+                    "ids": {
+                        "anyOf": [
+                            {
+                                "items": {
+                                    "type": "string"
+                                },
+                                "type": "array"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Ids"
+                    }
+                },
+                "title": "LockAllIn",
+                "type": "object"
+            },
+            "LockAllOut": {
+                "properties": {
+                    "ids": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "title": "Ids",
+                        "type": "array"
+                    },
+                    "locked": {
+                        "title": "Locked",
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "locked",
+                    "ids"
+                ],
+                "title": "LockAllOut",
+                "type": "object"
+            },
+            "LockIn": {
+                "properties": {
+                    "locked": {
+                        "default": true,
+                        "title": "Locked",
+                        "type": "boolean"
+                    }
+                },
+                "title": "LockIn",
+                "type": "object"
+            },
             "LoginBody": {
                 "properties": {
                     "password": {
@@ -3808,6 +4552,342 @@
                     "password"
                 ],
                 "title": "LoginBody",
+                "type": "object"
+            },
+            "MapFeatureOut": {
+                "properties": {
+                    "colour": {
+                        "title": "Colour",
+                        "type": "string"
+                    },
+                    "ends_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Ends At"
+                    },
+                    "id": {
+                        "title": "Id",
+                        "type": "string"
+                    },
+                    "kind": {
+                        "title": "Kind",
+                        "type": "string"
+                    },
+                    "line": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/components/schemas/MapLineOut"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    },
+                    "pins": {
+                        "items": {
+                            "$ref": "#/components/schemas/MapPinOut"
+                        },
+                        "title": "Pins",
+                        "type": "array"
+                    },
+                    "plan_status": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Plan Status"
+                    },
+                    "proposed_ends_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Proposed Ends At"
+                    },
+                    "proposed_starts_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Proposed Starts At"
+                    },
+                    "starts_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Starts At"
+                    },
+                    "subtitle": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Subtitle"
+                    },
+                    "title": {
+                        "title": "Title",
+                        "type": "string"
+                    },
+                    "type": {
+                        "title": "Type",
+                        "type": "string"
+                    },
+                    "type_label": {
+                        "title": "Type Label",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "type",
+                    "type_label",
+                    "kind",
+                    "title",
+                    "colour",
+                    "pins"
+                ],
+                "title": "MapFeatureOut",
+                "type": "object"
+            },
+            "MapFiltersIn": {
+                "properties": {
+                    "hidden": {
+                        "default": [],
+                        "items": {
+                            "type": "string"
+                        },
+                        "title": "Hidden",
+                        "type": "array"
+                    }
+                },
+                "title": "MapFiltersIn",
+                "type": "object"
+            },
+            "MapFiltersOut": {
+                "properties": {
+                    "hidden": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "title": "Hidden",
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "hidden"
+                ],
+                "title": "MapFiltersOut",
+                "type": "object"
+            },
+            "MapKindOut": {
+                "properties": {
+                    "colour": {
+                        "title": "Colour",
+                        "type": "string"
+                    },
+                    "key": {
+                        "title": "Key",
+                        "type": "string"
+                    },
+                    "label": {
+                        "title": "Label",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "key",
+                    "label",
+                    "colour"
+                ],
+                "title": "MapKindOut",
+                "type": "object"
+            },
+            "MapLineOut": {
+                "properties": {
+                    "dashed": {
+                        "default": false,
+                        "title": "Dashed",
+                        "type": "boolean"
+                    },
+                    "points": {
+                        "items": {
+                            "items": {
+                                "type": "number"
+                            },
+                            "type": "array"
+                        },
+                        "title": "Points",
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "points"
+                ],
+                "title": "MapLineOut",
+                "type": "object"
+            },
+            "MapPinOut": {
+                "properties": {
+                    "label": {
+                        "default": "",
+                        "title": "Label",
+                        "type": "string"
+                    },
+                    "lat": {
+                        "title": "Lat",
+                        "type": "number"
+                    },
+                    "lon": {
+                        "title": "Lon",
+                        "type": "number"
+                    },
+                    "role": {
+                        "title": "Role",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "lat",
+                    "lon",
+                    "role"
+                ],
+                "title": "MapPinOut",
+                "type": "object"
+            },
+            "MapUnplacedOut": {
+                "properties": {
+                    "ends_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Ends At"
+                    },
+                    "id": {
+                        "title": "Id",
+                        "type": "string"
+                    },
+                    "kind": {
+                        "title": "Kind",
+                        "type": "string"
+                    },
+                    "no_date": {
+                        "title": "No Date",
+                        "type": "boolean"
+                    },
+                    "no_pin": {
+                        "title": "No Pin",
+                        "type": "boolean"
+                    },
+                    "plan_status": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Plan Status"
+                    },
+                    "proposed_ends_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Proposed Ends At"
+                    },
+                    "proposed_starts_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Proposed Starts At"
+                    },
+                    "starts_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Starts At"
+                    },
+                    "subtitle": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Subtitle"
+                    },
+                    "title": {
+                        "title": "Title",
+                        "type": "string"
+                    },
+                    "type": {
+                        "title": "Type",
+                        "type": "string"
+                    },
+                    "type_label": {
+                        "title": "Type Label",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "id",
+                    "type",
+                    "type_label",
+                    "kind",
+                    "title",
+                    "no_date",
+                    "no_pin"
+                ],
+                "title": "MapUnplacedOut",
                 "type": "object"
             },
             "MomentOut": {
@@ -3902,6 +4982,19 @@
                     "name"
                 ],
                 "title": "NextTripOut",
+                "type": "object"
+            },
+            "OwnerIn": {
+                "properties": {
+                    "user_id": {
+                        "title": "User Id",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "user_id"
+                ],
+                "title": "OwnerIn",
                 "type": "object"
             },
             "PackingItemIn": {
@@ -4053,6 +5146,14 @@
                     "archetypes": {
                         "title": "Archetypes"
                     },
+                    "bag_ids": {
+                        "default": [],
+                        "items": {
+                            "type": "string"
+                        },
+                        "title": "Bag Ids",
+                        "type": "array"
+                    },
                     "for_name": {
                         "anyOf": [
                             {
@@ -4092,6 +5193,154 @@
                     }
                 },
                 "title": "PackingOut",
+                "type": "object"
+            },
+            "PackingPreferencesIn": {
+                "additionalProperties": false,
+                "properties": {
+                    "climate_preference": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Climate Preference"
+                    },
+                    "laundry_comfort": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Laundry Comfort"
+                    },
+                    "packing_style": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Packing Style"
+                    }
+                },
+                "title": "PackingPreferencesIn",
+                "type": "object"
+            },
+            "PackingProfileIn": {
+                "additionalProperties": false,
+                "properties": {
+                    "climate_preference": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Climate Preference"
+                    },
+                    "laundry_comfort": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Laundry Comfort"
+                    },
+                    "packing_style": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Packing Style"
+                    },
+                    "questionnaire": {
+                        "$ref": "#/components/schemas/PackingQuestionnaireIn"
+                    }
+                },
+                "required": [
+                    "questionnaire"
+                ],
+                "title": "PackingProfileIn",
+                "type": "object"
+            },
+            "PackingQuestionnaireIn": {
+                "description": "The questionnaire's answers, as keys from options.questions.",
+                "properties": {
+                    "bags": {
+                        "additionalProperties": {
+                            "maximum": 99.0,
+                            "minimum": 0.0,
+                            "type": "integer"
+                        },
+                        "description": "How many of each bag you own.",
+                        "title": "Bags",
+                        "type": "object"
+                    },
+                    "care": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "maxItems": 50,
+                        "title": "Care",
+                        "type": "array"
+                    },
+                    "clothing": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "maxItems": 50,
+                        "title": "Clothing",
+                        "type": "array"
+                    },
+                    "footwear": {
+                        "title": "Footwear",
+                        "type": "string"
+                    },
+                    "gear": {
+                        "description": "Organisers you own; bags go in `bags`.",
+                        "items": {
+                            "type": "string"
+                        },
+                        "maxItems": 50,
+                        "title": "Gear",
+                        "type": "array"
+                    },
+                    "style": {
+                        "title": "Style",
+                        "type": "string"
+                    },
+                    "tech": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "maxItems": 50,
+                        "title": "Tech",
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "style",
+                    "footwear"
+                ],
+                "title": "PackingQuestionnaireIn",
                 "type": "object"
             },
             "PhraseIn": {
@@ -4720,6 +5969,163 @@
                 "title": "PlanOut",
                 "type": "object"
             },
+            "ProposalIn": {
+                "description": "Either an exact time (`start`, optional `end`; the apps snap to 30\nminutes) or a placement (`day`, plus `after_id` or `before_id`), which the\nserver turns into a time: an hour after or before that item, or your day\nstart on an empty day. Without `end` the duration is kept.",
+                "properties": {
+                    "after_id": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "After Id"
+                    },
+                    "before_id": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Before Id"
+                    },
+                    "day": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "YYYY-MM-DD: drop onto this day.",
+                        "title": "Day"
+                    },
+                    "end": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "End"
+                    },
+                    "same_day": {
+                        "default": false,
+                        "title": "Same Day",
+                        "type": "boolean"
+                    },
+                    "start": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "YYYY-MM-DDTHH:MM local (or YYYY-MM-DD).",
+                        "title": "Start"
+                    }
+                },
+                "title": "ProposalIn",
+                "type": "object"
+            },
+            "ProposalOut": {
+                "properties": {
+                    "counts": {
+                        "title": "Counts",
+                        "type": "boolean"
+                    },
+                    "id": {
+                        "title": "Id",
+                        "type": "string"
+                    },
+                    "outcome": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Outcome"
+                    },
+                    "plan_status": {
+                        "title": "Plan Status",
+                        "type": "string"
+                    },
+                    "proposed_ends_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Proposed Ends At"
+                    },
+                    "proposed_starts_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Proposed Starts At"
+                    },
+                    "starts_at": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Starts At"
+                    }
+                },
+                "required": [
+                    "id",
+                    "plan_status",
+                    "counts"
+                ],
+                "title": "ProposalOut",
+                "type": "object"
+            },
+            "RateIn": {
+                "properties": {
+                    "base": {
+                        "description": "An ISO 4217 code, e.g. EUR.",
+                        "title": "Base",
+                        "type": "string"
+                    },
+                    "per": {
+                        "description": "Units of the finding's currency per 1 `base`.",
+                        "exclusiveMinimum": 0.0,
+                        "title": "Per",
+                        "type": "number"
+                    }
+                },
+                "required": [
+                    "base",
+                    "per"
+                ],
+                "title": "RateIn",
+                "type": "object"
+            },
             "RateRefreshOut": {
                 "properties": {
                     "applied": {
@@ -4865,6 +6271,47 @@
                 "title": "ReviewActionOut",
                 "type": "object"
             },
+            "ReviewCostsOut": {
+                "description": "D-263: how a booking's price will reach the trip's Costs. The amounts\nthemselves are `fields` with group \"costs\"; PATCH `costs_off` and\n`cost_payer_id` to change these.",
+                "properties": {
+                    "off": {
+                        "default": false,
+                        "title": "Off",
+                        "type": "boolean"
+                    },
+                    "paid": {
+                        "default": false,
+                        "title": "Paid",
+                        "type": "boolean"
+                    },
+                    "payer_id": {
+                        "anyOf": [
+                            {
+                                "type": "integer"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Payer Id"
+                    },
+                    "payers": {
+                        "default": [],
+                        "items": {
+                            "$ref": "#/components/schemas/TravelerOptionOut"
+                        },
+                        "title": "Payers",
+                        "type": "array"
+                    },
+                    "priced": {
+                        "default": false,
+                        "title": "Priced",
+                        "type": "boolean"
+                    }
+                },
+                "title": "ReviewCostsOut",
+                "type": "object"
+            },
             "ReviewFieldOut": {
                 "description": "One editable field of a capture (same specs as the web detail pane).",
                 "properties": {
@@ -4872,6 +6319,17 @@
                         "default": true,
                         "title": "Editable",
                         "type": "boolean"
+                    },
+                    "group": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Group"
                     },
                     "kind": {
                         "title": "Kind",
@@ -4999,6 +6457,16 @@
                             }
                         ],
                         "title": "Confidence"
+                    },
+                    "costs": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/components/schemas/ReviewCostsOut"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
                     },
                     "created_at": {
                         "anyOf": [
@@ -5317,6 +6785,28 @@
                         "title": "Approve",
                         "type": "boolean"
                     },
+                    "cost_payer_id": {
+                        "anyOf": [
+                            {
+                                "type": "integer"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Cost Payer Id"
+                    },
+                    "costs_off": {
+                        "anyOf": [
+                            {
+                                "type": "boolean"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Costs Off"
+                    },
                     "fields": {
                         "anyOf": [
                             {
@@ -5368,6 +6858,58 @@
                     }
                 },
                 "title": "ReviewPatch",
+                "type": "object"
+            },
+            "RosterAddIn": {
+                "description": "Who to put on a trip: an existing traveller by `traveler_id` (one of the\nroster's `available`), or a new guest by `name` (the web's \"+ Add new\").\nSend exactly one.",
+                "properties": {
+                    "name": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Name"
+                    },
+                    "traveler_id": {
+                        "anyOf": [
+                            {
+                                "type": "integer"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Traveler Id"
+                    }
+                },
+                "title": "RosterAddIn",
+                "type": "object"
+            },
+            "RosterOut": {
+                "description": "A trip's roster. `available` is who can be added (everyone not on it,\nthe web's \"Add someone you've saved\u2026\"), and only for an editor.",
+                "properties": {
+                    "available": {
+                        "default": [],
+                        "items": {
+                            "$ref": "#/components/schemas/TravelerChoiceOut"
+                        },
+                        "title": "Available",
+                        "type": "array"
+                    },
+                    "travelers": {
+                        "default": [],
+                        "items": {
+                            "$ref": "#/components/schemas/TravelerOut"
+                        },
+                        "title": "Travelers",
+                        "type": "array"
+                    }
+                },
+                "title": "RosterOut",
                 "type": "object"
             },
             "SafetyIn": {
@@ -5576,6 +7118,11 @@
                             }
                         ],
                         "title": "Notes"
+                    },
+                    "propose": {
+                        "default": false,
+                        "title": "Propose",
+                        "type": "boolean"
                     },
                     "starts_at": {
                         "anyOf": [
@@ -6229,6 +7776,37 @@
                 "title": "SettlementIn",
                 "type": "object"
             },
+            "ShareIn": {
+                "properties": {
+                    "user_id": {
+                        "title": "User Id",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "user_id"
+                ],
+                "title": "ShareIn",
+                "type": "object"
+            },
+            "ShareOut": {
+                "properties": {
+                    "user_id": {
+                        "title": "User Id",
+                        "type": "string"
+                    },
+                    "username": {
+                        "title": "Username",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "user_id",
+                    "username"
+                ],
+                "title": "ShareOut",
+                "type": "object"
+            },
             "SharingBody": {
                 "properties": {
                     "duration": {
@@ -6288,6 +7866,129 @@
                     "url"
                 ],
                 "title": "SourceIn",
+                "type": "object"
+            },
+            "TemplateIn": {
+                "properties": {
+                    "items": {
+                        "items": {
+                            "$ref": "#/components/schemas/TemplateLineIn"
+                        },
+                        "maxItems": 500,
+                        "title": "Items",
+                        "type": "array"
+                    },
+                    "keyword": {
+                        "anyOf": [
+                            {
+                                "maxLength": 64,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "Required for `custom`; ignored for the other types.",
+                        "title": "Keyword"
+                    },
+                    "name": {
+                        "anyOf": [
+                            {
+                                "maxLength": 128,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Name"
+                    },
+                    "type_key": {
+                        "description": "A key from GET \u2026/packing-templates `free_types`.",
+                        "title": "Type Key",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "type_key"
+                ],
+                "title": "TemplateIn",
+                "type": "object"
+            },
+            "TemplateLineIn": {
+                "properties": {
+                    "inventory_item_id": {
+                        "title": "Inventory Item Id",
+                        "type": "string"
+                    },
+                    "quantity": {
+                        "anyOf": [
+                            {
+                                "maximum": 99.0,
+                                "minimum": 1.0,
+                                "type": "integer"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "null: what you own.",
+                        "title": "Quantity"
+                    }
+                },
+                "required": [
+                    "inventory_item_id"
+                ],
+                "title": "TemplateLineIn",
+                "type": "object"
+            },
+            "TemplatePatch": {
+                "additionalProperties": false,
+                "properties": {
+                    "items": {
+                        "anyOf": [
+                            {
+                                "items": {
+                                    "$ref": "#/components/schemas/TemplateLineIn"
+                                },
+                                "maxItems": 500,
+                                "type": "array"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "Replaces every line when sent.",
+                        "title": "Items"
+                    },
+                    "keyword": {
+                        "anyOf": [
+                            {
+                                "maxLength": 64,
+                                "minLength": 1,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Keyword"
+                    },
+                    "name": {
+                        "anyOf": [
+                            {
+                                "maxLength": 128,
+                                "minLength": 1,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Name"
+                    }
+                },
+                "title": "TemplatePatch",
                 "type": "object"
             },
             "ThemeOut": {
@@ -6554,6 +8255,24 @@
                 "title": "TransportIn",
                 "type": "object"
             },
+            "TravelerChoiceOut": {
+                "properties": {
+                    "display_name": {
+                        "title": "Display Name",
+                        "type": "string"
+                    },
+                    "id": {
+                        "title": "Id",
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "id",
+                    "display_name"
+                ],
+                "title": "TravelerChoiceOut",
+                "type": "object"
+            },
             "TravelerOptionOut": {
                 "properties": {
                     "id": {
@@ -6648,6 +8367,121 @@
                     "actual"
                 ],
                 "title": "TravelerPlanOut",
+                "type": "object"
+            },
+            "TripBagsIn": {
+                "properties": {
+                    "bag_ids": {
+                        "description": "Your bags (GET /me/bags), in order; [] packs with none.",
+                        "items": {
+                            "type": "string"
+                        },
+                        "maxItems": 20,
+                        "title": "Bag Ids",
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "bag_ids"
+                ],
+                "title": "TripBagsIn",
+                "type": "object"
+            },
+            "TripIn": {
+                "description": "A new hand-made trip (YONDER-404), the web's New trip form.",
+                "properties": {
+                    "end_date": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "End Date"
+                    },
+                    "name": {
+                        "title": "Name",
+                        "type": "string"
+                    },
+                    "notes": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Notes"
+                    },
+                    "start_date": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Start Date"
+                    }
+                },
+                "required": [
+                    "name"
+                ],
+                "title": "TripIn",
+                "type": "object"
+            },
+            "TripMapOut": {
+                "properties": {
+                    "features": {
+                        "items": {
+                            "$ref": "#/components/schemas/MapFeatureOut"
+                        },
+                        "title": "Features",
+                        "type": "array"
+                    },
+                    "hidden": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "title": "Hidden",
+                        "type": "array"
+                    },
+                    "kinds": {
+                        "items": {
+                            "$ref": "#/components/schemas/MapKindOut"
+                        },
+                        "title": "Kinds",
+                        "type": "array"
+                    },
+                    "proposals": {
+                        "default": false,
+                        "title": "Proposals",
+                        "type": "boolean"
+                    },
+                    "trip_id": {
+                        "title": "Trip Id",
+                        "type": "string"
+                    },
+                    "unplaced": {
+                        "items": {
+                            "$ref": "#/components/schemas/MapUnplacedOut"
+                        },
+                        "title": "Unplaced",
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "trip_id",
+                    "kinds",
+                    "hidden",
+                    "features",
+                    "unplaced"
+                ],
+                "title": "TripMapOut",
                 "type": "object"
             },
             "TripOptionOut": {
@@ -6745,6 +8579,18 @@
                             }
                         ],
                         "title": "Start Date"
+                    },
+                    "theme": {
+                        "anyOf": [
+                            {
+                                "maxLength": 32,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Theme"
                     }
                 },
                 "title": "TripPatch",
@@ -6805,6 +8651,59 @@
                     "source"
                 ],
                 "title": "TripRateOut",
+                "type": "object"
+            },
+            "TripSharesOut": {
+                "properties": {
+                    "can_share": {
+                        "description": "Whether you may add or remove shares.",
+                        "title": "Can Share",
+                        "type": "boolean"
+                    },
+                    "choices": {
+                        "description": "Who you can share with; empty unless `can_share`.",
+                        "items": {
+                            "$ref": "#/components/schemas/ShareOut"
+                        },
+                        "title": "Choices",
+                        "type": "array"
+                    },
+                    "owner": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "The owner's username; null when ownerless.",
+                        "title": "Owner"
+                    },
+                    "shares": {
+                        "description": "View-only shares (D-122).",
+                        "items": {
+                            "$ref": "#/components/schemas/ShareOut"
+                        },
+                        "title": "Shares",
+                        "type": "array"
+                    },
+                    "travellers": {
+                        "description": "Accounts on the roster: full access already, so never shared.",
+                        "items": {
+                            "$ref": "#/components/schemas/ShareOut"
+                        },
+                        "title": "Travellers",
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "can_share",
+                    "shares",
+                    "travellers",
+                    "choices"
+                ],
+                "title": "TripSharesOut",
                 "type": "object"
             },
             "TripSnapshot": {
@@ -6872,6 +8771,9 @@
                     },
                     "trip": {
                         "$ref": "#/components/schemas/TripSummary"
+                    },
+                    "trip_preferences": {
+                        "title": "Trip Preferences"
                     },
                     "trip_rates": {
                         "default": [],
@@ -6968,6 +8870,28 @@
                             }
                         ],
                         "title": "Start Date"
+                    },
+                    "theme": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Theme"
+                    },
+                    "theme_suggestion": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Theme Suggestion"
                     }
                 },
                 "required": [
@@ -6976,6 +8900,24 @@
                     "source"
                 ],
                 "title": "TripSummary",
+                "type": "object"
+            },
+            "TripTemplatesIn": {
+                "properties": {
+                    "template_ids": {
+                        "description": "Your templates; [] goes back to what the trip suggests.",
+                        "items": {
+                            "type": "string"
+                        },
+                        "maxItems": 50,
+                        "title": "Template Ids",
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "template_ids"
+                ],
+                "title": "TripTemplatesIn",
                 "type": "object"
             },
             "UserOut": {
@@ -6995,6 +8937,11 @@
                             }
                         ],
                         "title": "Base Currency"
+                    },
+                    "day_start_time": {
+                        "default": "08:00",
+                        "title": "Day Start Time",
+                        "type": "string"
                     },
                     "email": {
                         "anyOf": [
@@ -7061,6 +9008,22 @@
                             }
                         ],
                         "title": "Support Until"
+                    },
+                    "theme_every": {
+                        "default": "day",
+                        "title": "Theme Every",
+                        "type": "string"
+                    },
+                    "theme_fallback": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Theme Fallback"
                     },
                     "timezone": {
                         "anyOf": [
@@ -7154,7 +9117,7 @@
     "info": {
         "description": "Every route needs a bearer token (or a web session); all data is scoped to the signed-in user.",
         "title": "Run\u00b7dere API",
-        "version": "5.0.0"
+        "version": "5.0.4"
     },
     "openapi": "3.1.0",
     "paths": {
@@ -7283,7 +9246,7 @@
                 "summary": "Api Me"
             },
             "patch": {
-                "description": "Set your own theme and scenery switch (SPEC-8 \u00a715, D-237, D-239). The\ntheme is checked against the manifest, never a fixed list, so a new theme\npackage is selectable without a release (D-240). Only ever the caller's own\nrow: there is no user id to name. No admin default (Q-T1). First-party only,\nlike the sharing and email setters: the theme shows on the person's own\nsurfaces (the web and the apps), so only those change it, never a\nconnected app or an API token, which may still read it.",
+                "description": "Set your own theme and scenery switch (SPEC-8 \u00a715, D-237, D-239). The\ntheme is checked against the manifest, never a fixed list, so a new theme\npackage is selectable without a release (D-240). Only ever the caller's own\nrow: there is no user id to name. An admin's default applies only to new\naccounts (D-258). First-party only,\nlike the sharing and email setters: the theme shows on the person's own\nsurfaces (the web and the apps), so only those change it, never a\nconnected app or an API token, which may still read it.",
                 "operationId": "api_set_appearance_api_v1_auth_me_patch",
                 "requestBody": {
                     "content": {
@@ -8075,6 +10038,146 @@
                 "summary": "Api Journal Duplicate"
             }
         },
+        "/api/v1/me/bags": {
+            "get": {
+                "description": "Your bags (retired ones are left out).",
+                "operationId": "api_my_bags_api_v1_me_bags_get",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "items": {
+                                        "$ref": "#/components/schemas/BagOut"
+                                    },
+                                    "title": "Response Api My Bags Api V1 Me Bags Get",
+                                    "type": "array"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    }
+                },
+                "summary": "Api My Bags"
+            },
+            "post": {
+                "operationId": "api_add_bag_api_v1_me_bags_post",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/BagIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/BagOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Add Bag"
+            }
+        },
+        "/api/v1/me/bags/{bag_id}": {
+            "delete": {
+                "description": "Retire a bag, as the web's Remove does: packing lines that went in it keep\nits name, so it's hidden rather than deleted.",
+                "operationId": "api_retire_bag_api_v1_me_bags__bag_id__delete",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "bag_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Bag Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Retire Bag"
+            },
+            "patch": {
+                "description": "Change a bag; only the fields you send change. `capacity_l` in the reply\nsays what the bag fit reads from `capacity` (D-232).",
+                "operationId": "api_patch_bag_api_v1_me_bags__bag_id__patch",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "bag_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Bag Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/BagPatch"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/BagOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Patch Bag"
+            }
+        },
         "/api/v1/me/discovery-profile": {
             "get": {
                 "description": "Your discovery profile \u2014 what Discover (and your agents) research with.",
@@ -8090,6 +10193,558 @@
                     }
                 },
                 "summary": "Api My Discovery Profile"
+            },
+            "patch": {
+                "description": "Change part of your discovery profile (YONDER-408). Only the fields you\nsend change; everything else keeps its saved value. This is the write the\napps should use. Returns the profile as \u2026/editor does.",
+                "operationId": "api_patch_my_discovery_profile_api_v1_me_discovery_profile_patch",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DiscoveryProfileIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Patch My Discovery Profile"
+            },
+            "put": {
+                "description": "Replace your whole discovery profile (YONDER-408). A field you leave out\nis cleared to its blank value, so send every field (prefer PATCH).",
+                "operationId": "api_put_my_discovery_profile_api_v1_me_discovery_profile_put",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/DiscoveryProfileIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Put My Discovery Profile"
+            }
+        },
+        "/api/v1/me/discovery-profile/editor": {
+            "get": {
+                "description": "Your discovery profile to edit (YONDER-408): the stored keys, which you\ncan send back unchanged, and every choice the form offers (`options`).\n`exists` is false until it's first saved; a new profile starts with every\nactivity ticked, as on the web. Read GET /me/discovery-profile for the\nlabelled form agents use.",
+                "operationId": "api_my_discovery_editor_api_v1_me_discovery_profile_editor_get",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    }
+                },
+                "summary": "Api My Discovery Editor"
+            }
+        },
+        "/api/v1/me/inventory": {
+            "get": {
+                "description": "What you own, by category \u2014 every category, even an empty one (SPEC-5\n\u00a76.1) \u2014 plus your bags and the choices the inventory page offers.",
+                "operationId": "api_my_inventory_api_v1_me_inventory_get",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    }
+                },
+                "summary": "Api My Inventory"
+            },
+            "post": {
+                "description": "Add something you own. A name that matches a catalogue item becomes that\ntype, so packing can match it to a need (SPEC-5 \u00a76.7).",
+                "operationId": "api_add_inventory_item_api_v1_me_inventory_post",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/InventoryItemIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/InventoryItemOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Add Inventory Item"
+            }
+        },
+        "/api/v1/me/inventory/{item_id}": {
+            "delete": {
+                "description": "Delete an item. It leaves your templates; a trip's packed line keeps its\nname (it was packed, whatever happens to the item since).",
+                "operationId": "api_delete_inventory_item_api_v1_me_inventory__item_id__delete",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "item_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Item Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Delete Inventory Item"
+            },
+            "patch": {
+                "description": "Rename, re-count, mark must-have or set the packed size of one item. Only\nthe fields you send change; `volume_l: null` clears your size.",
+                "operationId": "api_patch_inventory_item_api_v1_me_inventory__item_id__patch",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "item_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Item Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/InventoryItemPatch"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/InventoryItemOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Patch Inventory Item"
+            }
+        },
+        "/api/v1/me/packing-profile": {
+            "get": {
+                "description": "Your packing profile (YONDER-408): the questionnaire's answers and the\npacking preferences as keys, every choice the form offers (`options`), and\nhow many inventory items, templates and bags you have. `answered` is false\nuntil the questionnaire is first saved.",
+                "operationId": "api_my_packing_profile_api_v1_me_packing_profile_get",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    }
+                },
+                "summary": "Api My Packing Profile"
+            },
+            "patch": {
+                "description": "Change your packing preferences only (YONDER-408). The questionnaire and\nyour inventory are left as they are; send the questionnaire with PUT.",
+                "operationId": "api_patch_my_packing_profile_api_v1_me_packing_profile_patch",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PackingPreferencesIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Patch My Packing Profile"
+            },
+            "put": {
+                "description": "Save the questionnaire, as the web's Save does (YONDER-408, SPEC-5 \u00a76.3):\nit replaces your answers, and adds to your inventory and bags from them\n(add-only, so saving again is safe). A preference you leave out keeps its\nsaved value. Returns the profile plus `inventory_added` and `bags_added`.",
+                "operationId": "api_put_my_packing_profile_api_v1_me_packing_profile_put",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PackingProfileIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Put My Packing Profile"
+            }
+        },
+        "/api/v1/me/packing-templates": {
+            "get": {
+                "description": "Your packing templates, and the types you can still create (`free_types`:\none of each, except `custom`, SPEC-5 \u00a76.5, D-230).",
+                "operationId": "api_my_templates_api_v1_me_packing_templates_get",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    }
+                },
+                "summary": "Api My Templates"
+            },
+            "post": {
+                "description": "Save a new template with its items (each must be in your inventory).",
+                "operationId": "api_add_template_api_v1_me_packing_templates_post",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TemplateIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Add Template"
+            }
+        },
+        "/api/v1/me/packing-templates/suggest": {
+            "get": {
+                "description": "What a new template of this type would start with: your matching\ninventory, pre-ticked as on the web. It only proposes; nothing is saved.",
+                "operationId": "api_suggest_template_api_v1_me_packing_templates_suggest_get",
+                "parameters": [
+                    {
+                        "in": "query",
+                        "name": "type",
+                        "required": true,
+                        "schema": {
+                            "title": "Type",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Suggest Template"
+            }
+        },
+        "/api/v1/me/packing-templates/{template_id}": {
+            "delete": {
+                "description": "Delete a template; the inventory items in it stay.",
+                "operationId": "api_delete_template_api_v1_me_packing_templates__template_id__delete",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "template_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Template Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Delete Template"
+            },
+            "get": {
+                "operationId": "api_my_template_api_v1_me_packing_templates__template_id__get",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "template_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Template Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api My Template"
+            },
+            "patch": {
+                "description": "Rename a template, change a custom one's keyword, or (with `items`)\nreplace its lines. Fields you leave out keep their value.",
+                "operationId": "api_patch_template_api_v1_me_packing_templates__template_id__patch",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "template_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Template Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TemplatePatch"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Patch Template"
+            }
+        },
+        "/api/v1/me/trip-map-filters": {
+            "put": {
+                "description": "Save which trip-map kinds you turned off (D-256): the same on every trip,\ndevice and app. Send the whole list; [] shows everything. `proposals`\nswitches off an editor's proposals layer (D-252).",
+                "operationId": "api_put_trip_map_filters_api_v1_me_trip_map_filters_put",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/MapFiltersIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/MapFiltersOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Put Trip Map Filters"
             }
         },
         "/api/v1/places": {
@@ -9122,6 +11777,60 @@
                 "summary": "Api Review Unapprove"
             }
         },
+        "/api/v1/skills": {
+            "get": {
+                "description": "Every skill Run\u00b7dere ships, research kits and guides, as Skills over\nMCP serves them, each downloadable as a skill zip.",
+                "operationId": "api_skills_api_v1_skills_get",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    }
+                },
+                "summary": "Api Skills"
+            }
+        },
+        "/api/v1/skills/{slug}.zip": {
+            "get": {
+                "operationId": "api_skill_zip_api_v1_skills__slug__zip_get",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "slug",
+                        "required": true,
+                        "schema": {
+                            "title": "Slug",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {}
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Skill Zip"
+            }
+        },
         "/api/v1/themes": {
             "get": {
                 "description": "Every theme the server offers, from the generated manifest (SPEC-8 \u00a715,\nD-240): palettes per mode, scene colours and the fixed-colour scene files.\nThe apps draw a theme newer than their build from this; one they can't fully\ndraw is used without scenery (D-146). Set yours with PATCH /auth/me.",
@@ -9161,9 +11870,77 @@
                     }
                 },
                 "summary": "Api Trips"
+            },
+            "post": {
+                "description": "A hand-made trip (YONDER-404), as the web's New trip. Always owned by\nthe signed-in caller (D-121; `current_user` is never None), who goes on its\nroster when they have a traveller (\u00a711.2: you're on your own trip).",
+                "operationId": "api_create_trip_api_v1_trips_post",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TripIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TripSummary"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Create Trip"
             }
         },
         "/api/v1/trips/{trip_id}": {
+            "delete": {
+                "description": "Delete a trip and everything that exists only for it, as the web does\n(app/trips/purge.py): captures and journal entries are kept and unlinked\n(house rule 3; D-15/D-196 keep a capture for its trip's life plus 12\nmonths). Owner only, or an admin for an ownerless trip (D-211); someone\ntravelling on it can't delete it from the apps.",
+                "operationId": "api_delete_trip_api_v1_trips__trip_id__delete",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Delete Trip"
+            },
             "get": {
                 "operationId": "api_trip_snapshot_api_v1_trips__trip_id__get",
                 "parameters": [
@@ -9393,6 +12170,220 @@
                     }
                 },
                 "summary": "Api Update Activity"
+            }
+        },
+        "/api/v1/trips/{trip_id}/activities/{activity_id}/lock": {
+            "post": {
+                "description": "Lock it in: the proposed times become the firm ones. 409 with nothing proposed.",
+                "operationId": "api_lock_api_v1_trips__trip_id__activities__activity_id__lock_post",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "in": "path",
+                        "name": "activity_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Activity Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProposalOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Lock"
+            }
+        },
+        "/api/v1/trips/{trip_id}/activities/{activity_id}/proposal": {
+            "delete": {
+                "description": "Discard a firm item's proposal (the booking stays), or move a pure\nproposal to Unscheduled. `unlock=true` on a firm item unlocks and then\nunschedules it, in one transaction (\u00a716.3). It never deletes the item.",
+                "operationId": "api_withdraw_proposal_api_v1_trips__trip_id__activities__activity_id__proposal_delete",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "in": "path",
+                        "name": "activity_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Activity Id",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "in": "query",
+                        "name": "unlock",
+                        "required": false,
+                        "schema": {
+                            "default": false,
+                            "title": "Unlock",
+                            "type": "boolean"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProposalOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Withdraw Proposal"
+            },
+            "put": {
+                "description": "Move an item: writes only its proposed times (D-253). A firm item keeps\ncounting at its firm time until it's locked. A Note can't be moved (409).",
+                "operationId": "api_propose_api_v1_trips__trip_id__activities__activity_id__proposal_put",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "in": "path",
+                        "name": "activity_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Activity Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/ProposalIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProposalOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Propose"
+            }
+        },
+        "/api/v1/trips/{trip_id}/activities/{activity_id}/unlock": {
+            "post": {
+                "description": "Firm to proposed at the same times: the item stops counting towards\nplanning but stays on its day. 409 if it's already a proposal or a Note.",
+                "operationId": "api_unlock_api_v1_trips__trip_id__activities__activity_id__unlock_post",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "in": "path",
+                        "name": "activity_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Activity Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ProposalOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Unlock"
             }
         },
         "/api/v1/trips/{trip_id}/budget": {
@@ -9784,6 +12775,65 @@
                     }
                 },
                 "summary": "Api Discovery Status"
+            }
+        },
+        "/api/v1/trips/{trip_id}/discovery-items/{item_id}/hide": {
+            "post": {
+                "description": "Hide one of your Discover rows (or bring it back with `hidden: false`).\nHidden rows stay hidden when Discover or an agent refreshes the city; \"not\nmy thing\" is what agents read as a dislike (`not_my_thing` on your profile).",
+                "operationId": "api_hide_discovery_item_api_v1_trips__trip_id__discovery_items__item_id__hide_post",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "in": "path",
+                        "name": "item_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Item Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/HideIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DiscoveryItemOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Hide Discovery Item"
             }
         },
         "/api/v1/trips/{trip_id}/discovery-items/{item_id}/timeline": {
@@ -10239,6 +13289,320 @@
                 "summary": "Api Save Finding"
             }
         },
+        "/api/v1/trips/{trip_id}/findings/{fid}": {
+            "patch": {
+                "description": "Edit one of your findings, as the web's editor does. Which field it takes\ndepends on the topic (see `FindingEditIn`). Editing marks it yours: on a\nlockable topic (plugs, visa, languages) it's then locked, so neither a\nDiscover run nor an agent overwrites it.",
+                "operationId": "api_edit_finding_api_v1_trips__trip_id__findings__fid__patch",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "in": "path",
+                        "name": "fid",
+                        "required": true,
+                        "schema": {
+                            "title": "Fid",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/FindingEditIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/FindingOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Edit Finding"
+            }
+        },
+        "/api/v1/trips/{trip_id}/findings/{fid}/lock": {
+            "post": {
+                "description": "Lock (approve) or unlock one of your findings on a lockable topic (plugs,\nvisa, languages). Locked, neither a Discover run nor an agent overwrites it;\nunlocked, it's a draft again and the next run may refresh it. Other topics\nare refreshed on every run: 422.",
+                "operationId": "api_lock_finding_api_v1_trips__trip_id__findings__fid__lock_post",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "in": "path",
+                        "name": "fid",
+                        "required": true,
+                        "schema": {
+                            "title": "Fid",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/LockIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/FindingOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Lock Finding"
+            }
+        },
+        "/api/v1/trips/{trip_id}/findings/{fid}/rerun": {
+            "post": {
+                "description": "Regenerate one of your findings now, as the web's per-topic re-run does:\nlive topics (weather, currency) are fetched again and a manual edit is\nreplaced. It runs before this returns, as on the web. Not for an ended trip\n(D-157), languages or AI research (a person's pick or an agent's): 409.",
+                "operationId": "api_rerun_finding_api_v1_trips__trip_id__findings__fid__rerun_post",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "in": "path",
+                        "name": "fid",
+                        "required": true,
+                        "schema": {
+                            "title": "Fid",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/FindingOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Rerun Finding"
+            }
+        },
+        "/api/v1/trips/{trip_id}/lock": {
+            "post": {
+                "description": "Lock every item on the trip that has a proposed time, or just `ids`\n(ids on other trips, or with nothing proposed, are skipped). Unscheduled\nitems have no time to lock and stay where they are.",
+                "operationId": "api_lock_all_api_v1_trips__trip_id__lock_post",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "anyOf": [
+                                    {
+                                        "$ref": "#/components/schemas/LockAllIn"
+                                    },
+                                    {
+                                        "type": "null"
+                                    }
+                                ],
+                                "title": "Body"
+                            }
+                        }
+                    }
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/LockAllOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Lock All"
+            }
+        },
+        "/api/v1/trips/{trip_id}/map": {
+            "get": {
+                "description": "The trip's timeline as map data (SPEC-8 \u00a717, D-256): flights as arcs,\ntravel as lines, places as pins, from the pins already stored (nothing is\nlooked up). `unplaced` is the side panel: items with no date or no pin.\n`hidden` is the caller's saved filter; the app hides those kinds itself.\nAnyone who can view the trip may read it, a view-only share included.",
+                "operationId": "api_trip_map_api_v1_trips__trip_id__map_get",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TripMapOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Trip Map"
+            }
+        },
+        "/api/v1/trips/{trip_id}/owner": {
+            "put": {
+                "description": "Give an ownerless trip its owner, as the web does (admin only,\nYONDER-165). Changing an existing owner isn't offered: 409.",
+                "operationId": "api_assign_trip_owner_api_v1_trips__trip_id__owner_put",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/OwnerIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TripSummary"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Assign Trip Owner"
+            }
+        },
         "/api/v1/trips/{trip_id}/packing-items": {
             "post": {
                 "description": "Add a custom line to the caller's own packing list.",
@@ -10348,6 +13712,85 @@
                 "summary": "Api Update Packing Item"
             }
         },
+        "/api/v1/trips/{trip_id}/packing/bags": {
+            "put": {
+                "description": "Pick the bags for your list on this trip (D-232) and put its lines in\nthem, without re-generating (SPEC-5 \u00a76.10.1). With no list yet, one is\ngenerated with them. A bag that isn't yours: 422.",
+                "operationId": "api_set_trip_bags_api_v1_trips__trip_id__packing_bags_put",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TripBagsIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PackingOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "code": {
+                                            "enum": [
+                                                "packing_profile_required"
+                                            ],
+                                            "type": "string"
+                                        },
+                                        "detail": {
+                                            "type": "string"
+                                        },
+                                        "url": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    "required": [
+                                        "detail",
+                                        "code",
+                                        "url"
+                                    ],
+                                    "type": "object"
+                                }
+                            }
+                        },
+                        "description": "No packing profile yet: send the person to `url`."
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Set Trip Bags"
+            }
+        },
         "/api/v1/trips/{trip_id}/packing/generate": {
             "post": {
                 "description": "Generate/regenerate the CALLER's own packing plan (per-user, D-123).",
@@ -10415,6 +13858,85 @@
                     }
                 },
                 "summary": "Api Generate Packing"
+            }
+        },
+        "/api/v1/trips/{trip_id}/packing/templates": {
+            "put": {
+                "description": "Set which of your templates your list on this trip uses, and re-generate\nit with them (SPEC-5 \u00a76.7.3). An empty list goes back to what the trip\nsuggests. A template that isn't yours: 422.",
+                "operationId": "api_set_trip_templates_api_v1_trips__trip_id__packing_templates_put",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/TripTemplatesIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PackingOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "properties": {
+                                        "code": {
+                                            "enum": [
+                                                "packing_profile_required"
+                                            ],
+                                            "type": "string"
+                                        },
+                                        "detail": {
+                                            "type": "string"
+                                        },
+                                        "url": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    "required": [
+                                        "detail",
+                                        "code",
+                                        "url"
+                                    ],
+                                    "type": "object"
+                                }
+                            }
+                        },
+                        "description": "No packing profile yet: send the person to `url`."
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Set Trip Templates"
             }
         },
         "/api/v1/trips/{trip_id}/rates/{code}/refresh": {
@@ -10530,6 +14052,136 @@
                     }
                 },
                 "summary": "Api Record Settlement"
+            }
+        },
+        "/api/v1/trips/{trip_id}/shares": {
+            "get": {
+                "description": "Who can see this trip (YONDER-409): its view-only shares, the accounts\ntravelling on it, and (for the owner) who it can be shared with. Anyone who\ncan see the trip can read this, as on the web.",
+                "operationId": "api_trip_shares_api_v1_trips__trip_id__shares_get",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TripSharesOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Trip Shares"
+            },
+            "post": {
+                "description": "Share the trip, view-only (D-122), with one account. Owner only, or an\nadmin for an ownerless trip (D-211). Sharing with the owner, a traveller or\nsomeone already shared is a no-op.",
+                "operationId": "api_share_trip_api_v1_trips__trip_id__shares_post",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/ShareIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/TripSharesOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Share Trip"
+            }
+        },
+        "/api/v1/trips/{trip_id}/shares/{user_id}": {
+            "delete": {
+                "description": "Remove one view-only share. Owner only, or an admin for an ownerless\ntrip (D-211). Idempotent.",
+                "operationId": "api_unshare_trip_api_v1_trips__trip_id__shares__user_id__delete",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "in": "path",
+                        "name": "user_id",
+                        "required": true,
+                        "schema": {
+                            "title": "User Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Unshare Trip"
             }
         },
         "/api/v1/trips/{trip_id}/timeline.pdf": {
@@ -10658,6 +14310,136 @@
                     }
                 },
                 "summary": "Api Trip Timeline Pdf"
+            }
+        },
+        "/api/v1/trips/{trip_id}/travelers": {
+            "get": {
+                "description": "Who's travelling, and who an editor can add (YONDER-404).",
+                "operationId": "api_trip_roster_api_v1_trips__trip_id__travelers_get",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/RosterOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Trip Roster"
+            },
+            "post": {
+                "description": "Put someone on the trip (YONDER-404), as the web's Who's traveling: an\nexisting traveller, or a new guest by name (a D-100 placeholder).\nIdempotent. Needs edit access: a person with an account on the roster can\nedit the trip (D-199).",
+                "operationId": "api_add_trip_traveler_api_v1_trips__trip_id__travelers_post",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/RosterAddIn"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/RosterOut"
+                                }
+                            }
+                        },
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Add Trip Traveler"
+            }
+        },
+        "/api/v1/trips/{trip_id}/travelers/{traveler_id}": {
+            "delete": {
+                "description": "Take someone off the trip and off its activities' tags (YONDER-404).\nIdempotent. Needs edit access, as on the web (YONDER-293).",
+                "operationId": "api_remove_trip_traveler_api_v1_trips__trip_id__travelers__traveler_id__delete",
+                "parameters": [
+                    {
+                        "in": "path",
+                        "name": "trip_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Trip Id",
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "in": "path",
+                        "name": "traveler_id",
+                        "required": true,
+                        "schema": {
+                            "title": "Traveler Id",
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Successful Response"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HTTPValidationError"
+                                }
+                            }
+                        },
+                        "description": "Validation Error"
+                    }
+                },
+                "summary": "Api Remove Trip Traveler"
             }
         }
     },
