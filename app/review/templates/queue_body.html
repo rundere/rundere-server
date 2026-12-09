@@ -8,7 +8,7 @@
 {% else %}
 <div class="strips">
   {% for i in items %}
-  <button class="strip {% if i.bucket == 'attention' %}s-warn{% elif i.bucket == 'staged' %}s-staged{% elif i.bucket == 'waiting' %}s-wait{% else %}s-ok{% endif %}"
+  <button class="strip {% if i.state == 'attention' %}s-warn{% elif i.state == 'staged' %}s-staged{% elif i.state == 'waiting' %}s-wait{% elif i.state == 'ready' %}s-ok{% else %}s-done{% endif %}"
           hx-get="/review/item/{{ i.id }}?bucket={{ bucket }}"
           hx-target="#d-{{ i.id }}"
           hx-swap="innerHTML"
@@ -24,11 +24,7 @@
       {% if i.note %}<span class="reason">{{ i.note }}</span>{% endif %}
     </span>
     <span class="meta">
-      <span class="pill {% if i.bucket=='attention' %}warn{% elif i.bucket=='staged' %}staged{% else %}ok{% endif %}">
-        {% if i.bucket=='attention' %}Needs you
-        {% elif i.bucket=='staged' %}Approved
-        {% else %}Ready{% endif %}
-      </span>
+      <span class="pill {% if i.state=='attention' %}warn{% elif i.state=='staged' %}staged{% elif i.state in ('ready', 'waiting') %}ok{% else %}muted{% endif %}">{{ i.state_label }}</span>
       {% if i.collection_name %}<span class="age">{{ i.collection_name }}</span>{% endif %}
     </span>
   </button>

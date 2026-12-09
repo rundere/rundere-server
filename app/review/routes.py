@@ -389,6 +389,13 @@ def _bucket_of(item: TravelItem) -> str:
     return "all"
 
 
+# Row labels in the Inbox, per state (_view). "all" is an item no bucket holds
+# (not resolved yet), which gets the fallback.
+_STATE_LABELS = {"attention": "Needs you", "waiting": "Waiting for a trip",
+                 "ready": "Ready", "staged": "Approved", "logged": "Logged",
+                 "ignored": "Ignored"}
+
+
 # The linear pipeline every item walks. Not every item hits every stage — a
 # clean flight with a trip enters straight at "Ready to Approve"; a hotel with
 # no trip waits at stage 2 — but the order never changes and "Logged" is always
@@ -480,9 +487,16 @@ def _view(item: TravelItem) -> dict:
     if (item.revision or {}).get("action") == "supersede":
         note = "Replaces an earlier version of the same booking."
 
+    state = "ignored" if review.get("action_taken") == "ignored" else bucket
     return {
         "id": item.id,
         "bucket": bucket,
+        # What the row's label says. "All" lists every capture, so a row must
+        # name its own state there; before, anything that wasn't Needs you or
+        # Approved read "Ready", and an ignored item looked as if Ignore did
+        # nothing.
+        "state": state,
+        "state_label": _STATE_LABELS.get(state, "Not checked yet"),
         "trip_id": item.trip_id,
         "stages": _stage_path(bucket, review),
         "kind": sm.kind_label(payload),
@@ -556,7 +570,9 @@ def queue(request: Request, bucket: str = "attention", trip: str | None = None,
             trip = None
         else:
             trip_name = t.name
-            views = [v for v in views if v["trip_id"] == trip]
+            # A trip's link is about what's still to do there, so ignored
+            # captures stay out of it; the plain All view still lists them.
+            views = [v for v in views if v["trip_id"] == trip and v["state"] != "ignored"]
     shown = views if bucket == "all" else [v for v in views if v["bucket"] == bucket]
     return templates.TemplateResponse(request, "queue.html", {
         "items": shown, "counts": _counts(views),
