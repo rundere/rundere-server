@@ -85,7 +85,9 @@ def build_format_schema(schema: dict) -> dict:
     # simply never emits optional keys. Measured three times now — missing
     # detail objects, then PNRs sitting in subject lines, then street
     # addresses. Required-but-nullable forces a conscious choice.
-    always = {"booking_reference"}
+    # payment joined in v5 (D-263), for the same reason: a price printed on the
+    # confirmation is otherwise silently dropped.
+    always = {"booking_reference", "payment"}
     # iata is here for the SAME reason as address/city/country (D-29): under
     # grammar constraint an optional key is one the model never emits, so airport
     # codes that WERE printed in the document (e.g. an itinerary table
@@ -165,7 +167,8 @@ def _require_place_fields(node, fields: set[str]) -> None:
             _require_place_fields(value, fields)
 
 
-PROMPT_VERSION = "v4"   # v4: place region + postcode always asked for (D-248)
+PROMPT_VERSION = "v5"   # v5: payment — total, paid, due, due date (D-263)
+                        # v4: place region + postcode always asked for (D-248)
                         # v3: mode "taxi" (owner, 2026-10-12)
 
 SYSTEM_PROMPT = """You extract travel bookings from documents (emails, tickets, invoices) into strict JSON.
@@ -186,6 +189,7 @@ Rules — every one of these exists because of a real past failure:
 - ADDRESSES MATTER. For hotels, venues, stations and rental desks, fill place.address with the full street address printed in the document (street number and name), place.city with the city, place.region with the state/province, place.postcode with the postal/ZIP code, and place.country with its 2-letter code. These are almost always printed — you need them to physically get there — and they are what locates the booking on a map. Do not put the street address in place.name; name is the property/venue name.
 - travelers: passenger/guest names exactly as printed (raw_name).
 - cost: total amount + 3-letter currency code, only if the document states them.
+- payment: how the booking is paid, each amount with the 3-letter currency printed beside it. total = the booking's full price (the same as cost). paid = what was charged at booking (prepaid, deposit taken, "charged to your card"). due = what is still owed (balance, "pay at the property", "due on arrival") and due_date (YYYY-MM-DD) if a date is printed. A fully prepaid booking has paid = total and due null; pay-at-property has due = total and paid null (null, not 0, when nothing was charged); a deposit booking has both. If no price is printed, payment is null; if a price is printed but not whether it was paid, set only total. Totals only: never itemise taxes or fees, and never output any card number or its digits.
 - The document may be a forwarded email; extract the underlying booking, not the forwarder.
 - Use null for anything the document does not state. Never invent data."""
 

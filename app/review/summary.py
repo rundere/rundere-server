@@ -113,11 +113,13 @@ _TARGET_LABEL = {
     "adventurelog.note": ("AdventureLog", "Note"),
     "adventurelog.location": ("AdventureLog", "Location"),
     "yonder.activity": ("Run·dere", "Trip activity"),
+    "yonder.costs": ("Run·dere", "Costs"),                 # D-263
 }
 
 
 def write_preview(item_payload: dict, resolution: dict,
-                  revision: dict | None = None, *, trip_name: str | None = None) -> list[dict]:
+                  revision: dict | None = None, *, trip_name: str | None = None,
+                  costs_off: bool = False) -> list[dict]:
     """What logging this will actually do, including what it will NOT do.
 
     Suppressed places are listed explicitly and struck through: the system
@@ -161,6 +163,11 @@ def write_preview(item_payload: dict, resolution: dict,
                 out.append({"system": "Run·dere",
                             "state": "update" if action == "update" else "new",
                             "text": f"{verb} {headline(item_payload)} on your Run·dere trip"})
+                # D-263: its price, unless the reviewer switched costs off.
+                from app import booking_costs
+                costs = None if costs_off else booking_costs.describe(item_payload)
+                if costs:
+                    out.append({"system": "Run·dere", "state": "new", "text": costs})
             continue
 
         # A cancellation removes the flight, marks the AdventureLog record, and

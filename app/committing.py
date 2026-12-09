@@ -724,6 +724,22 @@ class _Resolver:
         return self._cache[code]
 
 
+def _log_costs(session: Session, item: TravelItem, payload: dict, trip_id: str | None,
+               activity_id: str | None, dry_run: bool, results: list) -> None:
+    """D-263: the booking's price onto the trip's Costs, beside its timeline
+    item. Its own result row; a failure there never fails the timeline write."""
+    from app import booking_costs
+    try:
+        row = booking_costs.log(session, item, payload, trip_id, activity_id,
+                                dry_run=dry_run)
+    except Exception:
+        log.exception("booking costs failed for %s", item.id)
+        row = {"target": booking_costs.TARGET, "operation": "skip", "ok": True,
+               "dry_run": dry_run, "skipped": "costs couldn't be logged; add them in Costs"}
+    if row:
+        results.append(row)
+
+
 def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
                 identities=None, airports: dict | None = None,
                 airlines: dict | None = None, dry_run: bool = True,
@@ -899,6 +915,7 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
             if dry_run:
                 _record(target, op, {"trip_id": tid, "type": atype, "values": values},
                         None, extra={"yonder_type": atype})
+                _log_costs(session, item, payload, tid, None, dry_run, results)
                 continue
             # Where it is: the capture's own located places (already verified at
             # resolve), else located from the activity's text like a manual one.
@@ -927,6 +944,7 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
                                   keep_existing=existing is not None, item=item)
             _record(target, op, {"trip_id": tid, "type": atype, "values": values},
                     (200, {"id": act_id}, ""), extra={"yonder_type": atype})
+            _log_costs(session, item, payload, tid, act_id, dry_run, results)
             continue
 
         # ---- revision: revise or cancel an ALREADY-written record before the

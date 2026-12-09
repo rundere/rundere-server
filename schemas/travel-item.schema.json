@@ -3,7 +3,7 @@
   "$id": "https://github.com/OWNER/yonder/schemas/travel-item.schema.json",
   "title": "TravelItem",
   "description": "Canonical contract between capture, extraction, resolution and commit stages. Field ownership is declared with x-owner: extractor | resolver | committer | ingest. A stage MUST NOT write fields it does not own.",
-  "x-schema-version": "1.4.0",
+  "x-schema-version": "1.5.0",
   "$ref": "#/$defs/TravelItem",
   "$defs": {
     "TravelItem": {
@@ -389,6 +389,17 @@
               "type": "null"
             }
           ]
+        },
+        "payment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Payment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the booking costs and how it is paid, as printed (D-263). Totals only: no tax or fee breakdown, never card numbers. Null when no price is printed."
         },
         "title": {
           "type": [
@@ -894,6 +905,56 @@
         "currency": {
           "type": "string",
           "pattern": "^[A-Z]{3}$"
+        }
+      }
+    },
+    "Payment": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "D-263: total = the booking's full price; paid = charged at booking; due = still to pay (deposit balance, pay at property, due on arrival), with due_date if printed.",
+      "required": [
+        "total",
+        "paid",
+        "due",
+        "due_date"
+      ],
+      "properties": {
+        "total": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paid": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "due": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "due_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
         }
       }
     },

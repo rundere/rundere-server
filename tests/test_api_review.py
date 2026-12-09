@@ -201,6 +201,72 @@ if DEPS:
         who = {t["name"]: t["selected"] for t in r.json()["item"]["who"]}
         assert who == {"RV Alice": False, "RV Bob": True}
 
+    # ------------------------------------------------------------------ costs (D-263)
+    def test_costs_are_edited_on_review(w):
+        """The booking's price is reviewed before anything is logged: typed amounts,
+        a currency filled from the booking's other one, `cost` kept as the total,
+        each edit a field lock; payer and "don't log" kept on the review."""
+        h = H(w["alice"])
+        d = client.get(f"/api/v1/review/{w['event']}", headers=h).json()
+        costs = [f["path"] for f in d["fields"] if f.get("group") == "costs"]
+        assert "/payment/paid/amount" in costs and "/payment/due_date" in costs
+        assert d["costs"]["payer_id"] == w["ta"] and not d["costs"]["priced"]
+        r = client.patch(f"/api/v1/review/{w['event']}", headers=h, json={"fields": {
+            "/payment/total/amount": "1,200", "/payment/total/currency": "eur",
+            "/payment/paid/amount": "300", "/payment/due_date": "2027-03-01"}})
+        assert r.status_code == 200, r.text
+        assert "/payment/paid/amount" in r.json()["item"]["locked_fields"]
+        with SessionLocal() as s:
+            p = s.get(TravelItem, w["event"]).extraction["payload"]
+        eur = lambda a: {"amount": a, "currency": "EUR"}
+        assert p["payment"] == {"total": eur(1200.0), "paid": eur(300.0), "due": None,
+                                "due_date": "2027-03-01"}
+        assert p["cost"] == eur(1200.0)
+        # Paid → still to pay is how a reviewer turns the Actual into a plan.
+        r = client.patch(f"/api/v1/review/{w['event']}", headers=h, json={
+            "fields": {"/payment/paid/amount": "", "/payment/due/amount": "300"},
+            "cost_payer_id": w["tb"], "costs_off": True})
+        assert r.status_code == 200, r.text
+        c = r.json()["item"]["costs"]
+        assert c["off"] and not c["paid"] and c["payer_id"] == w["tb"]
+        with SessionLocal() as s:
+            p = s.get(TravelItem, w["event"]).extraction["payload"]
+        assert p["payment"]["paid"] is None and p["payment"]["due"] == eur(300.0)
+
+    def test_cost_edit_validation(w):
+        h = H(w["alice"])
+        for item, body, frag in [
+                ("event", {"fields": {"/payment/total/amount": "lots"}}, "plain amount"),
+                ("event", {"fields": {"/payment/total/currency": "EURO"}}, "currency code"),
+                ("event", {"fields": {"/payment/due_date": "1 March"}}, "YYYY-MM-DD"),
+                ("event", {"fields": {"/payment/paid/amount": "40"}}, "give a currency"),
+                ("event", {"cost_payer_id": 999999}, "traveller on this item's trip"),
+                ("flight", {"cost_payer_id": w["ta"]}, "file the item to a trip")]:
+            r = client.patch(f"/api/v1/review/{w[item]}", headers=h, json=body)
+            assert r.status_code == 400 and frag in r.json()["detail"], (body, r.text)
+        # Another person's capture: its price is as out of reach as the rest of it.
+        r = client.patch(f"/api/v1/review/{w['event']}", headers=H(w["bob"]),
+                         json={"fields": {"/payment/total/amount": "1"}, "costs_off": True})
+        assert r.status_code == 404
+
+    def test_costs_on_the_review_screen(w):
+        from app.review.routes import _fields
+        hdr = H(w["alice"])
+        page = client.get(f"/review/item/{w['event']}", headers=hdr)
+        assert page.status_code == 200
+        assert "Don’t log costs for this booking" in page.text and "Paid by" not in page.text
+        r = client.post(f"/review/item/{w['event']}/save", headers=hdr, data={
+            "f:/payment/paid/amount": "84.5", "f:/payment/paid/currency": "CHF",
+            "costs_present": "1", "cost_payer": str(w["tb"])})
+        assert r.status_code == 200 and "Paid by" in r.text
+        with SessionLocal() as s:
+            it = s.get(TravelItem, w["event"])
+            assert it.extraction["payload"]["payment"]["paid"] == {"amount": 84.5,
+                                                                   "currency": "CHF"}
+            assert it.review["cost_payer_id"] == w["tb"] and it.review["costs_off"] is False
+        assert [f["kind"] for f in _fields(it.extraction["payload"])
+                if f.get("group") == "costs"][:2] == ["number", "currency"]
+
     # ------------------------------------------------------------------ actions
     def test_approve_unapprove_ignore(w):
         h = H(w["alice"])

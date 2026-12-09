@@ -128,6 +128,11 @@ def build(item_type: str, fields: dict[str, str]) -> tuple[dict, list[str], list
         if not (_node(payload, path) or {}).get("local"):
             problems.append(f"{labels.get(path, path)} is needed.")
     _tidy(payload, item_type, specs)
+    if any(p.startswith("/payment/") for p in typed):
+        from app.review.service import tidy_payment     # D-263: a typed price
+        problem = tidy_payment(payload)
+        if problem:
+            problems.append(problem[:1].upper() + problem[1:] + ".")
     for path, label in _PLACES[item_type]:
         if item_type != "flight" and not _node(payload, path):   # a flight's airports say it
             problems.append(f"{label}: add a name, address or city.")
