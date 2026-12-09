@@ -39,6 +39,7 @@ def current() -> list[str]:
         "my_inventory",        # your inventory, bags and packing templates: /me/inventory, /me/bags, /me/packing-templates (YONDER-408)
         "timeline_proposals",  # proposed vs firm times: ActivityOut plan fields, …/proposal, lock, unlock, day_start_time (D-252, D-253)
         "day_view",            # same_day on PUT …/proposal: a day's hour grid never changes the day (D-261)
+        "booking_costs",       # review items carry a booking's price (`costs`, fields group "costs"); logging adds its Costs (D-263)
     ]
     if account_deletion.available():
         names.append("account_delete")     # the web Delete page exists (D-242)
