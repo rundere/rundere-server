@@ -267,6 +267,26 @@ if DEPS:
         assert [f["kind"] for f in _fields(it.extraction["payload"])
                 if f.get("group") == "costs"][:2] == ["number", "currency"]
 
+    def test_inbox_rows_name_their_own_state(w):
+        """All lists every capture, so each row says what it is: an ignored item
+        read "Ready" there and looked as if Ignore did nothing. A trip's
+        "waiting in Inbox" view leaves ignored captures out."""
+        import re
+        h = H(w["alice"])
+
+        def label(page, iid):
+            m = re.search(rf'hx-get="/review/item/{iid}\?.*?<span class="pill ([a-z]+)">([^<]+)<',
+                          page, re.S)
+            return m and (m.group(1), m.group(2))
+        r = client.post(f"/review/item/{w['event']}/ignore?bucket=all", headers=h)
+        assert label(r.text, w["event"]) == ("muted", "Ignored")
+        page = client.get("/inbox?bucket=all", headers=h).text
+        assert label(page, w["event"]) == ("muted", "Ignored")
+        assert label(page, w["flight"]) == ("ok", "Ready")
+        assert label(page, w["unresolved"]) == ("warn", "Needs you")
+        trip_view = client.get(f"/inbox?bucket=all&trip={w['trip']}", headers=h).text
+        assert w["event"] not in trip_view
+
     # ------------------------------------------------------------------ actions
     def test_approve_unapprove_ignore(w):
         h = H(w["alice"])
