@@ -32,12 +32,27 @@ struct UserPublic: Codable, Identifiable, Hashable, Sendable {
     var resolved_theme: String? = nil
     /// The scenery floor switch (D-239); the server's default is on.
     var scenery: Bool? = nil
+    // 5.0 account fields, not shown yet.
+    var timezone: String? = nil
+    var support_until: String? = nil
+    var email_required: Bool? = nil
+    var reset_note: String? = nil
+    // 5.1 (D-253, D-257, D-259): where a timeline drop on an empty day lands
+    // ("HH:MM", server default 08:00), how often Surprise me moves on
+    // (day | week), and Match my next trip's theme when no trip decides.
+    var day_start_time: String? = nil
+    var theme_every: String? = nil
+    var theme_fallback: String? = nil
 }
 
 /// PATCH /api/v1/auth/me: send only what changes.
 struct AppearanceBody: Codable, Sendable {
     var ui_theme: String?
     var scenery: Bool?
+    // 5.1: "" clears day_start_time (back to 08:00) and theme_fallback.
+    var theme_every: String? = nil
+    var theme_fallback: String? = nil
+    var day_start_time: String? = nil
 }
 
 /// GET /api/v1/themes: every theme the server offers (D-240).
@@ -108,6 +123,8 @@ struct AuthMethodsOut: Codable, Hashable, Sendable {
     /// D-244 (server 5.0): what this server can do, by stable name. Absent on a
     /// server before 5.0, which means none of the names in `ServerCapability`.
     var capabilities: [String]? = nil
+    /// 5.0: first-party OAuth clients by platform; the app uses `oauth_client_id`.
+    var oauth_clients: [String: String?]? = nil
 }
 
 /// The capability names the app gates on (server `app/capabilities.py`). Names
@@ -117,6 +134,23 @@ enum ServerCapability {
     static let dataExport = "data_export"
     static let accountDelete = "account_delete"
     static let themeScenePNG = "theme_scene_png"
+    /// POST /trips and the /trips/{id}/travelers roster (YONDER-414, asked
+    /// for; until a server names them the app checks for version 5.0.3).
+    static let tripCreate = "trip_create"
+    static let tripRoster = "trip_roster"
+    // Server 5.1.
+    static let tripPreferences = "trip_preferences"        // D-251
+    static let tripMap = "trip_map"                        // D-256, RUNDEREIOS-16
+    static let themeSurprise = "theme_surprise"            // D-257, RUNDEREIOS-17
+    static let themeNextTrip = "theme_next_trip"           // D-259, RUNDEREIOS-18
+    static let tripPackingControls = "trip_packing_controls" // RUNDEREIOS-29
+    static let discoverControls = "discover_controls"      // RUNDEREIOS-29
+    static let tripManage = "trip_manage"                  // RUNDEREIOS-28
+    static let myProfiles = "my_profiles"                  // RUNDEREIOS-27
+    static let myInventory = "my_inventory"                // RUNDEREIOS-27
+    static let timelineProposals = "timeline_proposals"    // D-252/253, RUNDEREIOS-25
+    static let dayView = "day_view"                        // D-261, RUNDEREIOS-26
+    static let bookingCosts = "booking_costs"              // D-263, RUNDEREIOS-30
 }
 
 // MARK: - Dashboard
@@ -180,6 +214,10 @@ struct TripSummary: Codable, Identifiable, Hashable, Sendable {
     /// `viewer` = a view-only share; the demo server reports it on every trip.
     /// Optional: pre-4.12 servers omit it.
     let my_role: String?
+    /// 5.1 (D-259): the theme an editor chose for this trip, and the one the
+    /// server's model proposed. nil on older servers.
+    var theme: String? = nil
+    var theme_suggestion: String? = nil
 }
 
 extension TripSummary {
@@ -214,6 +252,14 @@ struct ActivityOut: Codable, Identifiable, Hashable, Sendable {
     /// Where it is (4.3): located points and, for a road trip, the route line.
     /// nil until the server has located it (and from pre-4.3 servers/caches).
     let geo: ActivityGeo?
+    /// 5.1 (D-252): `firm` | `proposed`, the proposed times, who proposed them
+    /// and whether the item counts towards planning. nil for a viewer and on
+    /// older servers (treat as firm).
+    var plan_status: String? = nil
+    var proposed_starts_at: String? = nil
+    var proposed_ends_at: String? = nil
+    var proposed_by: String? = nil
+    var counts: Bool? = nil
 }
 
 /// An activity's located points (from/to/via, or the single place) and a road
@@ -252,6 +298,30 @@ struct TravelerOut: Codable, Identifiable, Hashable, Sendable {
     let has_account: Bool?
 }
 
+/// A trip's roster (5.0.3, RUNDEREIOS-14). `available` is who an editor can
+/// add (everyone not on it); empty for anyone else.
+struct RosterOut: Codable, Hashable, Sendable {
+    var travelers: [TravelerOut] = []
+    var available: [TravelerChoiceOut] = []
+
+    init(travelers: [TravelerOut] = [], available: [TravelerChoiceOut] = []) {
+        self.travelers = travelers
+        self.available = available
+    }
+
+    /// Both lists default to empty on the server, so either may be left out.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        travelers = try c.decodeIfPresent([TravelerOut].self, forKey: .travelers) ?? []
+        available = try c.decodeIfPresent([TravelerChoiceOut].self, forKey: .available) ?? []
+    }
+}
+
+struct TravelerChoiceOut: Codable, Identifiable, Hashable, Sendable {
+    let id: Int
+    let display_name: String
+}
+
 struct PlaceOut: Codable, Hashable, Sendable {
     let key: String?
     let label: String?
@@ -275,6 +345,10 @@ struct FindingOut: Codable, Identifiable, Hashable, Sendable {
     /// Written by an external AI agent over MCP/API, named by `agent`.
     let external: Bool?
     let agent: String?
+    /// 5.1 (YONDER-411): how a finding is edited, and whether it can be locked.
+    var edit_kind: String? = nil
+    var lockable: Bool? = nil
+    var attribution: AttributionOut? = nil
 }
 
 struct PackingItemOut: Codable, Identifiable, Hashable, Sendable {
@@ -297,6 +371,8 @@ struct PackingOut: Codable, Hashable, Sendable {
     /// Whose list this is (5.0): always the signed-in person's own name. Nil on
     /// an older server or when there's no list.
     var for_name: String? = nil
+    /// 5.1 (YONDER-411): the bags chosen for this trip's list.
+    var bag_ids: [String]? = nil
 }
 
 struct CaptureLite: Codable, Identifiable, Hashable, Sendable {
@@ -320,6 +396,8 @@ struct TripSnapshot: Codable, Hashable, Sendable {
     let captures: [CaptureLite]
     /// The trip's shared, dated exchange rates (4.10, D-195). Optional: older servers.
     let trip_rates: [TripRateOut]?
+    /// 5.1 (D-251): the roster's combined constraints; editors only, else nil.
+    var trip_preferences: JSONValue? = nil
 }
 
 /// A place, event or activity inside a Food & Drink or Events & Activities
@@ -395,6 +473,27 @@ struct TripPatch: Codable, Sendable {
     var start_date: String?      // "" clears
     var end_date: String?
     var notes: String?
+    /// 5.1 (D-259): the trip's own theme; "" clears it.
+    var theme: String? = nil
+}
+
+/// A new hand-made trip (server 5.0.3, YONDER-404, RUNDEREIOS-13): the web's
+/// New trip. Owned by the caller, who goes on its roster.
+struct TripIn: Codable, Sendable {
+    var name: String
+    var start_date: String?
+    var end_date: String?
+    var notes: String?
+}
+
+/// Who to put on a trip (5.0.3, RUNDEREIOS-14): a saved traveller from the
+/// roster's `available`, or a new guest by name. Exactly one.
+struct RosterAddIn: Codable, Sendable {
+    var traveler_id: Int?
+    var name: String?
+
+    static func saved(_ id: Int) -> RosterAddIn { RosterAddIn(traveler_id: id, name: nil) }
+    static func guest(_ name: String) -> RosterAddIn { RosterAddIn(traveler_id: nil, name: name) }
 }
 
 struct ActivityIn: Codable, Sendable {
@@ -402,6 +501,8 @@ struct ActivityIn: Codable, Sendable {
     var values: [String: JSONValue]
     var starts_at: String?
     var traveler_ids: [Int]?     // nil / [] = everyone on the trip
+    /// 5.1 (D-253): send the times as a proposal instead of firm.
+    var propose: Bool? = nil
 }
 
 struct ActivityPatch: Codable, Sendable {
@@ -409,6 +510,7 @@ struct ActivityPatch: Codable, Sendable {
     var values: [String: JSONValue]?   // replaces the whole dict
     var starts_at: String?
     var traveler_ids: [Int]?
+    var propose: Bool? = nil
 }
 
 struct PackingItemPatch: Codable, Sendable {
@@ -473,6 +575,8 @@ struct ReviewItemDetail: Codable, Identifiable, Sendable {
     let can_approve: Bool
     let can_unapprove: Bool
     let can_ignore: Bool
+    /// 5.1 (D-263): the booking's price and who paid; nil when nothing's priced.
+    var costs: ReviewCostsOut? = nil
 }
 
 /// One editable field of a capture (same specs as the web detail pane).
@@ -486,6 +590,8 @@ struct ReviewFieldOut: Codable, Hashable, Sendable {
     let options: [String]?
     let missing: Bool            // required and empty — why it can't log yet
     let editable: Bool
+    /// 5.1 (D-263): fields are grouped, e.g. "costs" for the price fields.
+    var group: String? = nil
 }
 
 struct TravelerOptionOut: Codable, Identifiable, Hashable, Sendable {
@@ -509,6 +615,9 @@ struct ReviewPatch: Codable, Sendable {
     var passengers: [String]?
     var traveler_ids: [Int]?
     var approve: Bool = false
+    /// 5.1 (D-263): switch the booking's costs off, or pick who paid.
+    var costs_off: Bool? = nil
+    var cost_payer_id: Int? = nil
 }
 
 struct ReviewActionOut: Codable, Sendable {
@@ -596,6 +705,9 @@ struct CaptureIn: Codable, Sendable {
 struct CaptureOut: Codable, Sendable {
     let batch_id: String
     let status: String
+    /// 5.0: what the capture became, and the saved place it made, if any.
+    var outcome: String? = nil
+    var place_id: String? = nil
 }
 
 // MARK: - Travel Journal (SPEC-6; own-only, YONDER-79)
@@ -617,6 +729,7 @@ struct JournalOut: Codable, Identifiable, Hashable, Sendable {
     let place_label: String?
     let source: String?
     let duplicated_from: String?
+    var place_accuracy_m: Double? = nil
 }
 
 struct JournalCreate: Codable, Sendable {
@@ -727,6 +840,7 @@ struct ExpenseOut: Codable, Identifiable, Hashable, Sendable {
     let place_label: String?
     /// The day its rate is for (4.10, D-195); nil = same currency or no rate.
     let rate_date: String?
+    var place_accuracy_m: Double? = nil
 }
 
 struct ExpenseCommentOut: Codable, Identifiable, Hashable, Sendable {
@@ -767,6 +881,11 @@ struct BudgetItemOut: Codable, Identifiable, Hashable, Sendable {
     let source: String
     let actual: String               // logged against it so far (trip currency)
     let owner_id: String?
+    /// 5.1: the rate's date, a booking's due date (D-263), and whether the
+    /// line belongs to a pure proposal and is left out of totals (D-252).
+    var rate_date: String? = nil
+    var due_on: String? = nil
+    var proposed: Bool? = nil
 }
 
 struct CategoryPlanOut: Codable, Hashable, Sendable {
@@ -1051,6 +1170,30 @@ struct SavedPlacePatch: Codable, Sendable {
     var visited_on: String?
 }
 
+extension SavedPlacePatch {
+    /// A text field's new value, or nil when it hasn't changed. The server
+    /// keeps a missing field as it is, so a cleared field goes up as "".
+    static func text(_ new: String, was old: String?) -> String? {
+        let t = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t == (old ?? "").trimmingCharacters(in: .whitespacesAndNewlines) ? nil : t
+    }
+
+    /// A corrected name and address (RUNDEREIOS-21): only what changed, nil
+    /// when nothing did. A place always keeps a name. `countryCode` comes from
+    /// a place picked in Maps; nil leaves the country as it is.
+    static func correction(of p: SavedPlaceOut, name: String, address: String, locality: String,
+                           countryCode: String? = nil) -> SavedPlacePatch? {
+        var body = SavedPlacePatch()
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !n.isEmpty { body.name = text(n, was: p.name) }
+        body.address = text(address, was: p.address)
+        body.locality = text(locality, was: p.locality)
+        if let countryCode, countryCode != p.country_code { body.country_code = countryCode }
+        let changed = body.name != nil || body.address != nil || body.locality != nil || body.country_code != nil
+        return changed ? body : nil
+    }
+}
+
 /// File a saved place to a trip. All optional: no date = undated on the timeline.
 struct SavedPlaceFileIn: Codable, Sendable {
     var starts_at: String?
@@ -1187,4 +1330,311 @@ struct FileCaptureOut: Codable, Hashable, Sendable {
     let document: DocumentOut
     let batch_id: String?
     let duplicate: Bool
+}
+
+// MARK: - Server 5.1
+
+/// Where a finding's facts came from, when its source asks to be named.
+struct AttributionOut: Codable, Hashable, Sendable {
+    let text: String
+    let url: String
+    let license: String?
+}
+
+// Timeline proposals (D-252–D-254, D-261; RUNDEREIOS-25/26).
+
+/// PUT …/activities/{id}/proposal. Either an exact `start` (and optional `end`;
+/// without it the duration is kept), or a placement: `day` plus the item to go
+/// `after_id` / `before_id`. `same_day` (the day view) makes the server refuse
+/// with 409 a start that isn't on the item's current day.
+struct ProposalIn: Codable, Sendable {
+    var start: String? = nil
+    var end: String? = nil
+    var day: String? = nil
+    var after_id: String? = nil
+    var before_id: String? = nil
+    var same_day: Bool? = nil
+}
+
+/// What a move, lock, unlock or discard left the item as.
+struct ProposalOut: Codable, Sendable {
+    let id: String
+    let plan_status: String
+    let counts: Bool
+    let starts_at: String?
+    let proposed_starts_at: String?
+    let proposed_ends_at: String?
+    let outcome: String?
+}
+
+/// POST /trips/{id}/lock: nil `ids` locks every proposal on the trip.
+struct LockAllIn: Codable, Sendable {
+    var ids: [String]? = nil
+}
+
+struct LockAllOut: Codable, Sendable {
+    let locked: Int
+    let ids: [String]
+}
+
+// The trip map (D-256; RUNDEREIOS-16).
+
+struct TripMapOut: Codable, Sendable {
+    let trip_id: String
+    let kinds: [MapKindOut]
+    /// The caller's hidden kinds, saved on their account.
+    let hidden: [String]
+    let features: [MapFeatureOut]
+    let unplaced: [MapUnplacedOut]
+    /// Whether proposals are drawn (editors only).
+    let proposals: Bool?
+}
+
+struct MapKindOut: Codable, Hashable, Sendable {
+    let key: String
+    let label: String
+    let colour: String
+}
+
+struct MapFeatureOut: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let kind: String
+    let type: String
+    let type_label: String
+    let title: String
+    let subtitle: String?
+    let colour: String
+    let starts_at: String?
+    let ends_at: String?
+    let plan_status: String?
+    let proposed_starts_at: String?
+    let proposed_ends_at: String?
+    let pins: [MapPinOut]
+    let line: MapLineOut?
+}
+
+struct MapPinOut: Codable, Hashable, Sendable {
+    let lat: Double
+    let lon: Double
+    let role: String
+    let label: String?
+}
+
+/// A flight's arc or a travel line as decoded [lat, lon] pairs; `dashed` for
+/// travel that wasn't routed.
+struct MapLineOut: Codable, Hashable, Sendable {
+    let points: [[Double]]
+    let dashed: Bool?
+}
+
+/// An item listed beside the map: no date yet, no pin, or both.
+struct MapUnplacedOut: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let kind: String
+    let type: String
+    let type_label: String
+    let title: String
+    let subtitle: String?
+    let starts_at: String?
+    let ends_at: String?
+    let plan_status: String?
+    let proposed_starts_at: String?
+    let proposed_ends_at: String?
+    let no_date: Bool
+    let no_pin: Bool
+}
+
+struct MapFiltersIn: Codable, Sendable {
+    var hidden: [String]
+}
+
+struct MapFiltersOut: Codable, Sendable {
+    let hidden: [String]
+}
+
+// Booking costs in review (D-263; RUNDEREIOS-30).
+
+struct ReviewCostsOut: Codable, Hashable, Sendable {
+    /// A price was printed on the booking.
+    let priced: Bool?
+    /// Something was paid at booking (an Actual will be logged).
+    let paid: Bool?
+    /// The reviewer switched costs off for this booking.
+    let off: Bool?
+    let payer_id: Int?
+    let payers: [TravelerOptionOut]?
+}
+
+// Trip access (YONDER-409; RUNDEREIOS-28).
+
+struct TripSharesOut: Codable, Sendable {
+    let can_share: Bool
+    let owner: String?
+    let shares: [ShareOut]
+    let travellers: [ShareOut]
+    /// People the trip can be shared with or handed to.
+    let choices: [ShareOut]
+}
+
+struct ShareOut: Codable, Hashable, Sendable {
+    let user_id: String
+    let username: String
+}
+
+extension ShareOut: Identifiable {
+    var id: String { user_id }
+}
+
+struct ShareIn: Codable, Sendable {
+    var user_id: String
+}
+
+struct OwnerIn: Codable, Sendable {
+    var user_id: String
+}
+
+// Discover and packing controls on a trip (YONDER-411; RUNDEREIOS-29).
+
+struct FindingEditIn: Codable, Sendable {
+    var summary: String? = nil
+    var body: String? = nil
+    var languages: [String]? = nil
+    var rates: [RateIn]? = nil
+}
+
+struct RateIn: Codable, Hashable, Sendable {
+    var base: String
+    var per: Double
+}
+
+struct LockIn: Codable, Sendable {
+    var locked: Bool = true
+}
+
+struct HideIn: Codable, Sendable {
+    var hidden: Bool = true
+    var reason: String? = nil
+}
+
+struct TripBagsIn: Codable, Sendable {
+    var bag_ids: [String]
+}
+
+struct TripTemplatesIn: Codable, Sendable {
+    var template_ids: [String]
+}
+
+// Your profiles, inventory, bags and templates (YONDER-408; RUNDEREIOS-27).
+// The GETs return untyped dicts in OpenAPI; their models come with the screens.
+
+struct DiscoveryProfileIn: Codable, Sendable {
+    var food: DiscoveryFoodIn? = nil
+    var drink: DiscoveryInterestsIn? = nil
+    var activity: DiscoveryInterestsIn? = nil
+    var practical: DiscoveryPracticalIn? = nil
+    var notes: String? = nil
+}
+
+struct DiscoveryFoodIn: Codable, Sendable {
+    var dietary_restrictions: [String]? = nil
+    var cuisine_likes: [String]? = nil
+    var cuisine_dislikes: [String]? = nil
+    var allergies: String? = nil
+    var budget_ceiling: Int? = nil
+    var prefer_local: Bool? = nil
+}
+
+struct DiscoveryInterestsIn: Codable, Sendable {
+    var interests: [String]? = nil
+}
+
+struct DiscoveryPracticalIn: Codable, Sendable {
+    var mobility: String? = nil
+}
+
+/// PATCH /me/packing-profile: just the preferences.
+struct PackingPreferencesIn: Codable, Sendable {
+    var packing_style: String? = nil
+    var climate_preference: String? = nil
+    var laundry_comfort: String? = nil
+}
+
+/// PUT /me/packing-profile: the questionnaire and the preferences.
+struct PackingProfileIn: Codable, Sendable {
+    var questionnaire: PackingQuestionnaireIn
+    var packing_style: String? = nil
+    var climate_preference: String? = nil
+    var laundry_comfort: String? = nil
+}
+
+struct PackingQuestionnaireIn: Codable, Sendable {
+    var style: String
+    var footwear: String
+    var clothing: [String]? = nil
+    var care: [String]? = nil
+    var gear: [String]? = nil
+    var tech: [String]? = nil
+    var bags: [String: JSONValue]? = nil
+}
+
+struct InventoryItemOut: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let label: String
+    let category: String
+    let quantity: Int
+    let must_have: Bool
+    let type_key: String?
+    let volume_l: Double?
+    let volume_estimate_l: Double
+}
+
+struct InventoryItemIn: Codable, Sendable {
+    var label: String
+    var category: String
+    var quantity: Int? = nil
+}
+
+struct InventoryItemPatch: Codable, Sendable {
+    var label: String? = nil
+    var quantity: Int? = nil
+    var must_have: Bool? = nil
+    var volume_l: Double? = nil
+}
+
+struct BagOut: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let label: String
+    let kind: String
+    let capacity: String?
+    let capacity_l: Double?
+}
+
+struct BagIn: Codable, Sendable {
+    var label: String
+    var kind: String? = nil
+    var capacity: String? = nil
+}
+
+struct BagPatch: Codable, Sendable {
+    var label: String? = nil
+    var kind: String? = nil
+    var capacity: String? = nil
+}
+
+struct TemplateIn: Codable, Sendable {
+    var type_key: String
+    var name: String? = nil
+    var keyword: String? = nil
+    var items: [TemplateLineIn]? = nil
+}
+
+struct TemplatePatch: Codable, Sendable {
+    var name: String? = nil
+    var keyword: String? = nil
+    var items: [TemplateLineIn]? = nil
+}
+
+struct TemplateLineIn: Codable, Hashable, Sendable {
+    var inventory_item_id: String
+    var quantity: Int? = nil
 }
