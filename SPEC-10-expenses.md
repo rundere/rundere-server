@@ -122,7 +122,7 @@ people up and make the trip's actual cost.
   start date opens on Plan unless something has been spent. The iOS Costs view
   follows the same rule.
 - **D-263 — A booking's price becomes its costs once the booking is logged
-  (YONDER-422; owner, 2026-12-01 and 2026-12-08; awaiting approval).**
+  (YONDER-422; owner, 2026-12-01 and 2026-12-08; approved by the owner 2026-12-08).**
   A confirmation's printed price is pre-filled from the booking, which D-155
   allows. It isn't a transaction import or receipt OCR, and nothing reaches
   Costs until a person has approved it. D-182's "entering stays by hand" is
