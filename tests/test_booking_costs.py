@@ -250,6 +250,38 @@ def test_a_bare_cost_from_before_payment_logs_nothing(w):
     assert row is None and _costs(w)[0] == []
 
 
+def test_a_booking_with_hand_entered_costs_is_not_counted_twice(w):
+    """A cost typed by hand and linked to the booking's timeline item already
+    counts it: an amended confirmation logs nothing more, in the preview too."""
+    from app import expenses
+    stay = _stay("BC-HAND", _pay(total=EUR(300), paid=EUR(300)))
+    stay["payment"] = None                                  # logged before it had a price
+    _log(w, stay, key="bc-hand")
+    with SessionLocal() as s:
+        act = s.query(TripActivity).filter_by(trip_id=w["trip"]).one()
+        expenses.create(s, s.get(User, w["u_pat"]), s.get(Trip, w["trip"]),
+                        expenses.ExpenseInput(amount="310", currency="EUR",
+                                              payer_id=w["pat"], activity_id=act.id,
+                                              source="web"))
+        s.commit()
+    priced = _stay("BC-HAND", _pay(total=EUR(300), paid=EUR(300)))
+    with SessionLocal() as s:                                  # the logging preview
+        it = TravelItem(item_type="lodging", owner_id=w["u_pat"], trip_id=w["trip"],
+                        canonical_key="bc-hand", extraction={"payload": priced},
+                        resolution={"targets": ["yonder.activity"]},
+                        review={"action_taken": "approved"})
+        s.add(it); s.flush()
+        env = committing.commit_item(s, it, None, None, identities=[], dry_run=True,
+                                     external=False)
+        s.rollback()
+    dry = next(r for r in env["results"] if r["target"] == "yonder.costs")
+    assert dry["skipped"] == "already in Costs, entered by hand"
+    _, row = _log(w, priced, key="bc-hand")
+    assert row["skipped"] == "already in Costs, entered by hand"
+    plan, paid, _, _ = _costs(w)
+    assert plan == [] and [e.amount for e in paid] == ["310"]
+
+
 def test_costs_off_and_the_reviewers_payer(w):
     _, row = _log(w, _stay("BC-OFF", _pay(total=EUR(90), paid=EUR(90))), key="bc-off",
                   review={"costs_off": True})

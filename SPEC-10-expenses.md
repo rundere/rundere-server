@@ -183,6 +183,10 @@ people up and make the trip's actual cost.
       first logged;
     - the booking's other legs, or another item sharing its reference, never
       rewrite those costs, whatever price they print.
+  - **Costs typed by hand count the booking.** If a hand-entered cost (any
+    cost from before D-263, or one added in Costs) is linked to the booking's
+    timeline item, logging the booking adds no costs and says "already in
+    Costs, entered by hand", so a booking is never counted twice.
   - **Amendments leave hand edits alone.** A cost someone has changed by hand
     (its amount, currency or title) keeps their values, and a cost they deleted
     stays deleted. The logging result says so.

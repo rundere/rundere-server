@@ -210,6 +210,8 @@ def log(session: Session, item: TravelItem, payload: dict, trip_id: str | None,
     people = [t for t in tagged if t in roster] or list(roster)
     if dry_run:
         return _preview(session, item, trip, key, a, row)
+    if _hand_entered(session, trip_id, activity_id):
+        return {**row, "operation": "skip", "skipped": HAND_ENTERED}
 
     title = title_of(payload)
     category = _CATEGORY.get(payload.get("item_type"), "other")
@@ -267,6 +269,22 @@ def item_payload(item: TravelItem) -> dict:
     return (item.extraction or {}).get("payload") or {}
 
 
+# Costs someone typed for this booking before it was logged (every cost from
+# before D-263 has no source_key) already count it: logging the booking again,
+# say from an amended confirmation, must not add it a second time.
+HAND_ENTERED = "already in Costs, entered by hand"
+
+
+def _hand_entered(session: Session, trip_id: str, activity_id: str | None) -> bool:
+    """Is a hand-entered cost (no source_key) linked to this timeline item?"""
+    if not activity_id:
+        return False
+    return any(session.query(model.id).filter(model.trip_id == trip_id,
+                                               model.activity_id == activity_id,
+                                               model.source_key.is_(None)).first()
+               for model in (TripBudgetItem, TripExpense))
+
+
 def _preview(session: Session, item: TravelItem, trip: Trip, key: str, a: dict,
              row: dict) -> dict:
     """The dry run's row: what the real run will do, read without writing. The
@@ -278,6 +296,8 @@ def _preview(session: Session, item: TravelItem, trip: Trip, key: str, a: dict,
                    TripActivity.source_item_key == item.canonical_key).first()
            if item.canonical_key else None)
     act_id = act.id if act else None
+    if _hand_entered(session, trip.id, act_id):
+        return {**row, "operation": "skip", "skipped": HAND_ENTERED}
     states = []
     for slot, model, money_, due in (("plan", TripBudgetItem, a["total"], a["due_date"]),
                                      ("paid", TripExpense, a["paid"], _NO_DUE)):
