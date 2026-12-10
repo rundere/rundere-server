@@ -315,6 +315,10 @@ class TripSnapshot(BaseModel):
 class ReviewItemOut(BaseModel):
     id: str
     bucket: str
+    # What the row is, as the web Inbox labels it (YONDER-424, YONDER-426): the
+    # bucket, or `ignored`, which no bucket holds. null = not checked yet.
+    state: str | None = None     # attention | waiting | ready | staged | logged | ignored
+    state_label: str | None = None
     kind: str | None = None
     headline: str | None = None
     subline: str | None = None
@@ -845,7 +849,9 @@ def _snapshot(session: Session, trip: Trip, user) -> TripSnapshot:
 
 def _review_item(v: dict) -> ReviewItemOut:
     return ReviewItemOut(
-        id=v["id"], bucket=v["bucket"], kind=v.get("kind"), headline=v.get("headline"),
+        id=v["id"], bucket=v["bucket"],
+        state=None if v.get("state") == "all" else v.get("state"),
+        state_label=v.get("state_label"), kind=v.get("kind"), headline=v.get("headline"),
         subline=v.get("subline"), reference=v.get("reference"), note=v.get("note"),
         reason_codes=v.get("reason_codes") or [], blocked=bool(v.get("blocked")),
         confidence=v.get("confidence"), created_at=v.get("created_at"))
@@ -1085,10 +1091,16 @@ def api_trip_timeline_pdf(trip_id: str, download: bool = False, times: bool = Tr
 
 
 @router.get("/review", response_model=ReviewListOut)
-def api_review(bucket: str = "all", user=Depends(authn.current_user),
-               session: Session = Depends(get_session)):
+def api_review(bucket: str = "all", trip: str | None = None,
+               user=Depends(authn.current_user), session: Session = Depends(get_session)):
+    """The Inbox. `trip` narrows it to one trip's captures, as a trip's
+    "waiting in Inbox" link does on the web: ignored ones are left out there,
+    since that view is about what's still to do (YONDER-426)."""
     from app.review.routes import _all_views, _counts, _to_process
     views = _all_views(session, user)
+    if trip:
+        scope.require_trip(session, user, trip)
+        views = [v for v in views if v["trip_id"] == trip and v["state"] != "ignored"]
     counts = _counts(views)
     shown = views if bucket == "all" else [v for v in views if v["bucket"] == bucket]
     return ReviewListOut(counts=counts, to_process=_to_process(session, user),
