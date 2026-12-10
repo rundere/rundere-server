@@ -305,6 +305,25 @@ if DEPS:
         assert trip_view()["items"] == [] and trip_view()["counts"]["all"] == 0
         assert client.get(f"/api/v1/review?trip={w['bobs']}", headers=h).status_code == 404
 
+    def test_people_lists_say_who_can_sign_in_and_put_guests_last(w):
+        """YONDER-428 (mark and sort): every list of people carries kind and
+        has_account, ordered the capture's owner, then logins, then guests."""
+        with SessionLocal() as s:
+            g = TravelerIdentity(display_name="RV Aaron Guest", kind="guest")
+            s.add(g); s.flush()
+            s.add(TripTraveler(trip_id=w["trip"], traveler_id=g.id, role="companion"))
+            s.commit()
+        h = H(w["alice"])
+        rv = lambda people: [(p["name"], p["has_account"]) for p in people
+                             if p["name"].startswith("RV ")]
+        expected = [("RV Alice", True), ("RV Bob", True), ("RV Aaron Guest", False)]
+        flight = client.get(f"/api/v1/review/{w['flight']}", headers=h).json()
+        assert rv(flight["passengers"]) == expected
+        event = client.get(f"/api/v1/review/{w['event']}", headers=h).json()
+        assert rv(event["who"]) == expected and {p["kind"] for p in event["who"]} == {"guest"}
+        roster = client.get(f"/api/v1/trips/{w['trip']}/travelers", headers=h).json()
+        assert [(t["display_name"], t["has_account"]) for t in roster["travelers"]] == expected
+
     # ------------------------------------------------------------------ actions
     def test_approve_unapprove_ignore(w):
         h = H(w["alice"])
