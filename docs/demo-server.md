@@ -23,7 +23,14 @@ Start from [`deploy/docker-compose.demo.example.yml`](../deploy/docker-compose.d
   web pages (flight, hotel, event), forwarded emails (a train on a made-up
   operator and a dinner `.ics` invite) and a Calendar event. All read
   deterministically, with no AI, and are fictional: Jane Doe, `DEMO-` codes,
-  "(sample)" venues, `example.com` hosts.
+  "(sample)" venues, `example.com` hosts. The Tokyo hotel shows a booking's
+  price (a deposit paid, the balance due), and two more captures sit on the
+  sample trips: a priced opera evening filed to the road trip and an ignored
+  fado night.
+- **And 5.1.** Jane and Sam have discovery profiles, each trip has a suggested
+  theme, two timeline items carry a proposed time and there's one packing
+  template. A trip's combined preferences are shown only to people who can edit
+  it, so a read-only demo doesn't show them; a writable showcase does.
 - **A different theme each day.** The nightly roll sets the demo login's travel
   theme to the next one in the theme manifest, chosen by date so a restart never
   skips or repeats one. If the manifest can't be read the theme is left alone.
