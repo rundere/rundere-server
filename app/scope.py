@@ -429,6 +429,12 @@ def can_edit_capture(user, item) -> bool:
     a demo server edits nothing (D-198)."""
     if item is None:
         return False
+    return can_edit_capture_of(user, item.owner_id)
+
+
+def can_edit_capture_of(user, owner_id) -> bool:
+    """`can_edit_capture` from the capture's owner alone, for lists built from
+    views rather than rows (the API's Inbox rows, YONDER-427)."""
     from app import demo
     if demo.read_only():
         return False
@@ -436,9 +442,9 @@ def can_edit_capture(user, item) -> bool:
         return True
     if user is None:
         return False
-    if item.owner_id is not None and item.owner_id == user.id:
+    if owner_id is not None and owner_id == user.id:
         return True
-    return _admin_edits(user, item.owner_id)
+    return _admin_edits(user, owner_id)
 
 
 def require_capture_edit(user, item) -> None:

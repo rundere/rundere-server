@@ -319,6 +319,9 @@ class ReviewItemOut(BaseModel):
     # bucket, or `ignored`, which no bucket holds. null = not checked yet.
     state: str | None = None     # attention | waiting | ready | staged | logged | ignored
     state_label: str | None = None
+    # Whether the caller may change it (YONDER-427). False for view-only
+    # support access (D-211) and on a demo server (D-198): the writes would 403.
+    can_edit: bool = True
     kind: str | None = None
     headline: str | None = None
     subline: str | None = None
@@ -847,9 +850,10 @@ def _snapshot(session: Session, trip: Trip, user) -> TripSnapshot:
                         captures=captures, trip_rates=trip_rates)
 
 
-def _review_item(v: dict) -> ReviewItemOut:
+def _review_item(v: dict, user) -> ReviewItemOut:
     return ReviewItemOut(
         id=v["id"], bucket=v["bucket"],
+        can_edit=scope.can_edit_capture_of(user, v.get("owner_id")),
         state=None if v.get("state") == "all" else v.get("state"),
         state_label=v.get("state_label"), kind=v.get("kind"), headline=v.get("headline"),
         subline=v.get("subline"), reference=v.get("reference"), note=v.get("note"),
@@ -1104,7 +1108,7 @@ def api_review(bucket: str = "all", trip: str | None = None,
     counts = _counts(views)
     shown = views if bucket == "all" else [v for v in views if v["bucket"] == bucket]
     return ReviewListOut(counts=counts, to_process=_to_process(session, user),
-                         items=[_review_item(v) for v in shown])
+                         items=[_review_item(v, user) for v in shown])
 
 
 def _review_detail(session: Session, item: TravelItem, user) -> ReviewItemDetail:
@@ -1133,11 +1137,18 @@ def _review_detail(session: Session, item: TravelItem, user) -> ReviewItemDetail
     review = item.review or {}
     ignored = review.get("action_taken") == "ignored"
     logged = _is_logged(item)
-    base = _review_item(v).model_dump()
+    base = _review_item(v, user).model_dump()
+    # View-only (YONDER-427): every action and field says so, so an app that
+    # doesn't read `can_edit` still offers nothing the server would refuse.
+    edit = base["can_edit"]
+    if not edit:
+        trip_opts = []
     return ReviewItemDetail(
         **base, action_hint=v.get("action_hint"), stages=v.get("stages"),
-        fields=[ReviewFieldOut(**{k: f.get(k) for k in ReviewFieldOut.model_fields
-                                  if k in f}) for f in _fields(payload)],
+        fields=[ReviewFieldOut(**{**{k: f.get(k) for k in ReviewFieldOut.model_fields
+                                     if k in f},
+                                  "editable": edit and f.get("editable", True)})
+                for f in _fields(payload)],
         locked_fields=v.get("locked_fields") or [], violations=violations,
         writes=v.get("writes"), collection_name=v.get("collection_name"),
         trip_id=item.trip_id,
@@ -1152,10 +1163,10 @@ def _review_detail(session: Session, item: TravelItem, user) -> ReviewItemDetail
             TravelerOptionOut(id=str(t["id"]), name=t["name"],
                               selected=t["id"] == c["payer_id"]) for t in c["payers"]]})
                if (c := costs_context(session, item, payload)) else None),
-        can_approve=(not ignored and not logged and v["bucket"] != "staged"
+        can_approve=(edit and not ignored and not logged and v["bucket"] != "staged"
                      and not v["blocked"]),
-        can_unapprove=v["bucket"] == "staged" and not logged,
-        can_ignore=not ignored and not logged)
+        can_unapprove=edit and v["bucket"] == "staged" and not logged,
+        can_ignore=edit and not ignored and not logged)
 
 
 @router.get("/review/{item_id}", response_model=ReviewItemDetail)

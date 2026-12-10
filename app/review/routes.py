@@ -498,6 +498,7 @@ def _view(item: TravelItem) -> dict:
         "state": state,
         "state_label": _STATE_LABELS.get(state, "Not checked yet"),
         "trip_id": item.trip_id,
+        "owner_id": item.owner_id,
         "stages": _stage_path(bucket, review),
         "kind": sm.kind_label(payload),
         "headline": sm.headline(payload),

@@ -41,6 +41,7 @@ def current() -> list[str]:
         "day_view",            # same_day on PUT …/proposal: a day's hour grid never changes the day (D-261)
         "booking_costs",       # review items carry a booking's price (`costs`, fields group "costs"); logging adds its Costs (D-263)
         "review_state",        # review items carry `state` (ignored included); GET /review?trip= (YONDER-426)
+        "review_can_edit",     # review items carry `can_edit`; view-only ones offer no action or editable field (YONDER-427)
     ]
     if account_deletion.available():
         names.append("account_delete")     # the web Delete page exists (D-242)
