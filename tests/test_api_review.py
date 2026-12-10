@@ -287,6 +287,24 @@ if DEPS:
         trip_view = client.get(f"/inbox?bucket=all&trip={w['trip']}", headers=h).text
         assert w["event"] not in trip_view
 
+    def test_api_rows_name_their_state_and_a_trip_leaves_ignored_out(w):
+        """YONDER-426, the apps' match for the web rows above: each row carries
+        its `state`, ignored included, and ?trip= narrows like the trip's
+        "waiting in Inbox" link. Someone else's private trip is a 404."""
+        h = H(w["alice"])
+        trip_view = lambda: client.get(f"/api/v1/review?trip={w['trip']}", headers=h).json()
+        assert [i["id"] for i in trip_view()["items"]] == [w["event"]]
+        client.post(f"/api/v1/review/{w['event']}/ignore", headers=h)
+        rows = {i["id"]: i for i in client.get("/api/v1/review", headers=h).json()["items"]}
+        assert (rows[w["event"]]["state"], rows[w["event"]]["state_label"]) == ("ignored",
+                                                                                "Ignored")
+        assert rows[w["unresolved"]]["state"] == "attention"
+        assert rows[w["flight"]]["state"] == rows[w["flight"]]["bucket"]
+        detail = client.get(f"/api/v1/review/{w['event']}", headers=h).json()
+        assert detail["state"] == "ignored"
+        assert trip_view()["items"] == [] and trip_view()["counts"]["all"] == 0
+        assert client.get(f"/api/v1/review?trip={w['bobs']}", headers=h).status_code == 404
+
     # ------------------------------------------------------------------ actions
     def test_approve_unapprove_ignore(w):
         h = H(w["alice"])
