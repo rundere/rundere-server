@@ -490,9 +490,17 @@ class TravelerIdentity(Base):
     in the admin UI, never hardcoded (same principle as HomeProfile).
     """
     __tablename__ = "traveler_identities"
+    # D-265: names are unique per owner, not server-wide, so two people can
+    # each have a guest called "Mum" (migration 0062).
+    __table_args__ = (Index("uq_traveler_identities_owner_name", "owner_id", "display_name",
+                            unique=True),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    display_name: Mapped[str] = mapped_column(String(128), unique=True)
+    display_name: Mapped[str] = mapped_column(String(128))
+    # D-265: who this traveller belongs to (a user id, soft link): whoever made
+    # them. NULL = nobody's, seen by admins only (house rule 2). Who can see a
+    # traveller is scope.visible_traveler_ids.
+    owner_id: Mapped[str | None] = mapped_column(String(36), index=True)
     kind: Mapped[str] = mapped_column(String(8), default="guest")   # self | guest
     aliases: Mapped[list | None] = mapped_column(JsonCol, default=list)
     airtrail_user_id: Mapped[str | None] = mapped_column(String(64))

@@ -1130,7 +1130,7 @@ def _review_detail(session: Session, item: TravelItem, user) -> ReviewItemDetail
                                                           load_enablement(session))]
                   if item.extraction else [])
     from app.review.routes import default_traveler
-    pax = _passenger_context(session, payload, default_traveler(session, item))
+    pax = _passenger_context(session, payload, default_traveler(session, item), item.owner_id)
     who_ctx = _who_context(session, item, payload)
     start, end = (item_date_span(payload) or (None, None))
     trip_opts = []
@@ -1665,7 +1665,8 @@ def _roster_out(session: Session, trip: Trip, user) -> RosterOut:
     available: list[TravelerChoiceOut] = []
     if scope.can_edit_trip(session, user, trip):
         on = set(who.roster_ids(session, trip.id))
-        rest = [t for t in session.query(TravelerIdentity).all() if t.id not in on]
+        rest = [t for t in session.query(TravelerIdentity)
+                .filter(scope.traveler_filter(session, user)).all() if t.id not in on]
         logins = who.with_login(session, [t.id for t in rest])
         me = getattr(user, "traveler_id", None)
         available = [TravelerChoiceOut(id=t.id, display_name=t.display_name, kind=t.kind,
@@ -1698,11 +1699,13 @@ def api_add_trip_traveler(trip_id: str, body: RosterAddIn,
         raise HTTPException(422, "send traveler_id or name, not both")
     if body.traveler_id is not None:
         ident = session.get(TravelerIdentity, body.traveler_id)
-        if ident is None:
+        visible = scope.visible_traveler_ids(session, user)
+        if ident is None or (visible is not None and ident.id not in visible):
+            # Someone else's person is as missing as a wrong id (D-265).
             raise HTTPException(404, "traveller not found")
         who.add_to_roster(session, trip.id, ident)
     else:
-        who.quick_add_guest(session, trip.id, name[:128])
+        who.quick_add_guest(session, trip.id, name[:128], user)
     session.commit()
     return _roster_out(session, trip, user)
 

@@ -43,12 +43,17 @@ def _self_identity(session: Session) -> TravelerIdentity | None:
 
 def eligible_travelers(session: Session, admin: User) -> list[TravelerIdentity]:
     """Travellers an admin may manage profiles for: their own and ones with no
-    account (D-211). Generic placeholder guests carry no profile (D-100), so
-    they're left out."""
+    account (D-211), among the people the admin can see or that belong to
+    nobody (D-265: an ownerless traveller is the admins'). Generic placeholder
+    guests carry no profile (D-100), so they're left out."""
+    from sqlalchemy import or_
     linked = {u.traveler_id: u for u in session.query(User)
               .filter(User.traveler_id.isnot(None)).all()}
     out = []
-    for t in (session.query(TravelerIdentity).filter(TravelerIdentity.generic.is_(False))
+    for t in (session.query(TravelerIdentity)
+              .filter(TravelerIdentity.generic.is_(False),
+                      or_(scope.traveler_filter(session, admin),
+                          TravelerIdentity.owner_id.is_(None)))
               .order_by(TravelerIdentity.display_name).all()):
         u = linked.get(t.id)
         if u is None or u.id == admin.id:

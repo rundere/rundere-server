@@ -210,6 +210,47 @@ def filing_trip_filter(session, user):
     return or_(cond, Trip.id.in_(roster)) if roster else cond
 
 
+def visible_traveler_ids(session, user) -> set[int] | None:
+    """The travellers this person may see and pick (D-265), or None meaning
+    "all" (auth off). Yourself; the travellers on trips you own, are shared
+    or travel on (the guests on them, and through them the users you travel
+    with); the owners and sharers of those trips; and the travellers you
+    created. Admins get the same rule here: their pickers don't list
+    everyone's people. The admin Travellers page lists all (D-124)."""
+    if unrestricted(user):
+        return None
+    if user is None:
+        return set()
+    from app.models import TravelerIdentity
+    ids: set[int] = set()
+    if getattr(user, "traveler_id", None) is not None:
+        ids.add(user.traveler_id)
+    trips = ({row[0] for row in session.query(Trip.id).filter(Trip.owner_id == user.id)}
+             | _member_trip_ids(session, user) | _roster_trip_ids(session, user))
+    if trips:
+        ids |= {row[0] for row in session.query(TripTraveler.traveler_id)
+                .filter(TripTraveler.trip_id.in_(trips))}
+        people = ({row[0] for row in session.query(Trip.owner_id).filter(Trip.id.in_(trips))}
+                  | {row[0] for row in session.query(TripMember.user_id)
+                     .filter(TripMember.trip_id.in_(trips))})
+        people.discard(None)
+        if people:
+            ids |= {row[0] for row in session.query(User.traveler_id)
+                    .filter(User.id.in_(people), User.traveler_id.isnot(None))}
+    ids |= {row[0] for row in session.query(TravelerIdentity.id)
+            .filter(TravelerIdentity.owner_id == user.id)}
+    return ids
+
+
+def traveler_filter(session, user):
+    """`visible_traveler_ids` as a predicate for query(TravelerIdentity)."""
+    from app.models import TravelerIdentity
+    ids = visible_traveler_ids(session, user)
+    if ids is None:
+        return true()
+    return TravelerIdentity.id.in_(ids) if ids else false()
+
+
 def visible_trip_ids(session, user) -> set[str] | None:
     """The set of VIEW-visible trip ids, or None meaning "all" (unrestricted) —
     for scoping child tables by trip_id without a join."""

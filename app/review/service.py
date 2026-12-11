@@ -92,7 +92,9 @@ def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | 
 
     if passenger_ids is not None:
         from app.resolving import load_identities
-        idents = {i.id: i for i in load_identities(session)}
+        # Only the capture owner's people (D-265): an id for anyone else is
+        # unknown, as if it didn't exist.
+        idents = {i.id: i for i in load_identities(session, item.owner_id, scoped=True)}
         wanted = [str(i) for i in passenger_ids]
         unknown = [i for i in wanted if i not in idents]
         if strict and payload.get("item_type") != "flight":
