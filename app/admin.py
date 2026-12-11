@@ -161,6 +161,12 @@ def mount_admin(app, engine) -> None:
                         "an account. Untick it to make this a real traveller."},
         }
 
+        async def on_model_change(self, data, model, is_created, request):
+            # D-265: a traveller belongs to whoever makes them, here the admin.
+            if is_created and not model.owner_id:
+                from app import scope
+                model.owner_id = getattr(scope.user_of(request), "id", None)
+
     class PackingCatalogItemAdmin(ModelView, model=models.PackingCatalogItem):
         name = "Packing Item"
         name_plural = "Packing Items"

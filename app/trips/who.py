@@ -137,19 +137,24 @@ def add_to_roster(session: Session, trip_id: str, ident) -> bool:
     return True
 
 
-def quick_add_guest(session: Session, trip_id: str, name: str):
+def quick_add_guest(session: Session, trip_id: str, name: str, user=None):
     """The trip's "+ Add new": a guest by name (§11.2). Mints a generic guest
     (D-100: a headcount placeholder, ignored by discovery and packing) unless
-    someone of that name exists, who is reused as they are; reusing never flips
-    their `generic` flag. Returns the traveller, or None for a blank name."""
+    someone of that name is among the people `user` can see (D-265), who is
+    reused as they are; reusing never flips their `generic` flag. A new guest
+    belongs to `user`. Returns the traveller, or None for a blank name."""
+    from app import scope
     from app.models import TravelerIdentity
     label = (name or "").strip()
     if not label:
         return None
     ident = (session.query(TravelerIdentity)
-             .filter(TravelerIdentity.display_name == label).first())
+             .filter(TravelerIdentity.display_name == label,
+                     scope.traveler_filter(session, user))
+             .order_by(TravelerIdentity.id).first())
     if ident is None:
-        ident = TravelerIdentity(display_name=label, kind="guest", generic=True)
+        ident = TravelerIdentity(display_name=label, kind="guest", generic=True,
+                                 owner_id=getattr(user, "id", None))
         session.add(ident)
         session.flush()               # need ident.id for the link
     add_to_roster(session, trip_id, ident)

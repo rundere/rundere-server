@@ -969,7 +969,8 @@ def _reresolve(session: Session, item: TravelItem) -> None:
         resolve_item(session, item, load_homes_for_user(session, item.owner_id), collections,
                      load_enablement(session), airports=airports,
                      geocoder=geocoder, country_names=country_names,
-                     identities=load_identities(session),  # self/guest needs these
+                     # self/guest needs these; only the owner's people (D-265)
+                     identities=load_identities(session, item.owner_id, scoped=True),
                      external=clients.external)
         session.commit()
     except Exception:
@@ -978,7 +979,7 @@ def _reresolve(session: Session, item: TravelItem) -> None:
 
 
 def _passenger_context(session: Session, payload: dict,
-                       me: int | None = None) -> dict | None:
+                       me: int | None = None, owner_id: str | None = None) -> dict | None:
     """Who-flew choices for a flight, drawn from the configured Travellers — NOT
     free text (owner, 2026-08-05). Each identity is offered as a checkbox,
     pre-checked when it matches a name the document listed; any document name
@@ -988,7 +989,8 @@ def _passenger_context(session: Session, payload: dict,
         return None
     from app.resolving import load_identities
     from resolve.identity import match_identity
-    identities = load_identities(session)
+    # Only the capture owner's people (D-265), not every traveller on the server.
+    identities = load_identities(session, owner_id, scoped=True)
     doc_names = [t.get("raw_name") for t in (payload.get("travelers") or [])
                  if t.get("raw_name")]
     selected, unmatched = set(), []
@@ -1118,7 +1120,8 @@ def _detail_response(request: Request, session: Session, item: TravelItem,
                                               load_enablement(session))]
     ctx = {"i": view, "violations": violations, "saved": saved, "bucket": bucket,
            "approve_refused": approve_refused,
-           "pax": _passenger_context(session, view["payload"], default_traveler(session, item)),
+           "pax": _passenger_context(session, view["payload"], default_traveler(session, item),
+                                     item.owner_id),
            "who": _who_context(session, item, view["payload"]),
            "costs": costs_context(session, item, view["payload"]),
            # Two independent trip pickers (2.1.2): the AdventureLog collection the

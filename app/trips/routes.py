@@ -462,7 +462,7 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
         "inbox_waiting": _inbox_waiting(session, trip, user),
         "linked_captures": _linked_captures(session, trip.id),
         **_push_state(trip, al),
-        **_travelers_context(session, trip.id),
+        **_travelers_context(session, trip.id, user),
         **_discovery_context(session, trip.id, user.id if user else None),
         **_packing_context(session, trip.id, user),
         **_sharing_context(session, trip, user),
@@ -714,7 +714,7 @@ def _link_creator(session: Session, trip_id: str, user) -> None:
         who.add_to_roster(session, trip_id, ident)
 
 
-def _travelers_context(session: Session, trip_id: str) -> dict:
+def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
     rows = (session.query(TripTraveler)
             .filter(TripTraveler.trip_id == trip_id).all())
     roles = {r.traveler_id: r.role for r in rows}
@@ -728,7 +728,8 @@ def _travelers_context(session: Session, trip_id: str) -> dict:
     travelers = [_traveler_view(idents[tid], role, tid in with_login)
                  for tid, role in roles.items() if tid in idents]
     travelers.sort(key=lambda v: (v["role"] != "self", v["name"].lower()))
-    avail_q = session.query(TravelerIdentity)
+    # "Add someone you've saved…" offers only your own people (D-265).
+    avail_q = session.query(TravelerIdentity).filter(scope.traveler_filter(session, user))
     if roles:
         avail_q = avail_q.filter(~TravelerIdentity.id.in_(roles))
     available = avail_q.order_by(TravelerIdentity.display_name).all()
@@ -2995,7 +2996,7 @@ def delete_trip(trip_id: str, request: Request, session: Session = Depends(get_s
 def _travelers_section(request: Request, session: Session, trip_id: str) -> HTMLResponse:
     return templates.TemplateResponse(
         request, "_travelers_section.html",
-        {"request": request, **_travelers_context(session, trip_id)})
+        {"request": request, **_travelers_context(session, trip_id, scope.user_of(request))})
 
 
 @router.post("/{trip_id}/travelers", response_class=HTMLResponse)
@@ -3012,6 +3013,9 @@ def add_traveler(trip_id: str, request: Request, traveler_id: str = Form(""),
     except (TypeError, ValueError):
         tid = 0
     ident = session.get(TravelerIdentity, tid) if tid else None
+    visible = scope.visible_traveler_ids(session, scope.user_of(request))
+    if ident is not None and visible is not None and ident.id not in visible:
+        ident = None                       # someone else's person (D-265)
     if ident is not None and who.add_to_roster(session, trip_id, ident):
         session.commit()
     return _travelers_section(request, session, trip_id)
@@ -3024,12 +3028,12 @@ def add_guest(trip_id: str, request: Request, name: str = Form(""),
     (kind=guest, no profile, no nationality) and link it as a companion (§11.2's
     "+ Add new"). A guest needs no Discovery/Packing profile; those tables are
     optional and hang off the identity later if ever wanted (D-94). Reuses an
-    existing identity of the same name rather than duplicating it (display_name
-    is unique). Blank name is a no-op."""
+    existing identity of the same name among your own people (D-265) rather
+    than duplicating it. Blank name is a no-op."""
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
         return HTMLResponse("", status_code=404)
-    if who.quick_add_guest(session, trip_id, name) is not None:
+    if who.quick_add_guest(session, trip_id, name, scope.user_of(request)) is not None:
         session.commit()
     return _travelers_section(request, session, trip_id)
 
