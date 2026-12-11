@@ -34,7 +34,7 @@ dependencies = [
     "mcp>=2.2,<3",
     # AES-256-GCM for per-user integration credentials at rest (SPEC-8 D-151).
     # Already installed with mcp; declared because we use it directly.
-    "cryptography>=42",
+    "cryptography>=51.0.1",
 ]
 
 [project.optional-dependencies]
