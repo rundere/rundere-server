@@ -305,6 +305,28 @@ if DEPS:
         assert trip_view()["items"] == [] and trip_view()["counts"]["all"] == 0
         assert client.get(f"/api/v1/review?trip={w['bobs']}", headers=h).status_code == 404
 
+    def test_a_view_only_capture_says_so_and_offers_nothing(w):
+        """YONDER-427: an admin sees a capture under support access (D-211) but
+        may not change it, so the API says `can_edit: false` and offers no
+        action, editable field or trip, instead of each failing with 403."""
+        with SessionLocal() as s:
+            s.get(User, w["alice"]).share_with_admins = True
+            admin = User(username="rv-admin", auth_source="local", is_admin=True)
+            s.add(admin); s.commit()
+            aid = admin.id
+        h = H(aid)
+        rows = {i["id"]: i for i in client.get("/api/v1/review", headers=h).json()["items"]}
+        assert rows[w["flight"]]["can_edit"] is False
+        d = client.get(f"/api/v1/review/{w['flight']}", headers=h).json()
+        assert d["can_edit"] is False and d["trip_options"] == []
+        assert not (d["can_approve"] or d["can_ignore"] or d["can_unapprove"])
+        assert d["fields"] and not any(f["editable"] for f in d["fields"])
+        assert client.post(f"/api/v1/review/{w['flight']}/ignore",
+                           headers=h).status_code == 403
+        # Its owner still edits it.
+        own = client.get(f"/api/v1/review/{w['flight']}", headers=H(w["alice"])).json()
+        assert own["can_edit"] and own["can_approve"] and own["trip_options"]
+        assert any(f["editable"] for f in own["fields"])
     def test_people_lists_say_who_can_sign_in_and_put_guests_last(w):
         """YONDER-428 (mark and sort): every list of people carries kind and
         has_account, ordered the capture's owner, then logins, then guests."""
