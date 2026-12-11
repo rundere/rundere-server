@@ -977,7 +977,8 @@ def _reresolve(session: Session, item: TravelItem) -> None:
         log.exception("re-resolve failed for item %s", item.id)
 
 
-def _passenger_context(session: Session, payload: dict) -> dict | None:
+def _passenger_context(session: Session, payload: dict,
+                       me: int | None = None) -> dict | None:
     """Who-flew choices for a flight, drawn from the configured Travellers — NOT
     free text (owner, 2026-08-05). Each identity is offered as a checkbox,
     pre-checked when it matches a name the document listed; any document name
@@ -994,9 +995,14 @@ def _passenger_context(session: Session, payload: dict) -> dict | None:
     for name in doc_names:
         ident, _, _ = match_identity(name, identities)
         (selected.add(ident.id) if ident else unmatched.append(name))
+    from app.trips import who
+    logins = who.with_login(session, [i.id for i in identities])
+    identities = sorted(identities, key=lambda i: who.order_key(i.id, i.display_name,
+                                                                logins, me))
     return {
         "have_identities": bool(identities),
         "identities": [{"id": i.id, "name": i.display_name, "kind": i.kind,
+                        "has_account": int(i.id) in logins,
                         "selected": i.id in selected} for i in identities],
         "doc_names": doc_names,
         "unmatched": unmatched,
@@ -1016,14 +1022,19 @@ def _who_context(session: Session, item: TravelItem, payload: dict) -> dict | No
     roster = who.roster_ids(session, item.trip_id)
     if len(roster) < 2:
         return None
-    names = {t.id: t.display_name for t in session.query(TravelerIdentity)
-             .filter(TravelerIdentity.id.in_(roster)).all()}
+    idents = {t.id: t for t in session.query(TravelerIdentity)
+              .filter(TravelerIdentity.id.in_(roster)).all()}
+    names = {tid: t.display_name for tid, t in idents.items()}
+    me = default_traveler(session, item)
     chosen = set((item.review or {}).get("traveler_ids") or [])
     if not chosen:
-        chosen = {default_traveler(session, item)} & set(names)
+        chosen = {me} & set(names)
     chosen = (chosen & set(names)) or set(names)
-    return {"travelers": [{"id": tid, "name": n, "checked": tid in chosen}
-                          for tid, n in sorted(names.items(), key=lambda kv: kv[1].lower())]}
+    logins = who.with_login(session, names)
+    return {"travelers": [{"id": tid, "name": n, "checked": tid in chosen,
+                           "kind": idents[tid].kind, "has_account": tid in logins}
+                          for tid, n in sorted(names.items(), key=lambda kv: who.order_key(
+                              kv[0], kv[1], logins, me))]}
 
 
 def costs_context(session: Session, item: TravelItem, payload: dict) -> dict | None:
@@ -1041,14 +1052,19 @@ def costs_context(session: Session, item: TravelItem, payload: dict) -> dict | N
         from app.models import TravelerIdentity
         from app.trips import who
         roster = who.roster_ids(session, item.trip_id)
-        names = {t.id: t.display_name for t in session.query(TravelerIdentity)
-                 .filter(TravelerIdentity.id.in_(roster)).all()}
+        idents = {t.id: t for t in session.query(TravelerIdentity)
+                  .filter(TravelerIdentity.id.in_(roster)).all()}
+        names = {tid: t.display_name for tid, t in idents.items()}
+        me = default_traveler(session, item)
         chosen = review.get("cost_payer_id")
         if chosen not in names:
-            chosen = default_traveler(session, item)
+            chosen = me
         ctx["payer_id"] = chosen if chosen in names else None
-        ctx["payers"] = [{"id": tid, "name": n} for tid, n in
-                         sorted(names.items(), key=lambda kv: kv[1].lower())]
+        logins = who.with_login(session, names)
+        ctx["payers"] = [{"id": tid, "name": n, "kind": idents[tid].kind,
+                          "has_account": tid in logins}
+                         for tid, n in sorted(names.items(), key=lambda kv: who.order_key(
+                             kv[0], kv[1], logins, me))]
     return ctx
 
 
@@ -1102,7 +1118,7 @@ def _detail_response(request: Request, session: Session, item: TravelItem,
                                               load_enablement(session))]
     ctx = {"i": view, "violations": violations, "saved": saved, "bucket": bucket,
            "approve_refused": approve_refused,
-           "pax": _passenger_context(session, view["payload"]),
+           "pax": _passenger_context(session, view["payload"], default_traveler(session, item)),
            "who": _who_context(session, item, view["payload"]),
            "costs": costs_context(session, item, view["payload"]),
            # Two independent trip pickers (2.1.2): the AdventureLog collection the

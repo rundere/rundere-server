@@ -21,6 +21,26 @@ from sqlalchemy.orm import Session
 from app.models import TripActivityTraveler, TripTraveler
 
 
+def with_login(session: Session, traveler_ids: Iterable[int]) -> set[int]:
+    """Which of these people can sign in: a Run·dere account is linked to them
+    (User.traveler_id, D-112). The rest are guests."""
+    from app.models import User
+    ids = {int(t) for t in traveler_ids}
+    if not ids:
+        return set()
+    return {row[0] for row in session.query(User.traveler_id)
+            .filter(User.traveler_id.in_(ids)).all()}
+
+
+def order_key(traveler_id, name: str, logins: set[int], me: int | None = None) -> tuple:
+    """How every list of people is ordered (YONDER-428): you, then people with
+    a login, then guests, each by name. The apps keep this order and can fold
+    the guests away."""
+    tid = int(traveler_id)
+    return (0 if me is not None and tid == me else 1 if tid in logins else 2,
+            (name or "").lower())
+
+
 def roster_ids(session: Session, trip_id: str) -> list[int]:
     return [r.traveler_id for r in
             session.query(TripTraveler).filter(TripTraveler.trip_id == trip_id).all()]

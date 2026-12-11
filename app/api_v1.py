@@ -354,9 +354,12 @@ class ReviewFieldOut(BaseModel):
 
 
 class TravelerOptionOut(BaseModel):
+    """One person to pick. Lists come in the server's order (YONDER-428): the
+    capture's owner, then people with a login, then guests, each by name."""
     id: str                      # passengers: identity id (str); who: traveller id
     name: str
-    kind: str | None = None
+    kind: str | None = None      # self | guest
+    has_account: bool = False    # can sign in (D-199); false = a guest
     selected: bool = False
 
 
@@ -518,6 +521,8 @@ class RosterAddIn(BaseModel):
 class TravelerChoiceOut(BaseModel):
     id: int
     display_name: str
+    kind: str | None = None      # self | guest
+    has_account: bool = False    # can sign in (D-199); false = a guest
 
 
 class RosterOut(BaseModel):
@@ -678,6 +683,7 @@ def _trip_summary(session: Session, t: Trip, user) -> TripSummary:
 def _roster_travelers(session: Session, trip_id: str) -> list[TravelerOut]:
     """The trip's travellers with their names, as the snapshot and the roster
     endpoints return them."""
+    from app.trips import who
     roster = session.query(TripTraveler).filter_by(trip_id=trip_id).all()
     with_login = _traveler_ids_with_accounts(session, [tt.traveler_id for tt in roster])
     out = []
@@ -687,15 +693,16 @@ def _roster_travelers(session: Session, trip_id: str) -> list[TravelerOut]:
                                display_name=ident.display_name if ident else "—",
                                role=tt.role, kind=ident.kind if ident else "guest",
                                has_account=tt.traveler_id in with_login))
-    return out
+    # People with a login before guests (YONDER-428); the trip's own traveller
+    # (role self) leads, as on the web.
+    me = next((t.id for t in out if t.role == "self"), None)
+    return sorted(out, key=lambda t: who.order_key(t.id, t.display_name, with_login, me))
 
 
 def _traveler_ids_with_accounts(session: Session, traveler_ids: list[int]) -> set[int]:
     """Which of these roster people have a Run·dere account (User.traveler_id, D-112)."""
-    if not traveler_ids:
-        return set()
-    return {row[0] for row in session.query(User.traveler_id)
-            .filter(User.traveler_id.in_(traveler_ids)).all()}
+    from app.trips import who
+    return who.with_login(session, traveler_ids)
 
 
 def _activity_out(a: TripActivity, traveler_ids: list[int] | None = None, *,
@@ -1122,7 +1129,8 @@ def _review_detail(session: Session, item: TravelItem, user) -> ReviewItemDetail
     violations = ([str(x) for x in rules_module.check_item(_rule_shape(item),
                                                           load_enablement(session))]
                   if item.extraction else [])
-    pax = _passenger_context(session, payload)
+    from app.review.routes import default_traveler
+    pax = _passenger_context(session, payload, default_traveler(session, item))
     who_ctx = _who_context(session, item, payload)
     start, end = (item_date_span(payload) or (None, None))
     trip_opts = []
@@ -1153,14 +1161,17 @@ def _review_detail(session: Session, item: TravelItem, user) -> ReviewItemDetail
         writes=v.get("writes"), collection_name=v.get("collection_name"),
         trip_id=item.trip_id,
         passengers=([TravelerOptionOut(id=str(i["id"]), name=i["name"], kind=i["kind"],
-                                       selected=i["selected"]) for i in pax["identities"]]
+                                       has_account=i["has_account"], selected=i["selected"])
+                     for i in pax["identities"]]
                     if pax else None),
         passenger_names_unmatched=(pax or {}).get("unmatched") or [],
-        who=([TravelerOptionOut(id=str(t["id"]), name=t["name"], selected=t["checked"])
+        who=([TravelerOptionOut(id=str(t["id"]), name=t["name"], kind=t["kind"],
+                                has_account=t["has_account"], selected=t["checked"])
               for t in who_ctx["travelers"]] if who_ctx else None),
         trip_options=trip_opts,
         costs=(ReviewCostsOut(**{**c, "payers": [
-            TravelerOptionOut(id=str(t["id"]), name=t["name"],
+            TravelerOptionOut(id=str(t["id"]), name=t["name"], kind=t["kind"],
+                              has_account=t["has_account"],
                               selected=t["id"] == c["payer_id"]) for t in c["payers"]]})
                if (c := costs_context(session, item, payload)) else None),
         can_approve=(edit and not ignored and not logged and v["bucket"] != "staged"
@@ -1654,9 +1665,13 @@ def _roster_out(session: Session, trip: Trip, user) -> RosterOut:
     available: list[TravelerChoiceOut] = []
     if scope.can_edit_trip(session, user, trip):
         on = set(who.roster_ids(session, trip.id))
-        available = [TravelerChoiceOut(id=t.id, display_name=t.display_name)
-                     for t in session.query(TravelerIdentity)
-                     .order_by(TravelerIdentity.display_name).all() if t.id not in on]
+        rest = [t for t in session.query(TravelerIdentity).all() if t.id not in on]
+        logins = who.with_login(session, [t.id for t in rest])
+        me = getattr(user, "traveler_id", None)
+        available = [TravelerChoiceOut(id=t.id, display_name=t.display_name, kind=t.kind,
+                                       has_account=t.id in logins)
+                     for t in sorted(rest, key=lambda t: who.order_key(
+                         t.id, t.display_name, logins, me))]
     return RosterOut(travelers=_roster_travelers(session, trip.id), available=available)
 
 

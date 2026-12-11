@@ -42,6 +42,7 @@ def current() -> list[str]:
         "booking_costs",       # review items carry a booking's price (`costs`, fields group "costs"); logging adds its Costs (D-263)
         "review_state",        # review items carry `state` (ignored included); GET /review?trip= (YONDER-426)
         "review_can_edit",     # review items carry `can_edit`; view-only ones offer no action or editable field (YONDER-427)
+        "traveller_marks",     # every list of people carries kind + has_account, ordered you, logins, guests (YONDER-428)
     ]
     if account_deletion.available():
         names.append("account_delete")     # the web Delete page exists (D-242)
