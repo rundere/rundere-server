@@ -3277,6 +3277,24 @@ class FindingEditIn(BaseModel):
     rates: list[RateIn] | None = Field(None, max_length=20)
 
 
+class LanguageOptionOut(BaseModel):
+    code: str                    # what PATCH …/findings/{fid} `languages` takes
+    name: str
+
+
+@router.get("/discover/languages", response_model=list[LanguageOptionOut])
+def api_discover_languages(user=Depends(authn.current_user),
+                           session: Session = Depends(get_session)):
+    """The languages a language finding can be edited to (YONDER-429): every
+    language with a phrasebook, by name. The same list the web's picker offers
+    and the edit checks against. A finding's current choice is its
+    `data.languages[].code`."""
+    from discover import langdata
+    from discover.resolvers.language import supported_languages
+    return [LanguageOptionOut(code=c, name=n)
+            for c, n in supported_languages(langdata.phrasebook(session))]
+
+
 class LockIn(BaseModel):
     locked: bool = True
 
