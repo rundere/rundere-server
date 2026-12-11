@@ -43,6 +43,7 @@ def current() -> list[str]:
         "review_state",        # review items carry `state` (ignored included); GET /review?trip= (YONDER-426)
         "review_can_edit",     # review items carry `can_edit`; view-only ones offer no action or editable field (YONDER-427)
         "traveller_marks",     # every list of people carries kind + has_account, ordered you, logins, guests (YONDER-428)
+        "discover_languages",  # GET /discover/languages: what a language finding can be edited to (YONDER-429)
     ]
     if account_deletion.available():
         names.append("account_delete")     # the web Delete page exists (D-242)

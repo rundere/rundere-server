@@ -122,6 +122,20 @@ def test_findings_say_how_they_are_edited(world):
     assert kinds["weather"] == ("body", False)
 
 
+def test_the_language_list_is_what_an_edit_accepts(world):
+    """YONDER-429: the apps' picker for a language finding is the vetted list
+    the PATCH checks against, by name, and needs a sign-in."""
+    ids, h = world
+    from discover import langdata
+    from discover.resolvers.language import supported_languages
+    got = client.get("/api/v1/discover/languages", headers=h["ana"]).json()
+    with SessionLocal() as s:
+        assert [(o["code"], o["name"]) for o in got] == supported_languages(
+            langdata.phrasebook(s))
+    assert got and [o["name"] for o in got] == sorted(o["name"] for o in got)
+    assert client.get("/api/v1/discover/languages").status_code == 401
+
+
 def test_editing_a_lockable_finding_locks_it(world):
     ids, h = world
     r = client.patch(f"{T}/{ids['trip']}/findings/{ids['plugs']}", headers=h["ana"],
