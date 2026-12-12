@@ -99,6 +99,36 @@ def test_support_access_lets_an_admin_view_trips_and_inbox_but_not_the_journal(w
     assert client.get(f"/api/v1/journal/{world['note']}", headers=h).status_code == 404
 
 
+def test_an_admins_lists_are_their_own_unless_they_ask(world):
+    """D-267: support access lets an admin open her trip and capture, but they
+    stay out of the admin's own Inbox, Home and trips list. The trips page
+    offers a toggle while her access is live, and the trip's Inbox link still
+    lists what waits on it."""
+    h = _h(world["admin"])
+    with SessionLocal() as s:                   # her capture, filed to her trip
+        s.get(TravelItem, world["cap"]).trip_id = world["trip"]
+        s.commit()
+    inbox = client.get("/api/v1/review", headers=h).json()["items"]
+    assert world["cap"] not in {i["id"] for i in inbox}
+    on_trip = client.get(f"/api/v1/review?trip={world['trip']}", headers=h).json()["items"]
+    assert world["cap"] in {i["id"] for i in on_trip}
+    assert "SA Her Trip" not in client.get("/", headers=h).text
+    page = client.get("/trips", headers=h).text
+    assert "SA Her Trip" not in page and "Shared with me for support" in page
+    shown = client.get("/trips/list?support=true", headers=h).text
+    assert "SA Her Trip" in shown and "Shared for support · view only" in shown
+    api = {t["id"] for t in client.get("/api/v1/trips", headers=h).json()}
+    assert world["trip"] not in api
+    api = {t["id"] for t in client.get("/api/v1/trips?support=true", headers=h).json()}
+    assert world["trip"] in api
+    # Once she turns it off, asking for support trips adds nothing of hers.
+    _set(world["sis"], share_with_admins=False)
+    assert "SA Her Trip" not in client.get("/trips/list?support=true", headers=h).text
+    # Her own lists are unchanged.
+    mine = {t["id"] for t in client.get("/api/v1/trips", headers=_h(world["sis"])).json()}
+    assert world["trip"] in mine
+
+
 def test_support_access_refuses_every_write(world):
     h = _h(world["admin"])
     # web: trip edit, activity delete, capture actions
