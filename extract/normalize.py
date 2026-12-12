@@ -123,7 +123,27 @@ def normalize_payload(payload: dict) -> dict:
     return p
 
 
+def price_from_cost(payload: dict) -> dict:
+    """A fresh extraction that printed a price as `cost` but left `payment` null
+    gets `payment.total` from it (D-266, YONDER-430). The schema says `cost` is
+    the total (D-263), yet a local model on NEXT set `cost` and left `payment`
+    null on every leg of a priced confirmation, so the booking logged no costs.
+    Only the total: whether it was paid isn't known from `cost` alone."""
+    cost = payload.get("cost")
+    if payload.get("payment") or not isinstance(cost, dict):
+        return payload
+    if cost.get("amount") is None or not cost.get("currency"):
+        return payload
+    out = dict(payload)
+    out["payment"] = {"total": {"amount": cost["amount"], "currency": cost["currency"]},
+                      "paid": None, "due": None, "due_date": None}
+    return out
+
+
 def normalize_batch(batch: dict) -> dict:
+    """A fresh LLM batch. Runs once, at extraction: re-resolving a stored
+    capture uses normalize_payload alone, so a capture from before schema 1.5.0
+    keeps its bare `cost` and logs nothing (D-263)."""
     out = dict(batch)
-    out["items"] = [normalize_payload(i) for i in batch.get("items", [])]
+    out["items"] = [price_from_cost(normalize_payload(i)) for i in batch.get("items", [])]
     return out

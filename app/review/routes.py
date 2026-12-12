@@ -441,6 +441,16 @@ def _trip_name(item: TravelItem) -> str | None:
 _COLLECTION_CODES = {"no_collection_match", "ambiguous_collection", "collection_not_selected"}
 
 
+def _costs_split(item: TravelItem, payload: dict) -> tuple[int, int] | None:
+    """This flight's share of a fare its booking's flights all print (D-266)."""
+    from sqlalchemy.orm import object_session
+    from app import booking_costs
+    session = object_session(item)
+    if session is None or item.item_type != "flight" or not booking_costs.amounts(payload):
+        return None
+    return booking_costs.split_of(session, item, payload)
+
+
 def _view(item: TravelItem) -> dict:
     payload = (item.extraction or {}).get("payload") or {}
     resolution = item.resolution or {}
@@ -526,7 +536,8 @@ def _view(item: TravelItem) -> dict:
         "blocked": bucket == "attention" and resolve_state != "ok",
         "writes": sm.write_preview(payload, resolution, item.revision,
                                    trip_name=_trip_name(item),
-                                   costs_off=bool((item.review or {}).get("costs_off"))),
+                                   costs_off=bool((item.review or {}).get("costs_off")),
+                                   costs_split=_costs_split(item, payload)),
         "payload": payload,
         "source": item.source or {},
     }

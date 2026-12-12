@@ -527,6 +527,25 @@ def test_normalize_drops_malformed_country():
     assert normalize_place({"raw": "X", "country": "usa"}, is_airport=False).get("country") is None
     assert normalize_place({"raw": "X", "country": "us"}, is_airport=False)["country"] == "US"
 
+def test_a_fresh_extraction_with_only_a_cost_gets_its_total():
+    """D-266: a local model set `cost` and left `payment` null on a priced
+    confirmation, so nothing reached Costs. A fresh batch takes the total from
+    `cost`; re-resolving a stored capture (normalize_payload) doesn't, so a
+    capture from before schema 1.5.0 still logs nothing (D-263)."""
+    from extract.normalize import normalize_batch, normalize_payload
+    stay = {"item_type": "lodging", "booking_status": "confirmed",
+            "cost": {"amount": 212.4, "currency": "CAD"}, "payment": None}
+    out = normalize_batch({"items": [stay]})["items"][0]
+    assert out["payment"] == {"total": {"amount": 212.4, "currency": "CAD"},
+                              "paid": None, "due": None, "due_date": None}
+    assert normalize_payload(stay)["payment"] is None
+    printed = {**stay, "payment": {"total": None, "paid": {"amount": 50, "currency": "CAD"},
+                                   "due": None, "due_date": None}}
+    assert normalize_batch({"items": [printed]})["items"][0]["payment"] == printed["payment"]
+    no_currency = {**stay, "cost": {"amount": 212.4, "currency": None}}
+    assert normalize_batch({"items": [no_currency]})["items"][0]["payment"] is None
+
+
 # ---------------------------------------------------------------- llm (mocked)
 
 VALID_BATCH = {"items": [{"item_type": "event", "booking_status": "confirmed",

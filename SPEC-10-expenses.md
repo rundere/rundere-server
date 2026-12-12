@@ -176,7 +176,8 @@ people up and make the trip's actual cost.
   - **One booking, one set of costs.** Costs are keyed to the booking within
     the trip (its booking reference, else its booking group, else its item key).
     So:
-    - a two-leg flight logs its fare once, linked to the first leg;
+    - a two-leg flight logs its fare once, linked to the first leg (amended
+      by D-266: a fare every leg prints is split between the flights);
     - re-logging changes nothing;
     - an amended or re-sent confirmation (which revises the same timeline
       item) updates the amounts and due date it logged; the title stays as
@@ -192,6 +193,35 @@ people up and make the trip's actual cost.
     stays deleted. The logging result says so.
   - **A cancellation removes the timeline item and leaves the costs, unlinked.**
     Refunds are entered by hand.
+- **D-266 — A price printed only as `cost` counts, and one fare is split
+  between its flights (YONDER-430; owner, 2026-12-11). Amends D-263.**
+  - **A fresh extraction's `cost` gives its total.** On NEXT, a local model
+    set `cost` and left `payment` null on every item of a priced
+    confirmation, so the booking logged no costs. When a new extraction has a
+    full `cost` (an amount and a currency) and no `payment`, the total is taken
+    from `cost` (D-263 already says `cost` is the total). Only the total: paid
+    and due stay empty. This runs once, when the capture is extracted, so a
+    stored capture from before schema 1.5.0 keeps its bare `cost` and still
+    logs nothing. Nothing reaches Costs until a person approves it, and the
+    review shows the amount.
+  - **One fare on every flight is split between them.** When a booking's
+    flights all print the same price, the price isn't broken out per flight.
+    Each flight then logs an equal share:
+    - its own Plan line, and an Actual for its share of what was paid;
+    - linked to its own timeline item;
+    - with the rounding remainder on the first flight, so the shares add up to
+      the printed fare.
+
+    The flights are the owner's flights on the same booking (reference, else
+    booking group) that print that price. Each flight counts once, across
+    captures, trips and review states, so the order they're logged in never
+    changes the split. The owner accepts that an equal split isn't the real
+    per-flight fare; it keeps each flight's cost on the trip it belongs to.
+    The review and the logging preview show the share and the whole fare.
+  - **Unchanged:** flights printing different prices, and a flight and a
+    hotel under one reference, keep D-263's rule: the first item's costs
+    stand and the others add none. A booking already logged whole (before
+    D-266, or before its other flights were captured) stays whole.
 - **D-195 — One dated rate table per trip; costs keep their rate
   (YONDER-237; owner, 2026-10-13).** *"Shared context of a Trip is the
   important aspect. Rates change rapidly and should be consistent for the

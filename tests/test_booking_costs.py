@@ -189,7 +189,47 @@ def test_foreign_currency_converts_through_the_trip_rate_table(w, monkeypatch):
     assert plan.rate == "1.5"
 
 
-def test_two_legs_of_one_booking_log_the_fare_once(w):
+def _captured(w, payload, *, key, owner="u_pat"):
+    """A leg captured but not logged yet, as when one email carries both legs."""
+    with SessionLocal() as s:
+        s.add(TravelItem(item_type=payload["item_type"], schema_version="1.5.0",
+                         owner_id=w[owner], trip_id=w["trip"], canonical_key=key,
+                         source={"type": "gmail", "ref": "bc", "received_at": NOW},
+                         extraction={"extractor": "llm", "payload": payload},
+                         review={"action_taken": "approved"}))
+        s.commit()
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_one_fare_on_every_flight_is_split_between_them(w, order):
+    """D-266: the fare isn't broken out per flight, so each flight takes an
+    equal share, logged with its own timeline item; the first flight takes the
+    rounding cent, whichever leg is logged first."""
+    fare = _pay(total=EUR(980.01), paid=EUR(980.01))
+    legs = [(_leg("BCSP44", "500", "LIS", "FAO", "2027-03-17T08:00", fare), "bc-sp1"),
+            (_leg("BCSP44", "501", "FAO", "LIS", "2027-03-24T18:00", fare), "bc-sp2")]
+    for payload, key in legs:
+        _captured(w, payload, key=key)
+    rows = {}
+    for i in order:
+        rows[i] = _log(w, legs[i][0], key=legs[i][1])[1]
+    assert rows[0]["operation"] == rows[1]["operation"] == "create"
+    assert "its share of EUR 980.01 across 2 flights" in rows[0]["text"]
+    plan, paid, _, _ = _costs(w)
+    with SessionLocal() as s:
+        act = {a.source_item_key: a.id for a in s.query(TripActivity).filter_by(trip_id=w["trip"])}
+    by_act = {b.activity_id: b.amount for b in plan}
+    assert by_act == {act["bc-sp1"]: "490.01", act["bc-sp2"]: "490"}
+    assert sorted(e.amount for e in paid) == ["490", "490.01"]
+    assert {e.budget_item_id for e in paid} == {b.id for b in plan}
+    # Logging a leg again changes nothing.
+    _, again = _log(w, legs[0][0], key="bc-sp1")
+    assert again["operation"] == "skip" and len(_costs(w)[0]) == 2
+
+
+def test_a_booking_logged_whole_stays_whole(w):
+    """A leg logged before its booking's other flights were captured (or before
+    D-266) logged the whole fare: the later flights add nothing to it."""
     fare = _pay(total=EUR(980), paid=EUR(980))
     _, first = _log(w, _leg("BCRT22", "300", "LIS", "FAO", "2027-03-17T08:00", fare),
                     key="bc-leg1")

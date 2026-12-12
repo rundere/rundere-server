@@ -119,7 +119,8 @@ _TARGET_LABEL = {
 
 def write_preview(item_payload: dict, resolution: dict,
                   revision: dict | None = None, *, trip_name: str | None = None,
-                  costs_off: bool = False) -> list[dict]:
+                  costs_off: bool = False,
+                  costs_split: tuple[int, int] | None = None) -> list[dict]:
     """What logging this will actually do, including what it will NOT do.
 
     Suppressed places are listed explicitly and struck through: the system
@@ -165,7 +166,9 @@ def write_preview(item_payload: dict, resolution: dict,
                             "text": f"{verb} {headline(item_payload)} on your Run·dere trip"})
                 # D-263: its price, unless the reviewer switched costs off.
                 from app import booking_costs
-                costs = None if costs_off else booking_costs.describe(item_payload)
+                # A fare shared by several flights shows this one's share (D-266).
+                costs = None if costs_off else booking_costs.describe(item_payload,
+                                                                     split=costs_split)
                 if costs:
                     out.append({"system": "Run·dere", "state": "new", "text": costs})
             continue
