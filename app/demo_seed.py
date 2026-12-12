@@ -522,16 +522,21 @@ def _demo_user(session: Session):
 
 def _travellers(session: Session, user) -> dict:
     """Jane (the demo login's own traveller) and Sam (a guest with no login),
-    both British and based in London."""
+    both British and based in London. Both belong to the demo login (D-265):
+    found among its own people, else an ownerless pair from a seed before 5.1
+    is claimed, never someone else's traveller who happens to share a name."""
     from app.models import TravelerIdentity
     out = {}
+    q = session.query(TravelerIdentity)
     for key, name, kind in _PEOPLE:
-        t = session.query(TravelerIdentity).filter_by(display_name=name).one_or_none()
+        t = (q.filter_by(display_name=name, owner_id=user.id).one_or_none()
+             or q.filter_by(display_name=name, owner_id=None).first())
         if t is None:
             t = TravelerIdentity(display_name=name, kind=kind, nationality="GB",
                                  base_currency="GBP", timezone="Europe/London")
             session.add(t)
-            session.flush()
+        t.owner_id = user.id
+        session.flush()
         out[key] = t.id
     user.traveler_id = out["jane"]
     # The home profile the demo shows off: Jane lives within 10 km of central
@@ -708,7 +713,7 @@ def _seed_places(session, user, trips, today):
                               api_v1.SavedPlaceFileIn())
 
 
-def _ld_page(doc: dict) -> str:
+def _ld_page(doc: dict | list) -> str:
     return (f'<html><head><script type="application/ld+json">{json.dumps(doc)}</script>'
             "</head><body>Your booking (Run·dere demo sample).</body></html>")
 
@@ -751,25 +756,36 @@ def _email_payload(subject: str, html: str | None = None, ics: str | None = None
 def _seed_captures(session, user, today):
     """Six bookings for a trip that isn't planned yet (Tokyo), through the real
     capture pipeline and left waiting in Review. Each channel is deterministic,
-    so none needs AI: web pages with JSON-LD (a flight, a hotel, an event), a
+    so none needs AI: web pages with JSON-LD (a return flight, a hotel, an event), a
     forwarded email with JSON-LD (a train), a forwarded email carrying an .ics
-    invite (a dinner) and a Google Calendar event (a walking tour). Nothing new is
-    a flight: the rail operator and every venue are fictional."""
+    invite (a dinner) and a Google Calendar event (a walking tour). The rail
+    operator and every venue are fictional."""
     from app.capture import _queue_web
     from app.models import IngestBatch
     from app.processing import process_batch
     dep = today + timedelta(days=90)
     day = lambda n: (dep + timedelta(days=n)).isoformat()
+    ba = {"@type": "Airline", "name": "British Airways", "iataCode": "BA"}
     docs = [
-        {"@context": "https://schema.org", "@type": "FlightReservation",
-         "reservationNumber": "DEMO-TK9", "underName": {"@type": "Person", "name": "Jane Doe"},
-         "reservationFor": {"@type": "Flight", "flightNumber": "BA5",
-                            "airline": {"@type": "Airline", "name": "British Airways",
-                                        "iataCode": "BA"},
-                            "departureAirport": {"@type": "Airport", "iataCode": "LHR"},
-                            "departureTime": f"{dep.isoformat()}T19:15:00+01:00",
-                            "arrivalAirport": {"@type": "Airport", "iataCode": "HND"},
-                            "arrivalTime": f"{day(1)}T17:20:00+09:00"}},
+        # A return flight on one page, one fare printed on both legs: the
+        # Inbox shows each flight's share of it (D-266). From home and back, it
+        # is ready to start a "Japan" trip; the other bookings wait for one.
+        [{"@context": "https://schema.org", "@type": "FlightReservation",
+          "reservationNumber": "DEMO-TK9", "underName": {"@type": "Person", "name": "Jane Doe"},
+          "reservationFor": {"@type": "Flight", "flightNumber": "BA5", "airline": ba,
+                             "departureAirport": {"@type": "Airport", "iataCode": "LHR"},
+                             "departureTime": f"{dep.isoformat()}T19:15:00+01:00",
+                             "arrivalAirport": {"@type": "Airport", "iataCode": "HND"},
+                             "arrivalTime": f"{day(1)}T17:20:00+09:00"},
+          "totalPrice": "1240.00", "priceCurrency": "GBP"},
+         {"@context": "https://schema.org", "@type": "FlightReservation",
+          "reservationNumber": "DEMO-TK9", "underName": {"@type": "Person", "name": "Jane Doe"},
+          "reservationFor": {"@type": "Flight", "flightNumber": "BA8", "airline": ba,
+                             "departureAirport": {"@type": "Airport", "iataCode": "HND"},
+                             "departureTime": f"{day(6)}T11:35:00+09:00",
+                             "arrivalAirport": {"@type": "Airport", "iataCode": "LHR"},
+                             "arrivalTime": f"{day(6)}T16:10:00+00:00"},
+          "totalPrice": "1240.00", "priceCurrency": "GBP"}],
         {"@context": "https://schema.org", "@type": "LodgingReservation",
          "reservationNumber": "DEMO-TH4", "underName": {"@type": "Person", "name": "Jane Doe"},
          "reservationFor": {"@type": "LodgingBusiness", "name": "Shinjuku Hotel (sample)",

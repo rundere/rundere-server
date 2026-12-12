@@ -93,8 +93,8 @@ if DEPS:
             assert s.query(m.JournalEntry).filter_by(owner_id=uid).count() == 4
             caps = s.query(m.TravelItem).filter_by(owner_id=uid).all()
             assert sorted(c.item_type for c in caps) == [
-                "event", "event", "event", "event", "event", "flight", "ground_transport",
-                "lodging"]
+                "event", "event", "event", "event", "event", "flight", "flight",
+                "ground_transport", "lodging"]
             # The drive from Paris to Nice carries its route line, no router needed.
             drive = next(a for a in s.query(m.TripActivity).filter_by(trip_id=france.id)
                          if a.type == "drive")
@@ -139,14 +139,14 @@ if DEPS:
             assert sorted(j.entry_date for j in s.query(m.JournalEntry).filter_by(
                 owner_id=uid)) == [shift(v) for v in before_journal]
             # The waiting captures are rebuilt, not doubled.
-            assert s.query(m.TravelItem).filter_by(owner_id=uid).count() == 8
+            assert s.query(m.TravelItem).filter_by(owner_id=uid).count() == 9
             assert s.query(m.IngestBatch).filter_by(user_id=uid).count() == 8
             # Again the same day: nothing to do.
             assert demo_seed.roll(s, later) == {"rolled": 0}
 
     def test_the_seed_captures_come_from_several_channels_and_stay_fictional(seeded):
         # YONDER-391: web, forwarded email (JSON-LD and .ics) and Calendar captures,
-        # all read without AI, and no new flight.
+        # all read without AI; the one flight booking is a return (D-266).
         _, uid = seeded
         with SessionLocal() as s:
             batches = s.query(m.IngestBatch).filter_by(user_id=uid).all()
@@ -155,7 +155,7 @@ if DEPS:
             items = s.query(m.TravelItem).filter_by(owner_id=uid).all()
             assert {i.extraction["extractor"] for i in items} == {"jsonld", "ical", "gcal"}
             assert all(i.status["extract"] == "ok" for i in items)
-            assert [i.item_type for i in items].count("flight") == 1
+            assert [i.item_type for i in items].count("flight") == 2
             refs = {i.extraction["payload"].get("booking_reference") for i in items}
             assert {"DEMO-TK9", "DEMO-TH4", "DEMO-EV7", "DEMO-RL2"} <= refs
             # Seeding again without --replace, or rolling the same day, adds nothing.
@@ -237,7 +237,20 @@ if DEPS:
             assert items["DEMO-OP5"].trip_id == france.id
         h = _bearer(uid)
         rv = client.get("/api/v1/review", headers=h).json()
-        assert (rv["counts"]["waiting"], rv["counts"]["ready"], rv["counts"]["all"]) == (6, 1, 8)
+        # The return flight is ready and would start a Japan trip; the other
+        # Tokyo bookings wait for one.
+        assert (rv["counts"]["waiting"], rv["counts"]["ready"], rv["counts"]["all"]) == (5, 3, 9)
+        # The demo's own people (D-265), and one fare on both flights, shown as
+        # each flight's share (D-266).
+        with SessionLocal() as s:
+            assert {t.owner_id for t in s.query(m.TravelerIdentity).filter(
+                m.TravelerIdentity.display_name.in_(demo_seed._PEOPLE_NAMES))} == {uid}
+            legs = [i.id for i in s.query(m.TravelItem).filter_by(owner_id=uid,
+                                                                    item_type="flight")]
+        for iid in legs:
+            writes = [w["text"] for w in client.get(f"/api/v1/review/{iid}",
+                                                    headers=h).json()["writes"]]
+            assert any("its share of GBP 1,240.00 across 2 flights" in w for w in writes), writes
         costs = {}
         for ref in ("DEMO-TH4", "DEMO-OP5"):
             with SessionLocal() as s:
