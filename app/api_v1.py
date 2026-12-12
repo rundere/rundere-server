@@ -1033,7 +1033,8 @@ def api_dashboard(now: Annotated[str | None, Query(
     # time zone; else the server's (D-172, D-187).
     now = now or nextup.now_key(clock.now_for(session, user))
     today = now[:10]
-    trips = session.query(Trip).filter(scope.trip_filter(session, user)).all()
+    # The viewer's own trips: never one seen only through support (D-267).
+    trips = session.query(Trip).filter(scope.trip_filter(session, user, support=False)).all()
     # A trip whose last day's timeline is done is over already (D-255).
     statuses = nextup.trip_statuses(session, trips, now, user)
     nxt = _next_trip(trips, today, statuses)
@@ -1067,8 +1068,12 @@ def api_dashboard(now: Annotated[str | None, Query(
 
 
 @router.get("/trips", response_model=list[TripSummary])
-def api_trips(user=Depends(authn.current_user), session: Session = Depends(get_session)):
-    trips = (session.query(Trip).filter(scope.trip_filter(session, user))
+def api_trips(support: bool = False, user=Depends(authn.current_user),
+              session: Session = Depends(get_session)):
+    """Your trips. `support=true` (admins) adds the trips of people who let
+    admins look (support access, D-211), which stay out of the list otherwise
+    (D-267); each still opens by id either way."""
+    trips = (session.query(Trip).filter(scope.trip_filter(session, user, support=support))
              .order_by(Trip.start_date.desc()).all())
     return [_trip_summary(session, t, user) for t in trips]
 
@@ -1108,9 +1113,11 @@ def api_review(bucket: str = "all", trip: str | None = None,
     "waiting in Inbox" link does on the web: ignored ones are left out there,
     since that view is about what's still to do (YONDER-426)."""
     from app.review.routes import _all_views, _counts, _to_process
-    views = _all_views(session, user)
     if trip:
         scope.require_trip(session, user, trip)
+    # Your own captures; someone's under support access only on their trip (D-267).
+    views = _all_views(session, user, trip)
+    if trip:
         views = [v for v in views if v["trip_id"] == trip and v["state"] != "ignored"]
     counts = _counts(views)
     shown = views if bucket == "all" else [v for v in views if v["bucket"] == bucket]
