@@ -272,6 +272,25 @@ def test_write_preview_names_the_trip_it_files_into():
                for p in prev3)
 
 
+def test_without_adventurelog_the_trip_line_is_run_deres():
+    """A person with no AdventureLog connected (D-150, D-192) saw "AdventureLog ·
+    Files into trip …" on a round trip that starts a Run·dere trip. The trip
+    line is Run·dere's, and names the trip it starts or files into."""
+    if not DEPS:
+        return
+    from app.review import summary as sm
+    base = {"collection_action": "created", "collection_name": "Iceland — May 2027",
+            "integrations": [], "mint_yonder_trip": True, "targets": ["yonder.activity"]}
+    for extra, want in (({"is_minter": True}, ("new", "New trip “Iceland — May 2027”")),
+                        ({"is_minter": False},
+                         ("ref", "Files into new trip “Iceland — May 2027”")),
+                        ({"mint_yonder_trip": False, "collection_action": "matched_exact"},
+                         ("ref", "Files into trip “Iceland — May 2027”"))):
+        prev = sm.write_preview({"item_type": "flight", "flight": {}}, {**base, **extra})
+        assert not any(p["system"] == "AdventureLog" for p in prev), prev
+        assert ("Run·dere", *want) in [(p["system"], p["state"], p["text"]) for p in prev]
+
+
 def test_write_preview_reflects_update_and_cancel():
     """D-57: the preview must show an update as 'Update …' (revised in place) and
     a cancellation as 'Cancel flight …' / 'Mark cancelled …', not as a create."""
