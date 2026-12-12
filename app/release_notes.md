@@ -17,7 +17,7 @@ How to write a section (the release PR does this; RELEASING.md):
 Run·dere was called Yonder until 4.4.0, so older notes use that name.
 -->
 
-## 5.1.1
+## 5.1.1 — 2026-12-12
 
 ### For everyone
 - **The Inbox no longer mentions AdventureLog if you don't use it.** A booking that starts or joins a trip now names that Run·dere trip.
