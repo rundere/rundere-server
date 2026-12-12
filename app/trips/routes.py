@@ -192,15 +192,24 @@ def _trip_display(t: Trip, activities=(), today: str | None = None, packing=None
     }
 
 
-def _list_context(session: Session, q: str, status: str, user=None) -> dict:
+def _list_context(session: Session, q: str, status: str, user=None,
+                  support: bool = False) -> dict:
     from app import clock
     from app.trips import nextup
     now = nextup.now_key(clock.now_for(session, user))  # the viewer's own clock (D-187)
     today = now[:10]
     tab = "past" if status == "past" else "upcoming"   # always default: Upcoming
     # Phase 2: only trips the user may see (own + open + shared); no-op when
-    # auth is off or the user is admin.
-    trips = session.query(Trip).filter(scope.trip_filter(session, user)).all()
+    # auth is off. An admin's list is their own; the trips of people who let
+    # admins look (support access, D-211) join it only when the toggle is on
+    # (D-267), and the toggle is offered only while someone's access is live.
+    from sqlalchemy import exists
+    from app.models import User as _User
+    support_offer = bool(user is not None and scope.is_admin(user) and session.query(
+        exists().where(_User.id.in_(scope.sharing_owner_ids()),
+                       _User.id != user.id)).scalar())
+    support = support and support_offer
+    trips = session.query(Trip).filter(scope.trip_filter(session, user, support=support)).all()
     total = len(trips)
     ql = q.lower().strip()
     if ql:
@@ -228,6 +237,7 @@ def _list_context(session: Session, q: str, status: str, user=None) -> dict:
         # The card's pencil only where the edit would be accepted: not a
         # view-only share (D-122), not a demo server (D-198, YONDER-261).
         d["can_edit"] = scope.can_edit_trip(session, user, t)
+        d["by_support"] = support and scope._trip_by_support(session, user, t)
         return d
 
     groups = []
@@ -258,6 +268,7 @@ def _list_context(session: Session, q: str, status: str, user=None) -> dict:
         "has_any": total > 0,
         "search_no_results": total > 0 and not groups,
         "q": q, "status": tab,
+        "support_offer": support_offer, "support": support,
         "tabs": [{"key": k, "label": l, "count": len(in_tab[k]), "active": k == tab}
                  for k, l in TRIP_TABS],
         # When a search misses in this tab but hits in the other, say so.
@@ -832,17 +843,20 @@ def _refresh() -> HTMLResponse:
 
 @router.get("", response_class=HTMLResponse)
 @router.get("/", response_class=HTMLResponse)
-def index(request: Request, q: str = "", status: str = "upcoming",
+def index(request: Request, q: str = "", status: str = "upcoming", support: bool = False,
           session: Session = Depends(get_session)):
-    ctx = {"request": request, **_list_context(session, q, status, scope.user_of(request))}
+    ctx = {"request": request,
+           **_list_context(session, q, status, scope.user_of(request), support)}
     return templates.TemplateResponse(request, "list.html", ctx)
 
 
 @router.get("/list", response_class=HTMLResponse)
 def list_partial(request: Request, q: str = "", status: str = "upcoming",
-                 session: Session = Depends(get_session)):
-    """Tabs + groups fragment for the live search and the Upcoming/Past tabs."""
-    ctx = {"request": request, **_list_context(session, q, status, scope.user_of(request))}
+                 support: bool = False, session: Session = Depends(get_session)):
+    """Tabs + groups fragment for the live search, the Upcoming/Past tabs and
+    an admin's support toggle (D-267)."""
+    ctx = {"request": request,
+           **_list_context(session, q, status, scope.user_of(request), support)}
     return templates.TemplateResponse(request, "_groups.html", ctx)
 
 

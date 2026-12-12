@@ -45,6 +45,7 @@ def current() -> list[str]:
         "traveller_marks",     # every list of people carries kind + has_account, ordered you, logins, guests (YONDER-428)
         "discover_languages",  # GET /discover/languages: what a language finding can be edited to (YONDER-429)
         "traveller_scope",     # every list of people offers only your own people; travellers have owners (D-265)
+        "admin_own_lists",     # an admin's lists are their own; GET /trips?support=true adds support-access trips (D-267)
     ]
     if account_deletion.available():
         names.append("account_delete")     # the web Delete page exists (D-242)

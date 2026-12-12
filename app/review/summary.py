@@ -145,10 +145,23 @@ def write_preview(item_payload: dict, resolution: dict,
     # operator cannot tell WHICH trip it landed in (the whole point of review).
     # Only a minting flight creates one, shown as "New trip" in the loop below;
     # saying "New trip" for a match would signal a broken D-04.
+    # AdventureLog lines only for people who have it connected (D-150, D-192).
+    # Items resolved before `integrations` was recorded keep the old wording.
+    al_on = "adventurelog" in resolution.get("integrations", ["adventurelog"])
     if has_collection and not minting_here:
-        out.append({"system": "AdventureLog", "state": "ref",
-                    "text": (f"Files into trip “{coll_name}”" if coll_name
-                             else "Files into existing trip")})
+        if al_on:
+            out.append({"system": "AdventureLog", "state": "ref",
+                        "text": (f"Files into trip “{coll_name}”" if coll_name
+                                 else "Files into existing trip")})
+        elif coll_name:
+            # Without AdventureLog the trip is Run·dere's own: a round trip
+            # starts one, its other legs and stays file into it, or it's a
+            # trip that already exists.
+            mint, minter = resolution.get("mint_yonder_trip"), resolution.get("is_minter")
+            out.append({"system": "Run·dere", "state": "new" if mint and minter else "ref",
+                        "text": (f"New trip “{coll_name}”" if mint and minter
+                                 else f"Files into new trip “{coll_name}”" if mint
+                                 else f"Files into trip “{coll_name}”")})
 
     for target in targets:
         system, label = _TARGET_LABEL.get(target, ("", target))
@@ -204,9 +217,6 @@ def write_preview(item_payload: dict, resolution: dict,
             text = "Location · " + ", ".join(n for n in names if n != "?") if names else label
         out.append({"system": system, "text": text, "state": "new"})
 
-    # AdventureLog lines only for people who have it connected (D-150, D-192).
-    # Items resolved before `integrations` was recorded keep the old wording.
-    al_on = "adventurelog" in resolution.get("integrations", ["adventurelog"])
     if al_on:
         for p in _suppressed_places(item_payload):
             out.append({"system": "AdventureLog",

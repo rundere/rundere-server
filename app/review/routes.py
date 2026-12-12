@@ -543,11 +543,17 @@ def _view(item: TravelItem) -> dict:
     }
 
 
-def _all_views(session: Session, user=None) -> list[dict]:
-    # Phase 2 (D-120): the review queue is per-submitter — a user sees their own
-    # captures + open ones. No-op when auth is off or the user is admin.
+def _all_views(session: Session, user=None, trip_id: str | None = None) -> list[dict]:
+    """The Inbox (D-120): the person's own captures, and for an admin the
+    ownerless ones. Captures an admin may view under someone's support access
+    stay out of it (D-267), except on that person's trip: a trip's "waiting in
+    Inbox" link (`trip_id`, a trip the caller can view) lists its captures."""
+    from sqlalchemy import or_
     from app import scope
-    items = (session.query(TravelItem).filter(scope.capture_filter(user))
+    cond = scope.capture_filter(user, support=False)
+    if trip_id:
+        cond = or_(cond, scope.capture_filter(user) & (TravelItem.trip_id == trip_id))
+    items = (session.query(TravelItem).filter(cond)
              .order_by(TravelItem.created_at.desc()).all())
     return [_view(i) for i in items]
 
@@ -572,7 +578,6 @@ def review_moved(request: Request):
 @inbox_router.get("/inbox", response_class=HTMLResponse)
 def queue(request: Request, bucket: str = "attention", trip: str | None = None,
           session: Session = Depends(get_session)):
-    views = _all_views(session, scope.user_of(request))
     trip_name = None
     if trip:
         # D-200: a trip's "waiting in Inbox" link narrows the Inbox to that trip;
@@ -582,9 +587,11 @@ def queue(request: Request, bucket: str = "attention", trip: str | None = None,
             trip = None
         else:
             trip_name = t.name
-            # A trip's link is about what's still to do there, so ignored
-            # captures stay out of it; the plain All view still lists them.
-            views = [v for v in views if v["trip_id"] == trip and v["state"] != "ignored"]
+    views = _all_views(session, scope.user_of(request), trip)
+    if trip:
+        # A trip's link is about what's still to do there, so ignored
+        # captures stay out of it; the plain All view still lists them.
+        views = [v for v in views if v["trip_id"] == trip and v["state"] != "ignored"]
     shown = views if bucket == "all" else [v for v in views if v["bucket"] == bucket]
     return templates.TemplateResponse(request, "queue.html", {
         "items": shown, "counts": _counts(views),
@@ -600,22 +607,22 @@ WAITING_BUCKETS = ("attention", "waiting", "ready", "staged")
 def waiting_for_trip(session: Session, user, trip_id: str) -> int:
     """How many of the viewer's captures filed to this trip are still in the Inbox
     (D-200): the trip header's "N waiting in Inbox"."""
-    items = (session.query(TravelItem).filter(scope.capture_filter(user),
-                                              TravelItem.trip_id == trip_id).all())
-    return sum(1 for i in items if _view(i)["bucket"] in WAITING_BUCKETS)
+    return sum(1 for v in _all_views(session, user, trip_id)
+               if v["trip_id"] == trip_id and v["bucket"] in WAITING_BUCKETS)
 
 
 def _to_process(session: Session, user=None) -> int:
     """How much the "Process new captures" button has to do for this user:
     captured emails not extracted yet (batches still `received`) plus extracted
     items not resolved yet (resolve `pending`, which sit in no funnel stage).
-    Scoped like the queue: own captures (admin: + ownerless and sharing users'; auth-off: all)."""
+    Scoped like the queue: own captures (admin: + ownerless; auth-off: all), never
+    someone else's under support access (D-267)."""
     from app.models import IngestBatch
     q = session.query(IngestBatch).filter(IngestBatch.status == "received")
     if not scope.unrestricted(user):
-        q = q.filter(scope.batch_filter(user))              # own + open (+ sharing, admin)
+        q = q.filter(scope.batch_filter(user, support=False))   # own + open
     pending = sum(1 for i in session.query(TravelItem)
-                  .filter(scope.capture_filter(user)).all()
+                  .filter(scope.capture_filter(user, support=False)).all()
                   if (i.status or {}).get("resolve") == "pending")
     return q.count() + pending
 

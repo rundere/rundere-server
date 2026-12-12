@@ -421,7 +421,7 @@ def _own_batches(session: Session, user, limit: int):
     from app.models import IngestBatch
     q = session.query(IngestBatch)
     if not scope.unrestricted(user):
-        q = q.filter(scope.batch_filter(user))
+        q = q.filter(scope.batch_filter(user, support=False))
     elif settings.auth_required:
         return []
     return q.order_by(IngestBatch.received_at.desc()).limit(limit).all()
