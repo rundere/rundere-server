@@ -713,8 +713,11 @@ if DEPS:
     def test_admin_does_not_see_opted_out_data(client, w):
         tok = _tok(w["admin"])
         names = {t["name"] for t in ok(client, tok, "list_trips")["trips"]}
-        assert "MX Carol" in names                    # carol shares with admins
-        assert "MX Bob Private" not in names          # bob opted out
+        # Carol shares with admins: her trip stays out of the admin's own
+        # list (D-267) but opens; Bob opted out, so his doesn't.
+        assert "MX Carol" not in names and "MX Bob Private" not in names
+        good, _ = call(client, tok, "get_trip", trip_id=w["carols"])
+        assert good
         good, err = call(client, tok, "get_trip", trip_id=w["private"])
         assert not good and "404" in err
         good, err = call(client, tok, "get_journal_entry", entry_id=w["bob_note"])

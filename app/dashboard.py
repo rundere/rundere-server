@@ -233,7 +233,7 @@ def _pipeline_counts(session: Session, user=None) -> dict:
 def _capture_activity(session: Session, today: str, user=None) -> dict:
     q = session.query(IngestBatch)
     if not scope.unrestricted(user):
-        q = q.filter(scope.batch_filter(user))              # own + open (+ sharing, admin)
+        q = q.filter(scope.batch_filter(user, support=False))   # own + open (D-267)
     rows = q.all()
     return {
         "today": sum(1 for b in rows
@@ -252,7 +252,8 @@ def dashboard(request: Request, session: Session = Depends(get_session)):
     # Everything here runs on the viewer's own clock (YONDER-219, D-187).
     now = clock.now_for(session, user)
     today = now.date().isoformat()
-    trips = session.query(Trip).filter(scope.trip_filter(session, user)).all()
+    # Home is the viewer's own: never trips seen only through support (D-267).
+    trips = session.query(Trip).filter(scope.trip_filter(session, user, support=False)).all()
     # Over once the last day's timeline is done, not at midnight (D-255).
     statuses = nextup.trip_statuses(session, trips, nextup.now_key(now), user)
     upcoming_count = sum(1 for t in trips

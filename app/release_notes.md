@@ -17,6 +17,14 @@ How to write a section (the release PR does this; RELEASING.md):
 Run·dere was called Yonder until 4.4.0, so older notes use that name.
 -->
 
+## 5.1.1
+
+### For everyone
+- **The Inbox no longer mentions AdventureLog if you don't use it.** A booking that starts or joins a trip now names that Run·dere trip.
+
+### For admins
+- **Your Inbox, Home and trips list are your own.** Someone who lets admins look (support access) no longer fills them with their trips and captures. Turn on **Shared with me for support** on the Trips page to see those trips, read-only. A trip's "waiting in Inbox" link still shows its captures. The apps can ask for them with `GET /api/v1/trips?support=true`.
+
 ## 5.1.0 — 2026-12-11
 
 ### For everyone

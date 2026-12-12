@@ -1578,6 +1578,28 @@ guides, as MCP skills.
   - *Amended by D-242 (SPEC-13, proposed):* a person will be able to delete their own
     account; admins keep deleting other accounts. SPEC-13 D-241 (built) adds the export
     of a person's own data, which admins don't get for anyone else.
+  - *Amended by D-267:* what an admin may view under support access stays out of the
+    admin's own lists.
+- **D-267 — Support access stays out of an admin's own lists (YONDER-432; owner,
+  2026-12-12).** Amends D-211. In production, another person's captures shared through
+  support access sat in the admin's Inbox among the admin's own and muddied it. *"Keep
+  them out of the inbox."* (built)
+  - *An admin's lists are their own.* The Inbox, its counts and badges, Home, capture
+    history, the journal's trip picker, `GET /api/v1/trips`, `GET /api/v1/review`, the
+    dashboard API and MCP's `list_trips` and `list_review` show the admin's own trips and
+    captures (and the ownerless ones only an admin can clean up), never someone's seen
+    only through support access.
+  - *Support access still works where it's asked for.* Each of that person's trips and
+    captures still opens by link or id, read-only, logged as D-211 says.
+    - On the web trips page, an admin gets a **Shared with me for support** toggle,
+      off by default and offered only while someone's access is live. Turned on, it adds
+      those trips, each marked "Shared for support · view only".
+    - The apps pass `GET /api/v1/trips?support=true`. The `admin_own_lists`
+      capability says the server works this way.
+    - A supported trip's "waiting in Inbox" link (`/inbox?trip=…`, and `?trip=` on the
+      API) lists that trip's captures, so an admin helping someone can see what's stuck.
+  - Unchanged: what support access may view, that it's read-only, and that the
+    server-wide jobs run for everyone (D-211).
 - **D-205 — Legacy machine access is retired (YONDER-292; owner, 2026-10-19).** Every
   credential and endpoint that remains is one to defend, so what the built-in ones replaced
   goes.

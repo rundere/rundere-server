@@ -654,9 +654,14 @@ if DEPS:
         _login(c, "oa-admin")
         v, ch = _pkce()
         at = _exchange(c, cid, _code(c, cid, ch), v).json()["access_token"]
-        names = {t["name"] for t in TestClient(app).get("/api/v1/trips",
-                                                        headers=_bearer(at)).json()}
-        assert "OA Carol Shared" in names and "OA Bob Private" not in names
+        def names(q=""):
+            return {t["name"] for t in TestClient(app).get(f"/api/v1/trips{q}",
+                                                           headers=_bearer(at)).json()}
+        # An admin's own list leaves support-access trips out (D-267); asking
+        # for them adds Carol's, never Bob's, who doesn't share.
+        assert "OA Carol Shared" not in names() and "OA Bob Private" not in names()
+        assert "OA Carol Shared" in names("?support=true")
+        assert "OA Bob Private" not in names("?support=true")
 
     def test_proxy_header_never_honoured_on_machine_endpoints(monkeypatch):
         monkeypatch.setattr(settings, "auth_proxy_header_trust", True)
