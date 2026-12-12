@@ -16,9 +16,11 @@ visibility and the trip's rate table (D-195) apply exactly as for a cost
 entered by hand. Each row carries `source_key` (the booking, plus "#plan" or
 "#paid") and `source_sig` (what was logged), so:
 
-- a two-leg flight, or the same confirmation logged again, finds its costs
-  and adds none; a booking's other legs never rewrite them, even when they
-  print a different price;
+- a two-leg flight whose legs print one fare splits it equally, one Plan
+  line (and Actual) per flight, each logged with its own timeline item
+  (D-266); the same confirmation logged again finds its costs and adds none;
+  a booking's other items never rewrite them, even when they print a
+  different price;
 - an amended confirmation (it updates the same timeline item) updates their
   amounts and due date (the title stays as first logged), unless someone changed them by hand
   (the row no longer matches its sig) or deleted them (an earlier commit on
@@ -33,7 +35,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 
 from sqlalchemy.orm import Session
 
@@ -103,6 +105,78 @@ def booking_key(item: TravelItem, payload: dict) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------- one fare, several flights
+
+def _departs(payload: dict) -> str:
+    f = payload.get("flight") or {}
+    return str(((f.get("departure") or {}).get("time") or {}).get("local") or "")
+
+
+def legs_of(session: Session, item: TravelItem, payload: dict) -> list[str]:
+    """The canonical keys of the flights sharing this flight's fare, in flight
+    order (D-266): the owner's flights on the same booking that print the same
+    price, so the price isn't broken out per flight. Counted across captures,
+    trips and review states, and once per flight (a capture sent twice, or an
+    amended one, is the same flight), so the order things are logged in never
+    changes the split. A single flight, or one with no booking to share, is
+    just itself."""
+    a = amounts(payload)
+    key = booking_key(item, payload)
+    if (payload.get("item_type") != "flight" or not a or not item.canonical_key
+            or not key or key.startswith("item:")):
+        return [item.canonical_key] if item.canonical_key else []
+    q = session.query(TravelItem).filter(TravelItem.item_type == "flight",
+                                         TravelItem.canonical_key.isnot(None))
+    q = q.filter(TravelItem.owner_id == item.owner_id if item.owner_id
+                 else TravelItem.owner_id.is_(None))
+    if key.startswith("group:"):
+        q = q.filter(TravelItem.booking_group_id == item.booking_group_id)
+    fare = (a["total"], a["paid"])
+    legs = {item.canonical_key: _departs(payload)}
+    for other in q.all():
+        p = item_payload(other)
+        if other.canonical_key in legs or p.get("booking_status") == "cancelled":
+            continue
+        b = amounts(p)
+        if b and booking_key(other, p) == key and (b["total"], b["paid"]) == fare:
+            legs[other.canonical_key] = _departs(p)
+    return sorted(legs, key=lambda k: (legs[k], k))
+
+
+def _share(m, i: int, n: int):
+    """Leg i's equal share of n; the first flight takes the rounding remainder,
+    so the shares add up to the printed fare exactly."""
+    if not m:
+        return None
+    amount, cur = m
+    base = (amount / n).quantize(expenses.quantum(cur), rounding=ROUND_DOWN)
+    return (amount - base * (n - 1) if i == 0 else base, cur)
+
+
+def split_of(session: Session, item: TravelItem, payload: dict) -> tuple[int, int] | None:
+    """(this flight's place, how many flights) when its fare is split, else None.
+    A booking logged whole before D-266 stays whole: its other flights find
+    those costs and add none."""
+    legs = legs_of(session, item, payload)
+    if len(legs) < 2 or _logged_whole(session, item.owner_id, booking_key(item, payload)):
+        return None
+    return legs.index(item.canonical_key), len(legs)
+
+
+def _shared(a: dict | None, split: tuple[int, int] | None) -> dict | None:
+    if not a or not split:
+        return a
+    i, n = split
+    return {**a, "total": _share(a["total"], i, n), "paid": _share(a["paid"], i, n)}
+
+
+def _leg_key(key: str, item: TravelItem) -> str:
+    """One flight's own key within its booking, so each leg's share is logged
+    (and amended) with its own timeline item."""
+    h = hashlib.sha256(str(item.canonical_key).encode()).hexdigest()[:12]
+    return f"{key[:177]}@{h}"
+
+
 def title_of(payload: dict) -> str:
     t = payload.get("item_type")
     if t == "flight":
@@ -135,15 +209,20 @@ def _fmt(a: Decimal, cur: str) -> str:
     return f"{cur} {expenses.money(a, cur):,}"
 
 
-def describe(payload: dict, *, update: bool = False) -> str | None:
-    """One line for "what logging this will write"."""
-    a = amounts(payload)
+def describe(payload: dict, *, update: bool = False,
+             split: tuple[int, int] | None = None) -> str | None:
+    """One line for "what logging this will write". A split fare names the
+    whole fare and how many flights share it (D-266)."""
+    whole = amounts(payload)
+    a = _shared(whole, split)
     if not a:
         return None
     parts = []
     if a["total"]:
         due = f", due {a['due_date']}" if a["due_date"] else ""
-        parts.append(f"a Plan line of {_fmt(*a['total'])}{due}")
+        of = (f" (its share of {_fmt(*whole['total'])} across {split[1]} flights)"
+              if split else "")
+        parts.append(f"a Plan line of {_fmt(*a['total'])}{of}{due}")
     if a["paid"]:
         parts.append(f"an Actual of {_fmt(*a['paid'])} paid")
     if update:
@@ -152,6 +231,16 @@ def describe(payload: dict, *, update: bool = False) -> str | None:
 
 
 # ---------------------------------------------------------------- writing
+
+def _logged_whole(session: Session, owner_id: str | None, key: str) -> bool:
+    """Did this person log the booking as one price (before D-266, or before
+    its other flights were captured)? On any of their trips: a flight on
+    another trip mustn't add a share of a fare already counted whole."""
+    return bool(owner_id) and any(
+        session.query(model.id).filter(model.owner_id == owner_id,
+                                       model.source_key.in_((key + "#plan", key + "#paid")))
+        .first() for model in (TripBudgetItem, TripExpense))
+
 
 def _logged_before(session: Session, trip_id: str, key: str) -> bool:
     """Did an earlier real commit on this trip log `key`? Then a missing row
@@ -182,12 +271,17 @@ def log(session: Session, item: TravelItem, payload: dict, trip_id: str | None,
     a = amounts(payload)
     if not a or not trip_id:
         return None
+    key = booking_key(item, payload)
+    # One fare printed on every flight of a booking is split between them
+    # (D-266), each flight's share under its own key.
+    split = split_of(session, item, payload) if key else None
+    if split:
+        a, key = _shared(a, split), _leg_key(key, item)
     row = {"target": TARGET, "operation": "create", "ok": True, "dry_run": dry_run,
-           "text": describe(payload)}
+           "text": describe(payload, split=split)}
     review = item.review or {}
     if review.get("costs_off"):
         return {**row, "operation": "skip", "skipped": "costs switched off on review"}
-    key = booking_key(item, payload)
     trip = session.get(Trip, trip_id)
     if key is None or trip is None:
         return {**row, "operation": "skip", "skipped": "no booking to key the costs on"}
@@ -209,7 +303,7 @@ def log(session: Session, item: TravelItem, payload: dict, trip_id: str | None,
               if activity_id else [])
     people = [t for t in tagged if t in roster] or list(roster)
     if dry_run:
-        return _preview(session, item, trip, key, a, row)
+        return _preview(session, item, trip, key, a, row, split)
     if _hand_entered(session, trip_id, activity_id):
         return {**row, "operation": "skip", "skipped": HAND_ENTERED}
 
@@ -286,7 +380,7 @@ def _hand_entered(session: Session, trip_id: str, activity_id: str | None) -> bo
 
 
 def _preview(session: Session, item: TravelItem, trip: Trip, key: str, a: dict,
-             row: dict) -> dict:
+             row: dict, split: tuple[int, int] | None = None) -> dict:
     """The dry run's row: what the real run will do, read without writing. The
     timeline item an update would revise is the one already keyed on this
     item's canonical key."""
@@ -312,7 +406,7 @@ def _preview(session: Session, item: TravelItem, trip: Trip, key: str, a: dict,
         return row
     if "updated" in states:
         return {**row, "operation": "update",
-                "text": describe(item_payload(item), update=True)}
+                "text": describe(item_payload(item), update=True, split=split)}
     return {**row, "operation": "skip", "skipped": "; ".join(sorted(set(states)))}
 
 
