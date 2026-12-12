@@ -18,9 +18,16 @@ profile is what keeps London out of Discover. Plus 13 saved places (YONDER-351),
 filed into three place lists (Eat well, Rainy-day ideas, Japan next; D-213), and six
 captures waiting in Review for a Tokyo trip that isn't planned yet: a flight, a
 hotel and an event from web pages, a train and a dinner invite (.ics) from
-forwarded emails, and a walking tour from the Calendar channel. All are
-deterministic, no AI. The travel theme (D-237) also rotates through the manifest,
-one a day (YONDER-391).
+forwarded emails, and a walking tour from the Calendar channel, all waiting for
+a trip; the Tokyo hotel is priced (a deposit paid, the balance due). Two more sit
+on the seeded trips: a priced opera evening filed to the road trip and a fado
+night that was ignored. All are deterministic, no AI. The travel theme (D-237)
+also rotates through the manifest, one a day (YONDER-391).
+
+For 5.1 (YONDER-425), so the apps have something to test against: Jane and Sam
+have discovery profiles (a trip's combined preferences, D-251), each trip has a
+theme suggestion (D-259) a local model would otherwise make, two timeline items
+carry a proposed time (D-252) and there is one packing template.
 
 Everything is written through the app's own validated paths (the agent's
 `save_research_finding`, expenses, budget, journal, the packing generator and
@@ -33,8 +40,9 @@ banner already says this is sample data.
 
 `roll()` keeps it current without wiping anything. It finds how far the
 in-progress trip's start has drifted from where the seed puts it, shifts every
-seeded date by that many days, refreshes the weather and currency findings for
-the new dates, and regenerates the waiting captures. It also sets the day's theme
+seeded date by that many days (proposed times included), refreshes the weather
+and currency findings and the theme suggestions for the new dates, and
+regenerates the waiting captures. It also sets the day's theme
 (`rotate_theme`: the manifest's travel themes by date ordinal, so a restart never
 skips or repeats one; an unreadable manifest leaves the theme alone). Running it
 twice changes nothing the second time. `start()` runs it at startup and then daily at 03:00 in
@@ -514,16 +522,21 @@ def _demo_user(session: Session):
 
 def _travellers(session: Session, user) -> dict:
     """Jane (the demo login's own traveller) and Sam (a guest with no login),
-    both British and based in London."""
+    both British and based in London. Both belong to the demo login (D-265):
+    found among its own people, else an ownerless pair from a seed before 5.1
+    is claimed, never someone else's traveller who happens to share a name."""
     from app.models import TravelerIdentity
     out = {}
+    q = session.query(TravelerIdentity)
     for key, name, kind in _PEOPLE:
-        t = session.query(TravelerIdentity).filter_by(display_name=name).one_or_none()
+        t = (q.filter_by(display_name=name, owner_id=user.id).one_or_none()
+             or q.filter_by(display_name=name, owner_id=None).first())
         if t is None:
             t = TravelerIdentity(display_name=name, kind=kind, nationality="GB",
                                  base_currency="GBP", timezone="Europe/London")
             session.add(t)
-            session.flush()
+        t.owner_id = user.id
+        session.flush()
         out[key] = t.id
     user.traveler_id = out["jane"]
     # The home profile the demo shows off: Jane lives within 10 km of central
@@ -566,6 +579,10 @@ def seed(session: Session, *, replace: bool = False, today: date | None = None) 
         _seed_costs(session, user, people, trips, today)
         _seed_journal(session, user, trips, today)
         _seed_places(session, user, trips, today)
+        _seed_profiles(session, people)
+        _seed_proposals(session, trips, today)
+        _seed_template(session, user)
+        stamp_theme_suggestions(session)
         _seed_captures(session, user, today)
         _seed_lists(session, user)
         rotate_theme(session, today)
@@ -696,7 +713,7 @@ def _seed_places(session, user, trips, today):
                               api_v1.SavedPlaceFileIn())
 
 
-def _ld_page(doc: dict) -> str:
+def _ld_page(doc: dict | list) -> str:
     return (f'<html><head><script type="application/ld+json">{json.dumps(doc)}</script>'
             "</head><body>Your booking (Run·dere demo sample).</body></html>")
 
@@ -739,32 +756,45 @@ def _email_payload(subject: str, html: str | None = None, ics: str | None = None
 def _seed_captures(session, user, today):
     """Six bookings for a trip that isn't planned yet (Tokyo), through the real
     capture pipeline and left waiting in Review. Each channel is deterministic,
-    so none needs AI: web pages with JSON-LD (a flight, a hotel, an event), a
+    so none needs AI: web pages with JSON-LD (a return flight, a hotel, an event), a
     forwarded email with JSON-LD (a train), a forwarded email carrying an .ics
-    invite (a dinner) and a Google Calendar event (a walking tour). Nothing new is
-    a flight: the rail operator and every venue are fictional."""
+    invite (a dinner) and a Google Calendar event (a walking tour). The rail
+    operator and every venue are fictional."""
     from app.capture import _queue_web
     from app.models import IngestBatch
     from app.processing import process_batch
     dep = today + timedelta(days=90)
     day = lambda n: (dep + timedelta(days=n)).isoformat()
+    ba = {"@type": "Airline", "name": "British Airways", "iataCode": "BA"}
     docs = [
-        {"@context": "https://schema.org", "@type": "FlightReservation",
-         "reservationNumber": "DEMO-TK9", "underName": {"@type": "Person", "name": "Jane Doe"},
-         "reservationFor": {"@type": "Flight", "flightNumber": "BA5",
-                            "airline": {"@type": "Airline", "name": "British Airways",
-                                        "iataCode": "BA"},
-                            "departureAirport": {"@type": "Airport", "iataCode": "LHR"},
-                            "departureTime": f"{dep.isoformat()}T19:15:00+01:00",
-                            "arrivalAirport": {"@type": "Airport", "iataCode": "HND"},
-                            "arrivalTime": f"{day(1)}T17:20:00+09:00"}},
+        # A return flight on one page, one fare printed on both legs: the
+        # Inbox shows each flight's share of it (D-266). From home and back, it
+        # is ready to start a "Japan" trip; the other bookings wait for one.
+        [{"@context": "https://schema.org", "@type": "FlightReservation",
+          "reservationNumber": "DEMO-TK9", "underName": {"@type": "Person", "name": "Jane Doe"},
+          "reservationFor": {"@type": "Flight", "flightNumber": "BA5", "airline": ba,
+                             "departureAirport": {"@type": "Airport", "iataCode": "LHR"},
+                             "departureTime": f"{dep.isoformat()}T19:15:00+01:00",
+                             "arrivalAirport": {"@type": "Airport", "iataCode": "HND"},
+                             "arrivalTime": f"{day(1)}T17:20:00+09:00"},
+          "totalPrice": "1240.00", "priceCurrency": "GBP"},
+         {"@context": "https://schema.org", "@type": "FlightReservation",
+          "reservationNumber": "DEMO-TK9", "underName": {"@type": "Person", "name": "Jane Doe"},
+          "reservationFor": {"@type": "Flight", "flightNumber": "BA8", "airline": ba,
+                             "departureAirport": {"@type": "Airport", "iataCode": "HND"},
+                             "departureTime": f"{day(6)}T11:35:00+09:00",
+                             "arrivalAirport": {"@type": "Airport", "iataCode": "LHR"},
+                             "arrivalTime": f"{day(6)}T16:10:00+00:00"},
+          "totalPrice": "1240.00", "priceCurrency": "GBP"}],
         {"@context": "https://schema.org", "@type": "LodgingReservation",
          "reservationNumber": "DEMO-TH4", "underName": {"@type": "Person", "name": "Jane Doe"},
          "reservationFor": {"@type": "LodgingBusiness", "name": "Shinjuku Hotel (sample)",
                             "address": {"@type": "PostalAddress", "addressLocality": "Tokyo",
                                         "addressCountry": "JP"}},
          "checkinTime": f"{day(1)}T16:00:00+09:00",
-         "checkoutTime": f"{day(6)}T11:00:00+09:00"},
+         "checkoutTime": f"{day(6)}T11:00:00+09:00",
+         # Priced (D-263): a deposit now and the balance at check-in, below.
+         "totalPrice": "96000", "priceCurrency": "JPY"},
         {"@context": "https://schema.org", "@type": "EventReservation",
          "reservationNumber": "DEMO-EV7", "underName": {"@type": "Person", "name": "Jane Doe"},
          "reservationFor": {"@type": "Event", "name": "Lantern Evening (sample)",
@@ -809,6 +839,161 @@ def _seed_captures(session, user, today):
                   "end": {"dateTime": f"{day(2)}T12:30:00+09:00", "timeZone": "Asia/Tokyo"},
                   "organizer": {"email": "tours@example.com"}},
         "capture_context": {"submitted_by": "demo"}})
+    # Two more on the seeded trips, so the Inbox shows a capture filed to a trip
+    # and one that was ignored (YONDER-424, YONDER-425).
+    for doc in _trip_captures(today):
+        bid = _queue_web(session, _ld_page(doc), source_url=None, submitted_by="demo",
+                         owner_user_id=user.id, title="Sample booking")
+        process_batch(session, session.get(IngestBatch, bid), None)
+    _settle_captures(session, user, dep)
+
+
+# --------------------------------------------------------------------------- 5.1
+# What the apps test 5.1 against on a showcase (YONDER-425). Each part is
+# written through the app's own functions, as the rest of the seed is.
+
+# Made-up preferences for the two travellers (D-251), so a trip's
+# `trip_preferences` has something to combine. Entered, never inferred.
+DISCOVERY_PROFILES = {
+    "jane": {"dietary": ["vegetarian"], "budget": 3, "drinks": ["wineries", "coffee"],
+             "activities": ["markets", "museums", "hidden_gems"], "mobility": "no_limits",
+             "notes": "Sample profile on the Run·dere demo server."},
+    "sam": {"allergies": "Peanuts", "dislikes": ["seafood"], "budget": 2,
+            "drinks": ["craft_beer"], "activities": ["outdoor", "historical"],
+            "mobility": "moderate", "notes": "Sample profile on the Run·dere demo server."},
+}
+
+
+def _seed_profiles(session, people):
+    from app.models import TravelerIdentity
+    from app.trips.routes import discovery_values, save_discovery_values
+    for key, spec in DISCOVERY_PROFILES.items():
+        save_discovery_values(session, session.get(TravelerIdentity, people[key]),
+                              discovery_values(**spec))
+    session.commit()
+
+
+# Proposed times (D-252): (trip, item name, day offset, start, end). Livraria
+# Lello is filed undated, so it is a proposal with a time; Musée d'Orsay is firm
+# at 10:00 with a later time proposed beside it. The roll moves both.
+PROPOSALS = [
+    ("lisbon", "Livraria Lello", 3, "09:30", "10:30"),
+    ("france", "Musée d'Orsay", 22, "14:00", "17:00"),
+]
+
+
+def _seed_proposals(session, trips, today):
+    from app.models import TripActivity
+    from app.trips import proposals
+    for key, name, day, start, end in PROPOSALS:
+        for a in session.query(TripActivity).filter_by(trip_id=trips[key].id):
+            if (a.values or {}).get("name") == name:
+                proposals.propose(a, f"{_d(today, day)}T{start}", f"{_d(today, day)}T{end}",
+                                  by=None)
+    session.commit()
+
+
+def _seed_template(session, user):
+    """One packing template (SPEC-5 §6.5), so the templates picker isn't empty:
+    a beach list from Jane's inventory, as the app's suggestion pre-ticks it."""
+    from app import api_v1
+    try:
+        got = api_v1.api_suggest_template("beach", user=user, session=session)
+        api_v1.api_add_template(api_v1.TemplateIn(
+            type_key="beach", name="Riviera beach days",
+            items=[api_v1.TemplateLineIn(**i) for i in got["items"]]),
+            user=user, session=session)
+    except Exception:                       # pragma: no cover - a showcase extra
+        session.rollback()
+        log.exception("demo packing template failed")
+
+
+# The travel theme a local model would propose for each trip (D-259). A
+# showcase has no model, so the seed writes the proposal itself.
+THEME_SUGGESTIONS = {"lisbon": "coast", "france": "coast", "nyc": "metro"}
+
+
+def stamp_theme_suggestions(session) -> None:
+    """Set each trip's proposal and the fingerprint it was made from. Without
+    the fingerprint the trip page sees a stale proposal and asks again, which on
+    a server with no model clears it. Run after every change to the dates."""
+    from app import trip_themes
+    pool = trip_themes._pool()
+    ids = {t["id"] for t in pool}
+    for trip in seeded_trips(session):
+        theme = THEME_SUGGESTIONS.get((trip.external_ref or "")[len(TAG):])
+        if theme not in ids:
+            continue
+        trip.theme_suggestion = theme
+        trip.theme_suggestion_key = trip_themes.fingerprint(
+            trip_themes.inputs(session, trip), trip_themes.months(trip), pool)
+    session.commit()
+
+
+def _at(day: str, hhmm: str, zone: str) -> str:
+    """A local time on `day` with that zone's offset on that date, so a summer
+    seed and a winter one both read as the same local time."""
+    from zoneinfo import ZoneInfo
+    return datetime.fromisoformat(f"{day}T{hhmm}").replace(tzinfo=ZoneInfo(zone)).isoformat()
+
+
+def _trip_captures(today: date) -> list[dict]:
+    """An evening at the opera in Nice, inside the road trip's dates (it files
+    itself to that trip and is priced), and a fado night in Lisbon that the
+    seed then ignores."""
+    nice, lisbon = _d(today, 25), _d(today, 1)
+    return [
+        {"@context": "https://schema.org", "@type": "EventReservation",
+         "reservationNumber": "DEMO-OP5", "underName": {"@type": "Person", "name": "Jane Doe"},
+         "reservationFor": {"@type": "Event", "name": "Opera evening (sample)",
+                            "startDate": _at(nice, "19:30", "Europe/Paris"),
+                            "endDate": _at(nice, "22:30", "Europe/Paris"),
+                            "location": {"@type": "Place", "name": "Sample Opera House, Nice"}},
+         "totalPrice": "120.00", "priceCurrency": "EUR"},
+        {"@context": "https://schema.org", "@type": "EventReservation",
+         "reservationNumber": "DEMO-FD8", "underName": {"@type": "Person", "name": "Jane Doe"},
+         "reservationFor": {"@type": "Event", "name": "Fado night (sample)",
+                            "startDate": _at(lisbon, "21:00", "Europe/Lisbon"),
+                            "endDate": _at(lisbon, "23:00", "Europe/Lisbon"),
+                            "location": {"@type": "Place", "name": "Sample Fado House, Lisbon"}}},
+    ]
+
+
+def _settle_captures(session, user, dep: date) -> None:
+    """Give the waiting captures what a showcase can't make itself:
+    - paid and due amounts (D-263). schema.org prints only the total; on a real
+      server the AI extractor reads the rest from the email. The hotel took a
+      deposit, and the opera is paid on the night (paid 0.00);
+    - a resolve pass, offline, so each sits in its Inbox stage (the Tokyo
+      bookings wait for a trip; the opera files itself to the road trip);
+    - an ignored capture (YONDER-424)."""
+    from app.models import TravelItem
+    from app.resolving import resolve_pending
+    from app.review import service
+    items = {((i.extraction or {}).get("payload") or {}).get("booking_reference"): i
+             for i in session.query(TravelItem).filter(TravelItem.owner_id == user.id)}
+    payments = {
+        "DEMO-TH4": {"total": (96000, "JPY"), "paid": (24000, "JPY"), "due": (72000, "JPY"),
+                     "due_date": (dep + timedelta(days=1)).isoformat()},
+        "DEMO-OP5": {"total": (120, "EUR"), "paid": (0, "EUR"), "due": (120, "EUR"),
+                     "due_date": None},
+    }
+    for ref, pay in payments.items():
+        item = items.get(ref)
+        if item is None:
+            continue
+        extraction = json.loads(json.dumps(item.extraction))
+        payload = extraction["payload"]
+        payload["payment"] = {s: {"amount": float(pay[s][0]), "currency": pay[s][1]}
+                              for s in ("total", "paid", "due")}
+        payload["payment"]["due_date"] = pay["due_date"]
+        service.tidy_payment(payload)
+        item.extraction = extraction
+    session.commit()
+    resolve_pending(session, geocoder=SeedGeocoder(),
+                    item_filter=TravelItem.owner_id == user.id)
+    if items.get("DEMO-FD8") is not None:
+        service.ignore(session, items["DEMO-FD8"], resolved_by="demo")
 
 
 # Jane's place lists (D-213, D-236): name, emoji, description and the saved
@@ -914,6 +1099,8 @@ def _remove(session, user) -> None:
         synchronize_session=False)
     session.query(m.PackingProfile).filter(m.PackingProfile.traveler_id.in_(people)).delete(
         synchronize_session=False)
+    session.query(m.DiscoveryProfile).filter(m.DiscoveryProfile.traveler_id.in_(people)).delete(
+        synchronize_session=False)
     user.traveler_id = None
     session.query(m.TravelerIdentity).filter(m.TravelerIdentity.id.in_(people)).delete(
         synchronize_session=False)
@@ -978,6 +1165,9 @@ def roll(session: Session, today: date | None = None) -> dict:
             if v.get(k):
                 v[k] = _shift(v[k], days)
         a.values, a.starts_at = v, _shift(a.starts_at, days)
+        # D-252: a proposal moves with its item, or the day view loses it.
+        a.proposed_start = _shift(a.proposed_start, days)
+        a.proposed_end = _shift(a.proposed_end, days)
     for i in session.query(m.DiscoveryItem).filter(m.DiscoveryItem.trip_id.in_(tids)):
         i.starts_on, i.ends_on = _shift(i.starts_on, days), _shift(i.ends_on, days)
     for e in session.query(m.TripExpense).filter(m.TripExpense.trip_id.in_(tids)):
@@ -987,6 +1177,8 @@ def roll(session: Session, today: date | None = None) -> dict:
         b.rate_date = _shift(b.rate_date, days)
     for r in session.query(m.TripRate).filter(m.TripRate.trip_id.in_(tids)):
         r.rate_date, r.as_of = _shift(r.rate_date, days), _shift(r.as_of, days)
+    # New dates can mean new months, which the suggestion is keyed on.
+    stamp_theme_suggestions(session)
     for j in session.query(m.JournalEntry).filter(m.JournalEntry.owner_id == user.id):
         j.entry_date = _shift(j.entry_date, days)
         if j.captured_at:

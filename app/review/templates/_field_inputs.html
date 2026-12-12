@@ -1,6 +1,9 @@
 {# One input per editable field (routes._fields): the detail pane's editor, and
    manual entry's (_manual_entry.html). Needs `fields` and `id_prefix`. #}
     {% for f in fields %}
+      {% if f.group == 'costs' and (loop.first or loop.previtem.group != 'costs') %}
+        <h4 class="field-group">Costs <span class="quiet">— go on the trip’s Costs when this is logged</span></h4>
+      {% endif %}
       <div class="field {% if f.missing %}missing{% endif %}">
         <label for="{{ id_prefix }}-{{ loop.index }}">{{ f.label }}</label>
         {% if not f.editable %}
@@ -18,6 +21,18 @@
               <option value="{{ o }}" {% if o == f.value %}selected{% endif %}>{{ f.labels[o] if f.labels and o in f.labels else o }}</option>
             {% endfor %}
           </select>
+        {% elif f.kind == 'number' %}
+          <input id="{{ id_prefix }}-{{ loop.index }}" name="f:{{ f.path }}"
+                 type="text" inputmode="decimal" value="{{ f.value }}"
+                 placeholder="not stated" pattern="[0-9][0-9,]*(\.[0-9]+)?"
+                 title="An amount, e.g. 1200.50. Leave blank if there's none.">
+        {% elif f.kind == 'currency' %}
+          <input id="{{ id_prefix }}-{{ loop.index }}" name="f:{{ f.path }}"
+                 type="text" value="{{ f.value }}" placeholder="EUR" maxlength="3"
+                 pattern="[A-Za-z]{3}" title="3-letter currency code" autocapitalize="characters">
+        {% elif f.kind == 'date' %}
+          <input id="{{ id_prefix }}-{{ loop.index }}" name="f:{{ f.path }}"
+                 type="date" value="{{ f.value }}">
         {% else %}
           <input id="{{ id_prefix }}-{{ loop.index }}" name="f:{{ f.path }}" type="text"
                  value="{{ f.value }}" placeholder="not stated in the document">

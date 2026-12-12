@@ -12,25 +12,35 @@ into Run·dere's Discover tab, using the Run·dere MCP connector
 | [`safety-and-transport`](safety-and-transport/SKILL.md) | Discover → Safety & Transport | `save_safety` |
 | [`visa-and-entry`](visa-and-entry/SKILL.md) | Discover → Practical → Visa | `save_research(topic="visa")` |
 | [`trip-budget`](trip-budget/SKILL.md) | Costs → Plan (planned costs, SPEC-10) | `save_budget` |
+| [`itinerary`](itinerary/SKILL.md) | The timeline, as proposals (SPEC-8 §16), with the reasoning in Discover → Research | `add_item_to_timeline`, `file_saved_place`, `add_activity`, `save_research(place_key="itinerary")` |
 
 Every kit starts from `get_trip`, researches with the person's
 `discovery_profile` (dietary needs, cuisines to avoid, budget, interests,
 mobility, their own notes, and what they've hidden as "not my thing"), and
 lands as a **draft** they review — nothing goes live unreviewed, and anything
-they locked is refused. With a blank profile, the kits ask the person first.
+they locked is refused. The itinerary kit's stops land on the timeline as
+**proposals** instead, which change nothing until someone on the trip locks
+them in (D-254); it never moves a booking. Itineraries are a job for a capable
+agent: Run·dere's local Discover run doesn't plan days. With a blank profile,
+the kits ask the person first.
 
-## Three ways to use them
+## Ways to use them
 
-1. **As MCP prompts (easiest in Claude).** The Run·dere connector serves each kit
+1. **As MCP skills (D-262).** A client that supports Skills over MCP (SEP-2640)
+   gets every kit, and the guides in [`skills/`](../skills/), from the
+   connector itself, and loads one when a task needs it. Nothing to download.
+
+2. **As MCP prompts (easiest in Claude).** The Run·dere connector serves each kit
    as a prompt — `research_food_and_drink`, `research_events_and_activities`,
    `research_local_phrases`, `research_safety_and_transport`,
-   `research_visa_and_entry`, `research_trip_budget` — taking the trip id and optionally a city key. Pick
-   it from the connector's prompts and send.
-2. **As a skill.** Each folder is a skill: `SKILL.md` with a `name` and
+   `research_visa_and_entry`, `research_trip_budget`, `research_itinerary` —
+   taking the trip id and optionally a city key. Pick it from the connector's
+   prompts and send.
+3. **As a skill.** Each folder is a skill: `SKILL.md` with a `name` and
    `description` header. Download it as a zip (`GET /api/v1/research-kits/<kit>.zip`)
    and add it to an agent that supports skills; the agent then uses it whenever
    you ask it to research that part of a trip.
-3. **As a plain prompt.** Paste the body of `SKILL.md` into any agent that has
+4. **As a plain prompt.** Paste the body of `SKILL.md` into any agent that has
    the Run·dere MCP tools, and add "for trip <id>".
 
 The same kits are listed at `GET /api/v1/research-kits` (and read one with

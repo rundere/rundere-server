@@ -377,7 +377,7 @@ def test_every_editable_field_has_a_pointer():
     def run():
         for f in _fields(_flight_payload()):
             assert f["path"].startswith("/"), f
-            assert f["kind"] in ("text", "datetime", "select"), f
+            assert f["kind"] in ("text", "datetime", "select", "number", "currency", "date"), f
     _skip_or(run)
 
 

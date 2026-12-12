@@ -163,12 +163,28 @@ def _capturer_identity(session: Session, item: TravelItem,
     return next((i for i in identities if i.id == str(user.traveler_id)), None)
 
 
-def load_identities(session: Session) -> list[Identity]:
-    from app.models import TravelerIdentity
+def load_identities(session: Session, owner_id: str | None = None,
+                    *, scoped: bool = False) -> list[Identity]:
+    """The travellers names are matched against (RULE-10). `scoped`: only
+    those the capture's owner can see (D-265), so a ticket never matches
+    someone else's guest. An ownerless capture (admins only) still sees all.
+    Unscoped is for callers that already hold chosen ids (commit)."""
+    from app.models import TravelerIdentity, User
+    q = session.query(TravelerIdentity)
+    if scoped and owner_id:
+        from app import scope
+        q = q.filter(scope.traveler_filter(session, session.get(User, owner_id)))
     return [Identity(id=str(t.id), display_name=t.display_name, kind=t.kind,
                      aliases=tuple(t.aliases or []),
                      airtrail_user_id=t.airtrail_user_id)
-            for t in session.query(TravelerIdentity).all()]
+            for t in q.all()]
+
+
+def identities_for_owner(session: Session, cache: dict, owner_id: str | None) -> list[Identity]:
+    """`load_identities(scoped=True)` once per capture owner in a run."""
+    if owner_id not in cache:
+        cache[owner_id] = load_identities(session, owner_id, scoped=True)
+    return cache[owner_id]
 
 
 def load_enablement(session: Session) -> dict[str, str]:
@@ -979,6 +995,7 @@ def resolve_pending(session: Session, adventurelog: AdventureLogClient | None = 
     total = len(pending)
     summary: dict[str, int] = {}
     homes_by_owner: dict[str | None, list] = {None: profiles}
+    people_by_owner: dict[str | None, list] = {None: identities}
     for idx, item in enumerate(pending):
         if progress:
             progress("resolving", idx, total,
@@ -997,7 +1014,9 @@ def resolve_pending(session: Session, adventurelog: AdventureLogClient | None = 
                                  collections, enablement,
                                  airports=airports, geocoder=geocoder,
                                  country_names=country_names,
-                                 identities=identities, external=c.external)
+                                 identities=identities_for_owner(
+                                     session, people_by_owner, item.owner_id),
+                                 external=c.external)
             session.commit()
         except Exception as ex:                       # never poison the whole run
             session.rollback()

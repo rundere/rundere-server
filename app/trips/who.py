@@ -21,6 +21,26 @@ from sqlalchemy.orm import Session
 from app.models import TripActivityTraveler, TripTraveler
 
 
+def with_login(session: Session, traveler_ids: Iterable[int]) -> set[int]:
+    """Which of these people can sign in: a Run·dere account is linked to them
+    (User.traveler_id, D-112). The rest are guests."""
+    from app.models import User
+    ids = {int(t) for t in traveler_ids}
+    if not ids:
+        return set()
+    return {row[0] for row in session.query(User.traveler_id)
+            .filter(User.traveler_id.in_(ids)).all()}
+
+
+def order_key(traveler_id, name: str, logins: set[int], me: int | None = None) -> tuple:
+    """How every list of people is ordered (YONDER-428): you, then people with
+    a login, then guests, each by name. The apps keep this order and can fold
+    the guests away."""
+    tid = int(traveler_id)
+    return (0 if me is not None and tid == me else 1 if tid in logins else 2,
+            (name or "").lower())
+
+
 def roster_ids(session: Session, trip_id: str) -> list[int]:
     return [r.traveler_id for r in
             session.query(TripTraveler).filter(TripTraveler.trip_id == trip_id).all()]
@@ -117,19 +137,24 @@ def add_to_roster(session: Session, trip_id: str, ident) -> bool:
     return True
 
 
-def quick_add_guest(session: Session, trip_id: str, name: str):
+def quick_add_guest(session: Session, trip_id: str, name: str, user=None):
     """The trip's "+ Add new": a guest by name (§11.2). Mints a generic guest
     (D-100: a headcount placeholder, ignored by discovery and packing) unless
-    someone of that name exists, who is reused as they are; reusing never flips
-    their `generic` flag. Returns the traveller, or None for a blank name."""
+    someone of that name is among the people `user` can see (D-265), who is
+    reused as they are; reusing never flips their `generic` flag. A new guest
+    belongs to `user`. Returns the traveller, or None for a blank name."""
+    from app import scope
     from app.models import TravelerIdentity
     label = (name or "").strip()
     if not label:
         return None
     ident = (session.query(TravelerIdentity)
-             .filter(TravelerIdentity.display_name == label).first())
+             .filter(TravelerIdentity.display_name == label,
+                     scope.traveler_filter(session, user))
+             .order_by(TravelerIdentity.id).first())
     if ident is None:
-        ident = TravelerIdentity(display_name=label, kind="guest", generic=True)
+        ident = TravelerIdentity(display_name=label, kind="guest", generic=True,
+                                 owner_id=getattr(user, "id", None))
         session.add(ident)
         session.flush()               # need ident.id for the link
     add_to_roster(session, trip_id, ident)

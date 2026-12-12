@@ -106,7 +106,7 @@ if DEPS:
     # ------------------------------------------------------------------ roster
     def test_add_saved_traveller_quick_add_guest_and_remove():
         me = _user("ro-editor", _traveller("Ro Owner"))
-        friend = _traveller("Ro Friend")
+        friend = _traveller("Ro Friend", owner_id=me.id)      # one of mine (D-265)
         tid = _create(me).json()["id"]
         h = _h(me)
         roster = client.get(f"/api/v1/trips/{tid}/travelers", headers=h).json()

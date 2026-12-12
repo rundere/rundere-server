@@ -198,6 +198,41 @@ reserved).
     person is emailed, and every step is audited. Any other admin link also clears it.
   - **No, that's someone else** goes back to the name field; **Skip for now** carries on
     unlinked. The name stays in the form, never in a URL. (owner, 2026-11-21, YONDER-403)
+- **D-265 — Travellers belong to someone; each person sees only their own people
+  (proposed 2026-12-10, YONDER-428).** Amends D-22 and D-204, which made travellers
+  server-wide with unique names. Today every picker offers every traveller on the
+  server: review's Who flew (`resolving.load_identities`), the trip's "Add someone
+  you've saved…" on the web, and the roster's `available` in the API and MCP. So one
+  person sees everyone else's guests. As more people are tracked, most of them guests,
+  that's a privacy leak.
+  - **Who you see.** Yourself; the Run·dere users you share a trip with; the guests on
+    trips you can see; and the guests you created. This applies to every picker:
+    review (Who flew, Who is this for, Paid by), the add-traveller lists (web, API,
+    MCP), Costs, and the "acting for" list. Admins see every traveller on the admin
+    Travellers page (D-124), but their pickers follow the same rule as everyone else's
+    ("open government, not gaping", D-220).
+  - **An owner per traveller.** `traveler_identities.owner_id` is a soft link to the
+    account that created the traveller (migration 0062).
+    - A traveller linked to an account is owned by that account.
+    - Existing guests get the owner of the earliest trip whose roster lists them.
+    - A guest on no trip keeps a NULL owner, which means admins only (house rule 2).
+    - New guests (quick-add, admin, API, MCP) take the creator as owner.
+  - **Names are unique per owner, not server-wide.** Two people can each have a guest
+    called "Mum". Adding someone by name matches only among the people you can see.
+  - **Sign-up still asks "Is that you?" (D-250).** A new account's typed name is
+    still compared with every traveller, because D-250 exists so a guest can become a
+    user. The person learns only that the name is taken, as today. When more than
+    one traveller has that name, the link request goes to an admin, who picks which
+    one (D-204: nothing links by itself).
+  - **Matching names on flights.** Matching a ticket's passenger names to travellers
+    (RULE-10) uses only the travellers the capture's owner can see. That stays
+    deterministic. Captures resolved earlier keep their matches; nothing is
+    re-resolved.
+  - **Apps.** Gated on the capability `traveller_scope`. Lists keep YONDER-428
+    part 1's marks and order (`kind`, `has_account`; you, then logins, then guests).
+  - Considered and set aside: one owner set per traveller (many owners). Visibility
+    through trips already covers sharing, so a single owner only decides who sees a
+    guest that's on no trip.
 
 ## Decisions (D-119–D-121)
 

@@ -48,8 +48,9 @@ def hue(hex_: str) -> float:
     return h * 60
 
 
-def test_the_five_5_0_themes_are_packaged():
-    assert IDS == ["coast", "desert", "forest", "metro", "winter"]
+def test_the_packaged_themes():
+    # The five 5.0 themes, plus Work (5.1, YONDER-423), a Metro variant.
+    assert IDS == ["coast", "desert", "forest", "metro", "winter", "work"]
 
 
 def test_generated_outputs_are_fresh():
@@ -199,12 +200,20 @@ def test_a_valid_copy_loads(tmp_path):
     assert bt.load_theme(_copy(tmp_path))["kind"] == "travel"
 
 
+def test_match_defaults_to_true_and_reaches_the_manifest():
+    # D-260: only a package that says so stays out of Match my next trip.
+    manifest = json.loads((bt.THEMES / "themes.json").read_text())
+    assert {t["id"]: t["match"] for t in manifest["themes"][1:]} == {
+        i: i != "work" for i in IDS}
+
+
 @pytest.mark.parametrize("fn, reason", [
     (lambda p: p.update(id="beach"), "must match its folder"),
     (lambda p: p["modes"]["dark"]["color"].pop("accent"), "exactly"),
     (lambda p: p["modes"]["light"]["color"].update(accent="blue"), "#RRGGBB"),
     (lambda p: p["modes"].pop("light"), "missing the light mode"),
     (lambda p: p.update(version=0), "version"),
+    (lambda p: p.update(match="no"), "match must be"),      # D-260
 ])
 def test_a_broken_package_is_refused(tmp_path, fn, reason):
     folder = _copy(tmp_path)
@@ -235,3 +244,12 @@ def test_a_scene_with_an_unknown_role_is_refused(tmp_path):
     svg.write_text(svg.read_text().replace("</svg>", '<rect style="fill:var(--rd-scene-lava)"/></svg>'))
     with pytest.raises(bt.ThemeError, match="unknown scene roles"):
         bt.load_theme(folder)
+
+
+def test_work_door_crowd_goes_home_at_night():
+    """YONDER-423: Work's door crowd is drawn in foam, and at night foam is the
+    tower's own colour, so fewer people show after dark (one scene draws both
+    modes). By day foam must stand apart from the tower."""
+    work = next(t for t in THEMES if t["id"] == "work")["modes"]
+    assert work["dark"]["scene"]["foam"] == work["dark"]["scene"]["feature"]
+    assert contrast(work["light"]["scene"]["foam"], work["light"]["scene"]["feature"]) > 1.5

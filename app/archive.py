@@ -130,6 +130,12 @@ def account_section(session: Session, user: User) -> dict:
         # The look they chose (D-237, D-239). A package's id, as stored.
         "theme": _s(user.ui_theme) or "base",
         "scenery": bool(user.scenery),
+        # How often Surprise me moves on (D-257); `theme` is then "random".
+        "theme_every": _s(user.theme_every) or "day",
+        # Match my next trip's theme for when no trip decides (D-259).
+        "theme_fallback": _s(user.theme_fallback),
+        # The trip-map kinds they turned off (D-256).
+        "trip_map_hidden": list(user.trip_map_hidden or []),
         # Action and time only: `detail` can name other rows, so it stays out.
         "account_log": [{"action": e.action, "at": _z(e.at), "by": by(e.actor_id)}
                         for e in events],
@@ -251,9 +257,26 @@ class _People:
                 for tid, ref in self._refs.items()]
 
 
-def _activity(a: TripActivity, people: _People, who: dict) -> dict:
+def _proposal(a: TripActivity, user: User) -> dict | None:
+    """The item's pending proposal (SPEC-8 §16.1, D-252), labelled apart from
+    its firm `starts_at` / `values.when`, which it never replaces until it's
+    locked in. Only in a file for someone who sees proposals on the trip."""
+    if not a.proposed_start:
+        return None
+    return {"starts_at": a.proposed_start, "ends_at": _s(a.proposed_end),
+            "proposed_at": _z(a.proposed_at),
+            # A seeded hotel time has no proposer (§16.1); the person's own is marked.
+            "by_me": a.proposed_by == user.id if a.proposed_by else False}
+
+
+def _activity(a: TripActivity, people: _People, who: dict,
+              user: User | None = None) -> dict:
+    """`user` is given when the file's reader sees proposals (D-252)."""
+    from app.trips import proposals
     return {
         "id": a.id, "type": a.type, "starts_at": _s(a.starts_at),
+        "plan_status": proposals.plan_status(a),
+        "proposal": _proposal(a, user) if user is not None else None,
         "values": dict(a.values or {}), "geo": a.geo,
         # No rows = everyone on the trip (app/trips/who.py).
         "for": people.refs(who.get(a.id, [])),
@@ -412,7 +435,12 @@ def trip_section(session: Session, user: User, trip: Trip) -> dict:
         keys = _own_capture_keys(session, user, trip.id)
         activities = (acts_q.filter(TripActivity.source_item_key.in_(keys))
                       .order_by(TripActivity.starts_at, TripActivity.id).all()) if keys else []
+        # D-252: a viewer's export holds no pure proposal.
+        activities = scope.visible_activities(session, user, trip, activities)
     who = who_svc.activity_map(session, [a.id for a in activities])
+    # D-252: the proposed times too, for someone who sees proposals on this
+    # trip (its editors); a viewer's file has none (§16.2).
+    sees = owned or scope.sees_proposals(session, user, trip)
 
     # Costs: only the people on a cost see it (D-183), the trip's owner included.
     seen, share_map = costs.visible_expenses(session, trip, user)
@@ -435,10 +463,12 @@ def trip_section(session: Session, user: User, trip: Trip) -> dict:
         # A shared trip's file is a header: the rest of the trip isn't theirs.
         "notes": _s(trip.notes) if owned else None,
         "expense_currency": _s(trip.expense_currency) if owned else None,
+        # The trip's own theme (D-259); the model's proposal is derived, so left out.
+        "theme": _s(trip.theme) if owned else None,
         "source": trip.source if owned else None,
         "created_at": _z(trip.created_at) if owned else None,
         "updated_at": _z(trip.updated_at) if owned else None,
-        "timeline": [_activity(a, people, who) for a in activities],
+        "timeline": [_activity(a, people, who, user if sees else None) for a in activities],
         "expenses": [_expense(e, share_map.get(e.id, []), people, user) for e in expenses],
         "planned_costs": [_planned(b, budget_for.get(b.id, []), people, user)
                           for b in budget],

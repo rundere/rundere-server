@@ -41,6 +41,10 @@ _caller_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 _caller_agent: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "yonder_mcp_agent", default=None)
 
+# D-254 (SPEC-8 §16.5): an agent's times are always proposals, except a Note's.
+_NOTE = "note"
+_TIME_KEYS = ("when", "endWhen")
+
 INSTRUCTIONS = """Run·dere (formerly Yonder) is the user's personal travel planner.
 Tools act as the signed-in Run·dere user and see only what they can see in the app.
 Start with list_trips, then get_trip for the full picture (timeline, travellers,
@@ -57,6 +61,9 @@ that type's field keys. Research with the user's preferences: get_trip's
 `discovery_profile` (also get_discovery_profile) gives dietary restrictions,
 cuisines to avoid, allergies, budget, interests, their own notes and what they
 hid as "not my thing", and how to apply them; if it's blank, ask them first.
+On a trip with others, plan for the group: get_trip's `trip_preferences` is
+everyone's constraints combined with nobody named (null when the user can only
+view the trip); honour every one of them, and never guess whose each is.
 Use save_research to keep research on the user's Discover tab — in your own
 "research" section or updating a topic such as visa; it lands as a draft they
 review, and locked findings are theirs to keep. For Food & Drink or Events &
@@ -64,8 +71,18 @@ Activities use save_city_guide (a city summary plus rows — for food, say what 
 get); for a city's local phrases use save_phrases; for Safety & Transport use
 save_safety. Items in get_trip's
 `discovery_items` can go on the timeline with add_item_to_timeline. The
-research_* prompts are step-by-step research kits for these. Dates are
+research_* prompts are step-by-step research kits for these;
+research_itinerary plans the days onto the timeline as proposals. Clients that
+support MCP skills also get these kits and Run·dere's guides (planning,
+preferences, packing, saved places) as skills. Dates are
 ISO (YYYY-MM-DD, or YYYY-MM-DDTHH:MM local time for timeline items).
+Any time you give a timeline item is a proposal: add_activity, update_activity,
+add_item_to_timeline and file_saved_place write it as the item's proposed time
+and never change a firm (booked) time; the people on the trip lock it in. To
+suggest moving a booking, propose a new time on it with update_activity; it
+stays as booked until they lock it. In get_trip, `plan_status` is firm or
+proposed and `proposed_starts_at` is the suggestion. Notes are the exception:
+they are always firm.
 Saved places are the user's Places Library: Maps places they kept, with what to
 do there. capture_url saves one from a link, save_places pushes a whole list (try
 dry_run first; it is safe to repeat), import_places_csv imports a Run·dere CSV
@@ -82,7 +99,12 @@ balances and settle-up. Every cost is for the travellers tagged on it and only
 they (and whoever entered it) see it — tag planned costs with traveler_ids and
 never spread them to others. list_expenses shows both."""
 
-mcp = MCPServer("Run·dere", instructions=INSTRUCTIONS, version=settings.app_version)
+# D-262: Run·dere's skills over MCP (SEP-2640), for clients that support them;
+# the others see the same tools and prompts as before.
+from app.mcp_skills import Skills  # noqa: E402
+
+mcp = MCPServer("Run·dere", instructions=INSTRUCTIONS, version=settings.app_version,
+                extensions=[Skills()])
 
 
 # --------------------------------------------------------------------------- plumbing
@@ -127,7 +149,9 @@ def get_trip(trip_id: TripId) -> dict[str, Any]:
     places with lat/lon, the user's OWN Discover findings (weather, currency,
     visa, food, saved research…), the places/events/activities inside the Food
     and Events findings (`discovery_items`, each tied to its finding by
-    `finding_id`), the packing list, and linked captures. `trip.my_role` says
+    `finding_id`), the packing list, linked captures, and `trip_preferences`
+    (everyone's constraints combined, nobody named; editors only, else null:
+    plan for the group with it). `trip.my_role` says
     what the user may do here (viewer = read-only); each traveller has
     `has_account` (true = has a Run·dere login, false = a guest on the roster).
     A finding with an `attribution` (Open-Meteo weather) must be credited with
@@ -238,11 +262,14 @@ def add_activity(trip_id: TripId,
                                  "{\"name\": \"Noma\", \"when\": \"2026-09-06T19:00\", "
                                  "\"address\": \"…\"}")],
                  starts_at: Annotated[str | None, Field(
-                     description="Sort time (ISO); defaults to values.when")] = None,
+                     description="Proposed time (ISO); defaults to values.when")] = None,
                  traveler_ids: TravelerIds = None) -> dict[str, Any]:
-    """Add an item to a trip's timeline. Needs edit access to the trip."""
+    """Add an item to a trip's timeline. Needs edit access to the trip. Its
+    time is a proposal the people on the trip lock in (D-254); a Note's is firm."""
+    # D-254: agents always propose. A Note is never a proposal (§16.1), so
+    # its date stays where a Note's always was.
     body = api_v1.ActivityIn(type=type, values=values, starts_at=starts_at,
-                             traveler_ids=traveler_ids)
+                             traveler_ids=traveler_ids, propose=type != _NOTE)
     return _run(api_v1.api_add_activity, trip_id=trip_id, body=body)
 
 
@@ -253,17 +280,27 @@ def update_activity(trip_id: TripId,
                     values: Annotated[dict[str, Any] | None, Field(
                         description="Fields to change; MERGED into the current values. "
                                     "Set a key to null to clear it.")] = None,
-                    starts_at: Annotated[str | None, Field(description="New sort time (ISO)")] = None,
+                    starts_at: Annotated[str | None, Field(
+                        description="Proposed new time (ISO)")] = None,
                     traveler_ids: TravelerIds = None) -> dict[str, Any]:
-    """Edit a timeline item. Only what you pass changes; `values` is merged."""
+    """Edit a timeline item. Only what you pass changes; `values` is merged. A
+    new time (`starts_at`, values.when or values.endWhen) is proposed and the
+    booked time stays until someone locks it in (D-254); a Note's is firm."""
     def call(session, user):
+        a = session.get(TripActivity, activity_id)
+        mine = a is not None and a.trip_id == trip_id
+        # D-254: agents always propose; a Note is the one firm-only item.
+        propose = not (mine and (type or a.type) == _NOTE) and type != _NOTE
         merged = None
         if values is not None:
-            a = session.get(TripActivity, activity_id)
-            current = dict(a.values or {}) if a is not None and a.trip_id == trip_id else {}
+            current = dict(a.values or {}) if mine else {}
+            if propose:
+                # Only the times the agent sends become the proposal; the API
+                # carries the firm ones across untouched.
+                current = {k: v for k, v in current.items() if k not in _TIME_KEYS}
             merged = {k: v for k, v in {**current, **values}.items() if v is not None}
         body = api_v1.ActivityPatch(type=type, values=merged, starts_at=starts_at,
-                                    traveler_ids=traveler_ids)
+                                    traveler_ids=traveler_ids, propose=propose)
         return api_v1.api_update_activity(trip_id=trip_id, activity_id=activity_id,
                                           body=body, user=user, session=session)
     return _run(call)
@@ -870,7 +907,7 @@ def file_saved_place(place_id: Annotated[str, Field(description="Saved place id"
     return _run(lambda session, user: api_v1.file_place(
         session, user, place_id, trip_id, api_v1.SavedPlaceFileIn(
             starts_at=starts_at, activity_type=activity_type, notes=notes,
-            traveler_ids=traveler_ids)))
+            traveler_ids=traveler_ids, propose=True)))      # D-254
 
 
 @mcp.tool()
@@ -922,7 +959,9 @@ def save_research(trip_id: TripId,
                       description="Which place: a country code (\"CA\") or city key "
                                   "(\"CA:Banff\") — reuse the place_key of the matching "
                                   "finding in get_trip's `discovery`. Required except for "
-                                  "topic=research, where omitting it means the whole trip")] = None,
+                                  "topic=research, where omitting it means the whole trip, "
+                                  "and \"itinerary\" is the day-by-day plan's own slot "
+                                  "(research_itinerary)")] = None,
                   sources: Annotated[list[dict[str, str]] | None, Field(
                       description="Sources as [{\"title\": \"…\", \"url\": \"https://…\"}]")] = None,
                   ) -> dict[str, Any]:
@@ -1093,7 +1132,8 @@ def add_item_to_timeline(trip_id: TripId,
     filled in from the item (name, address, map link, website, what to get) —
     a Restaurant, Event or Tour / activity. The item then shows as on the
     timeline. Refused if it already is."""
-    body = api_v1.ItemToTimelineIn(starts_at=starts_at, traveler_ids=traveler_ids)
+    body = api_v1.ItemToTimelineIn(starts_at=starts_at, traveler_ids=traveler_ids,
+                                   propose=True)              # D-254: agents propose
     return _run(lambda session, user: api_v1.add_item_to_timeline(
         session, user, trip_id, item_id, body))
 

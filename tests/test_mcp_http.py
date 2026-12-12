@@ -315,7 +315,9 @@ if DEPS:
         a = ok(client, tok, "add_activity", trip_id=w["shared"], type="dining",
                values={"name": "MX Noma", "when": "2027-06-03T19:00", "partySize": "2"},
                traveler_ids=[w["tb"]])
-        assert a["starts_at"] == "2027-06-03T19:00" and a["traveler_ids"] == [w["tb"]]
+        # D-254: an agent's time is a proposal; the firm time stays empty.
+        assert not a["starts_at"] and a["proposed_starts_at"] == "2027-06-03T19:00"
+        assert a["traveler_ids"] == [w["tb"]]
         assert a["title"]
         u = ok(client, tok, "update_activity", trip_id=w["shared"], activity_id=a["id"],
                values={"partySize": "4", "address": None}, traveler_ids=[])
@@ -532,6 +534,25 @@ if DEPS:
             _prune_stale_drafts(s, w["shared"], set(), w["alice"])
             s.commit()
             assert s.get(DiscoveryFinding, f["id"]) is not None
+
+    def test_itinerary_note_has_its_own_slot(client, w):
+        # YONDER-407: research_itinerary saves its plan under place "itinerary",
+        # so it never supersedes the whole-trip research, nor is it swept as a
+        # place that left the trip.
+        tok = _tok(w["alice"])
+        trip = ok(client, tok, "save_research", trip_id=w["shared"], title="Day hikes",
+                  body_md="x")
+        plan = ok(client, tok, "save_research", trip_id=w["shared"], title="Day-by-day plan",
+                  body_md="### Day 1\n- 9:30 AM museum", place_key="itinerary")
+        again = ok(client, tok, "save_research", trip_id=w["shared"], title="Day-by-day plan",
+                   body_md="### Day 1\n- 10:00 AM museum", place_key="itinerary")
+        assert plan["id"] != trip["id"] and again["id"] == plan["id"]
+        from discover.runner import _prune_stale_drafts
+        with SessionLocal() as s:
+            _prune_stale_drafts(s, w["shared"], set(), w["alice"])
+            s.commit()
+            assert "Day hikes" in s.get(DiscoveryFinding, trip["id"]).body_md
+            assert "10:00 AM" in s.get(DiscoveryFinding, plan["id"]).body_md
 
     def test_research_api_endpoint(client, w):
         tok = _tok(w["alice"])
@@ -901,7 +922,8 @@ if DEPS:
         ids = {i["name"]: i["id"] for i in snap["discovery_items"]}
         fest = ok(client, tok, "add_item_to_timeline", trip_id=w["shared"],
                   item_id=ids["Film festival"])
-        assert fest["type"] == "event" and fest["starts_at"] == "2026-10-14T09:00"
+        assert fest["type"] == "event" and fest["proposed_starts_at"] == "2026-10-14T09:00"
+        assert not fest["starts_at"]                       # D-254: proposed, not firm
         assert fest["values"]["venue"] == "Jemaa el-Fnaa"
         food = ok(client, tok, "add_item_to_timeline", trip_id=w["shared"],
                   item_id=ids["Dar Yacout"], starts_at="2026-10-15T20:00")
@@ -993,7 +1015,8 @@ if DEPS:
         names = {p["name"]: p for p in r.json()["result"]["prompts"]}
         assert {"research_food_and_drink", "research_events_and_activities",
                 "research_local_phrases", "research_safety_and_transport",
-                "research_visa_and_entry", "research_trip_budget"} <= set(names)
+                "research_visa_and_entry", "research_trip_budget",
+                "research_itinerary"} <= set(names)
         args = {a["name"]: a.get("required") for a in names["research_food_and_drink"]["arguments"]}
         assert args["trip_id"] is True and not args.get("place_key")
         r = _rpc(client, tok, "prompts/get", {"name": "research_food_and_drink",
@@ -1009,7 +1032,8 @@ if DEPS:
         kits = client.get("/api/v1/research-kits", headers=h).json()
         by = {k["slug"]: k for k in kits}
         assert set(by) >= {"food-and-drink", "events-and-activities", "local-phrases",
-                           "safety-and-transport", "visa-and-entry", "trip-budget"}
+                           "safety-and-transport", "visa-and-entry", "trip-budget",
+                           "itinerary"}
         assert by["local-phrases"]["mcp_prompt"] == "research_local_phrases"
         assert by["food-and-drink"]["name"] == "rundere-food-and-drink"
         one = client.get("/api/v1/research-kits/events-and-activities", headers=h).json()
@@ -1019,6 +1043,67 @@ if DEPS:
         assert zipfile.ZipFile(io.BytesIO(z.content)).namelist() == ["rundere-food-and-drink/SKILL.md"]
         assert client.get("/api/v1/research-kits/nope", headers=h).status_code == 404
         assert client.get("/api/v1/research-kits/..%2Fapp.zip", headers=h).status_code == 404
+
+    # ------------------------------------------------------------------ skills over MCP (5.1, D-262)
+    def test_skills_over_mcp(client, w):
+        import hashlib
+        import yaml
+        from app import research_kits
+        tok = _tok(w["alice"])
+        # The extension is declared on the 2026-07-28 handshake (SEP-2640)…
+        meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
+                "io.modelcontextprotocol/clientCapabilities": {}}
+
+        def modern(method, params=None):
+            return _rpc(client, tok, method, {**(params or {}), "_meta": meta},
+                        headers={"mcp-protocol-version": "2026-07-28", "mcp-method": method})
+        caps = modern("server/discover").json()["result"]["capabilities"]
+        assert caps["extensions"]["io.modelcontextprotocol/skills"] == {}   # no directoryRead
+        assert "resources" in caps
+        listed = modern("skills/list").json()["result"]
+        # …and an older client that never asks still gets the same answer.
+        assert _rpc(client, tok, "skills/list").json()["result"]["skills"] == listed["skills"]
+        assert listed["resultType"] == "complete" and listed["cacheScope"] == "public"
+        by = {s["frontmatter"]["name"]: s for s in listed["skills"]}
+        # every kit and guide in the repo, and nothing else
+        assert set(by) == {k.name for k in research_kits.all_skills()}
+        assert {"rundere-itinerary", "rundere-planning", "rundere-preferences",
+                "rundere-packing", "rundere-saved-places"} <= set(by)
+        for kit in research_kits.all_skills():
+            s = by[kit.name]
+            assert s["uri"] == f"skill://rundere/{kit.name}/SKILL.md"
+            # the header is the SKILL.md's own YAML, exactly (a host checks it)
+            assert s["frontmatter"] == yaml.safe_load(kit.text.split("---\n")[1])
+            md = _rpc(client, tok, "resources/read", {"uri": s["uri"]}).json()["result"]
+            raw = md["contents"][0]["text"].encode()
+            assert md["contents"][0]["text"] == kit.text
+            assert s["resources"][0] == {"uri": s["uri"], "size": len(raw),
+                                         "digest": "sha256:" + hashlib.sha256(raw).hexdigest()}
+        got = _rpc(client, tok, "skills/get",
+                   {"uri": "skill://rundere/rundere-packing/SKILL.md"}).json()["result"]
+        assert got["skill"] == by["rundere-packing"]
+        bad = _rpc(client, tok, "skills/get", {"uri": "skill://rundere/nope/SKILL.md"}).json()
+        assert bad["error"]["code"] == -32602
+        # the same for everyone: no user, trip or token in what's served
+        other = _rpc(client, _tok(w["bob"]), "skills/list").json()["result"]
+        assert other["skills"] == listed["skills"]
+        assert not any(x in json.dumps(listed) for x in (w["shared"], "traveller@", "Bearer"))
+        # guides are skills and zips, never research_* prompts
+        prompts = {p["name"] for p in _rpc(client, tok, "prompts/list").json()["result"]["prompts"]}
+        assert "research_itinerary" in prompts and not any("packing" in p for p in prompts)
+
+    def test_skills_api(client, w):
+        import io, zipfile
+        h = {"authorization": f"Bearer {_tok(w['alice'])}"}
+        assert client.get("/api/v1/skills").status_code == 401
+        by = {s["slug"]: s for s in client.get("/api/v1/skills", headers=h).json()}
+        assert by["packing"]["kind"] == "guide" and by["packing"]["mcp_prompt"] is None
+        assert by["itinerary"]["mcp_prompt"] == "research_itinerary"
+        assert by["planning"]["mcp_skill"] == "skill://rundere/rundere-planning/SKILL.md"
+        z = client.get("/api/v1/skills/saved-places.zip", headers=h)
+        assert zipfile.ZipFile(io.BytesIO(z.content)).namelist() == ["rundere-saved-places/SKILL.md"]
+        assert client.get("/api/v1/skills/nope.zip", headers=h).status_code == 404
 
 
     # ------------------------------------------------------------------ likes & dislikes, safety (4.5)

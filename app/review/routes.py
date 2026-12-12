@@ -147,7 +147,50 @@ def _fields(payload: dict) -> list[dict]:
                              "pending", "unknown"],
                  "missing": False, "editable": True})
     text_field("Reference", "/booking_reference")
+    if t in _PRICED:
+        rows.extend(_cost_fields(payload.get("payment") or {}))
     return rows
+
+
+# Bookings whose price can become trip costs (D-263); notes and unknowns can't.
+_PRICED = {"flight", "lodging", "event", "ground_transport"}
+_MONEY = (("total", "Booking total"), ("paid", "Paid at booking"), ("due", "Still to pay"))
+
+
+def _cost_fields(payment: dict) -> list[dict]:
+    """The booking's price as editable rows (D-263), grouped "costs" so the
+    form can head them. Moving an amount between "Paid at booking" and "Still
+    to pay" is how a reviewer switches Actual and Planned."""
+    rows = []
+    for slot, label in _MONEY:
+        m = payment.get(slot) or {}
+        amount = m.get("amount")
+        rows.append({"label": label, "path": f"/payment/{slot}/amount", "kind": "number",
+                     "value": _amount_text(amount), "group": "costs",
+                     "missing": False, "editable": True})
+        rows.append({"label": f"{label} currency", "path": f"/payment/{slot}/currency",
+                     "kind": "currency", "value": m.get("currency") or "",
+                     "group": "costs", "missing": False, "editable": True})
+    rows.append({"label": "Balance due by", "path": "/payment/due_date", "kind": "date",
+                 "value": payment.get("due_date") or "", "group": "costs",
+                 "missing": False, "editable": True})
+    return rows
+
+
+def _amount_text(amount) -> str:
+    """1200.0 → "1200", 1284.5 → "1284.5": as a person would type it."""
+    if amount is None:
+        return ""
+    return format(float(amount), "f").rstrip("0").rstrip(".")
+
+
+def parse_amount(raw: str) -> float | None:
+    """A reviewer's amount: "1,200.50" or "1200.5"; None if unreadable or < 0."""
+    try:
+        v = float(raw.replace(",", "").replace(" ", ""))
+    except ValueError:
+        return None
+    return v if v >= 0 and v == v and v != float("inf") else None
 
 
 # Ground modes in the order the review dropdown offers them, and their labels.
@@ -218,6 +261,25 @@ def _apply_edit(payload: dict, path: str, raw: str, kind: str) -> bool:
         # field lock (D-13/RULE-15), which is the audit trail that matters.
         target.setdefault("origin", "document")
         return before != (target["local"], target["precision"])
+
+    if kind in ("number", "currency", "date"):
+        # The booking's price (D-263): typed values, so the payload stays
+        # schema-valid. An unreadable entry leaves the value untouched, as an
+        # unparseable time does; service.tidy_payment rebuilds the Money.
+        if not raw:
+            after = None
+        elif kind == "number":
+            after = parse_amount(raw)
+        elif kind == "currency":
+            after = raw.upper() if re.fullmatch(r"[A-Za-z]{3}", raw) else None
+        else:
+            after = raw if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw) else None
+        if raw and after is None:
+            return False
+        if node.get(leaf) == after:
+            return False
+        node[leaf] = after
+        return True
 
     before = node.get(leaf)
     after = raw or None
@@ -327,6 +389,13 @@ def _bucket_of(item: TravelItem) -> str:
     return "all"
 
 
+# Row labels in the Inbox, per state (_view). "all" is an item no bucket holds
+# (not resolved yet), which gets the fallback.
+_STATE_LABELS = {"attention": "Needs you", "waiting": "Waiting for a trip",
+                 "ready": "Ready", "staged": "Approved", "logged": "Logged",
+                 "ignored": "Ignored"}
+
+
 # The linear pipeline every item walks. Not every item hits every stage — a
 # clean flight with a trip enters straight at "Ready to Approve"; a hotel with
 # no trip waits at stage 2 — but the order never changes and "Logged" is always
@@ -370,6 +439,16 @@ def _trip_name(item: TravelItem) -> str | None:
 
 # Review reasons from the AdventureLog collection ladder (see _view).
 _COLLECTION_CODES = {"no_collection_match", "ambiguous_collection", "collection_not_selected"}
+
+
+def _costs_split(item: TravelItem, payload: dict) -> tuple[int, int] | None:
+    """This flight's share of a fare its booking's flights all print (D-266)."""
+    from sqlalchemy.orm import object_session
+    from app import booking_costs
+    session = object_session(item)
+    if session is None or item.item_type != "flight" or not booking_costs.amounts(payload):
+        return None
+    return booking_costs.split_of(session, item, payload)
 
 
 def _view(item: TravelItem) -> dict:
@@ -418,10 +497,18 @@ def _view(item: TravelItem) -> dict:
     if (item.revision or {}).get("action") == "supersede":
         note = "Replaces an earlier version of the same booking."
 
+    state = "ignored" if review.get("action_taken") == "ignored" else bucket
     return {
         "id": item.id,
         "bucket": bucket,
+        # What the row's label says. "All" lists every capture, so a row must
+        # name its own state there; before, anything that wasn't Needs you or
+        # Approved read "Ready", and an ignored item looked as if Ignore did
+        # nothing.
+        "state": state,
+        "state_label": _STATE_LABELS.get(state, "Not checked yet"),
         "trip_id": item.trip_id,
+        "owner_id": item.owner_id,
         "stages": _stage_path(bucket, review),
         "kind": sm.kind_label(payload),
         "headline": sm.headline(payload),
@@ -448,7 +535,9 @@ def _view(item: TravelItem) -> dict:
         # reason but an ENABLED button, never the old reasonless dead end.
         "blocked": bucket == "attention" and resolve_state != "ok",
         "writes": sm.write_preview(payload, resolution, item.revision,
-                                   trip_name=_trip_name(item)),
+                                   trip_name=_trip_name(item),
+                                   costs_off=bool((item.review or {}).get("costs_off")),
+                                   costs_split=_costs_split(item, payload)),
         "payload": payload,
         "source": item.source or {},
     }
@@ -493,7 +582,9 @@ def queue(request: Request, bucket: str = "attention", trip: str | None = None,
             trip = None
         else:
             trip_name = t.name
-            views = [v for v in views if v["trip_id"] == trip]
+            # A trip's link is about what's still to do there, so ignored
+            # captures stay out of it; the plain All view still lists them.
+            views = [v for v in views if v["trip_id"] == trip and v["state"] != "ignored"]
     shown = views if bucket == "all" else [v for v in views if v["bucket"] == bucket]
     return templates.TemplateResponse(request, "queue.html", {
         "items": shown, "counts": _counts(views),
@@ -592,8 +683,12 @@ async def save(item_id: str, request: Request, bucket: str = "attention",
     who_ids = ([int(k[4:]) for k, _ in form.multi_items()
                 if k.startswith("who:") and k[4:].isdigit()]
                if "who_present" in form else None)
+    # Costs (D-263): "don't log costs" and who paid, kept on the review.
+    costs_off = ("costs_off" in form) if "costs_present" in form else None
+    payer = str(form.get("cost_payer") or "")
     changed = service.apply_edits(session, item, fields=fields, passenger_ids=pax,
-                                  traveler_ids=who_ids)
+                                  traveler_ids=who_ids, costs_off=costs_off,
+                                  cost_payer_id=int(payer) if payer.isdigit() else None)
 
     # "Save & approve": correcting the data and approving it in one click, while
     # keeping the two conceptually distinct (D-31). We only approve if the item
@@ -885,7 +980,8 @@ def _reresolve(session: Session, item: TravelItem) -> None:
         resolve_item(session, item, load_homes_for_user(session, item.owner_id), collections,
                      load_enablement(session), airports=airports,
                      geocoder=geocoder, country_names=country_names,
-                     identities=load_identities(session),  # self/guest needs these
+                     # self/guest needs these; only the owner's people (D-265)
+                     identities=load_identities(session, item.owner_id, scoped=True),
                      external=clients.external)
         session.commit()
     except Exception:
@@ -893,7 +989,8 @@ def _reresolve(session: Session, item: TravelItem) -> None:
         log.exception("re-resolve failed for item %s", item.id)
 
 
-def _passenger_context(session: Session, payload: dict) -> dict | None:
+def _passenger_context(session: Session, payload: dict,
+                       me: int | None = None, owner_id: str | None = None) -> dict | None:
     """Who-flew choices for a flight, drawn from the configured Travellers — NOT
     free text (owner, 2026-08-05). Each identity is offered as a checkbox,
     pre-checked when it matches a name the document listed; any document name
@@ -903,16 +1000,22 @@ def _passenger_context(session: Session, payload: dict) -> dict | None:
         return None
     from app.resolving import load_identities
     from resolve.identity import match_identity
-    identities = load_identities(session)
+    # Only the capture owner's people (D-265), not every traveller on the server.
+    identities = load_identities(session, owner_id, scoped=True)
     doc_names = [t.get("raw_name") for t in (payload.get("travelers") or [])
                  if t.get("raw_name")]
     selected, unmatched = set(), []
     for name in doc_names:
         ident, _, _ = match_identity(name, identities)
         (selected.add(ident.id) if ident else unmatched.append(name))
+    from app.trips import who
+    logins = who.with_login(session, [i.id for i in identities])
+    identities = sorted(identities, key=lambda i: who.order_key(i.id, i.display_name,
+                                                                logins, me))
     return {
         "have_identities": bool(identities),
         "identities": [{"id": i.id, "name": i.display_name, "kind": i.kind,
+                        "has_account": int(i.id) in logins,
                         "selected": i.id in selected} for i in identities],
         "doc_names": doc_names,
         "unmatched": unmatched,
@@ -932,14 +1035,50 @@ def _who_context(session: Session, item: TravelItem, payload: dict) -> dict | No
     roster = who.roster_ids(session, item.trip_id)
     if len(roster) < 2:
         return None
-    names = {t.id: t.display_name for t in session.query(TravelerIdentity)
-             .filter(TravelerIdentity.id.in_(roster)).all()}
+    idents = {t.id: t for t in session.query(TravelerIdentity)
+              .filter(TravelerIdentity.id.in_(roster)).all()}
+    names = {tid: t.display_name for tid, t in idents.items()}
+    me = default_traveler(session, item)
     chosen = set((item.review or {}).get("traveler_ids") or [])
     if not chosen:
-        chosen = {default_traveler(session, item)} & set(names)
+        chosen = {me} & set(names)
     chosen = (chosen & set(names)) or set(names)
-    return {"travelers": [{"id": tid, "name": n, "checked": tid in chosen}
-                          for tid, n in sorted(names.items(), key=lambda kv: kv[1].lower())]}
+    logins = who.with_login(session, names)
+    return {"travelers": [{"id": tid, "name": n, "checked": tid in chosen,
+                           "kind": idents[tid].kind, "has_account": tid in logins}
+                          for tid, n in sorted(names.items(), key=lambda kv: who.order_key(
+                              kv[0], kv[1], logins, me))]}
+
+
+def costs_context(session: Session, item: TravelItem, payload: dict) -> dict | None:
+    """D-263: the review's Costs controls, for a priced booking. `payers` (the
+    trip's travellers) only once it's filed to a trip; the default payer is
+    whoever captured it."""
+    if payload.get("item_type") not in _PRICED:
+        return None
+    review = item.review or {}
+    pay = payload.get("payment") or {}
+    ctx = {"off": bool(review.get("costs_off")),
+           "priced": bool(pay.get("total") or pay.get("paid") or pay.get("due")),
+           "paid": bool(pay.get("paid")), "payer_id": None, "payers": []}
+    if item.trip_id:
+        from app.models import TravelerIdentity
+        from app.trips import who
+        roster = who.roster_ids(session, item.trip_id)
+        idents = {t.id: t for t in session.query(TravelerIdentity)
+                  .filter(TravelerIdentity.id.in_(roster)).all()}
+        names = {tid: t.display_name for tid, t in idents.items()}
+        me = default_traveler(session, item)
+        chosen = review.get("cost_payer_id")
+        if chosen not in names:
+            chosen = me
+        ctx["payer_id"] = chosen if chosen in names else None
+        logins = who.with_login(session, names)
+        ctx["payers"] = [{"id": tid, "name": n, "kind": idents[tid].kind,
+                          "has_account": tid in logins}
+                         for tid, n in sorted(names.items(), key=lambda kv: who.order_key(
+                             kv[0], kv[1], logins, me))]
+    return ctx
 
 
 def default_traveler(session: Session, item: TravelItem) -> int | None:
@@ -992,8 +1131,10 @@ def _detail_response(request: Request, session: Session, item: TravelItem,
                                               load_enablement(session))]
     ctx = {"i": view, "violations": violations, "saved": saved, "bucket": bucket,
            "approve_refused": approve_refused,
-           "pax": _passenger_context(session, view["payload"]),
+           "pax": _passenger_context(session, view["payload"], default_traveler(session, item),
+                                     item.owner_id),
            "who": _who_context(session, item, view["payload"]),
+           "costs": costs_context(session, item, view["payload"]),
            # Two independent trip pickers (2.1.2): the AdventureLog collection the
            # item files into (drives the commit; only when AL is configured), and
            # the in-house Yonder trip it belongs to (association only). Either can
@@ -1327,6 +1468,8 @@ def _label_plans(session: Session, summary: dict) -> None:
             system, label = sm._TARGET_LABEL.get(r.get("target"), ("", r.get("target")))
             if r.get("target") == "yonder.activity":
                 label = f"On {trip.name}" if trip is not None else "On your trip"
+            elif r.get("target") == "yonder.costs" and r.get("text"):
+                label = r["text"]                        # D-263: what it adds to Costs
             r["system"], r["label"] = system, label
 
 

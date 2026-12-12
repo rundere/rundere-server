@@ -93,7 +93,8 @@ if DEPS:
             assert s.query(m.JournalEntry).filter_by(owner_id=uid).count() == 4
             caps = s.query(m.TravelItem).filter_by(owner_id=uid).all()
             assert sorted(c.item_type for c in caps) == [
-                "event", "event", "event", "flight", "ground_transport", "lodging"]
+                "event", "event", "event", "event", "event", "flight", "flight",
+                "ground_transport", "lodging"]
             # The drive from Paris to Nice carries its route line, no router needed.
             drive = next(a for a in s.query(m.TripActivity).filter_by(trip_id=france.id)
                          if a.type == "drive")
@@ -138,29 +139,29 @@ if DEPS:
             assert sorted(j.entry_date for j in s.query(m.JournalEntry).filter_by(
                 owner_id=uid)) == [shift(v) for v in before_journal]
             # The waiting captures are rebuilt, not doubled.
-            assert s.query(m.TravelItem).filter_by(owner_id=uid).count() == 6
-            assert s.query(m.IngestBatch).filter_by(user_id=uid).count() == 6
+            assert s.query(m.TravelItem).filter_by(owner_id=uid).count() == 9
+            assert s.query(m.IngestBatch).filter_by(user_id=uid).count() == 8
             # Again the same day: nothing to do.
             assert demo_seed.roll(s, later) == {"rolled": 0}
 
     def test_the_seed_captures_come_from_several_channels_and_stay_fictional(seeded):
         # YONDER-391: web, forwarded email (JSON-LD and .ics) and Calendar captures,
-        # all read without AI, and no new flight.
+        # all read without AI; the one flight booking is a return (D-266).
         _, uid = seeded
         with SessionLocal() as s:
             batches = s.query(m.IngestBatch).filter_by(user_id=uid).all()
             assert sorted((b.payload or {}).get("capture_channel") for b in batches) == [
-                "email", "email", "gcal", "web", "web", "web"]
+                "email", "email", "gcal", "web", "web", "web", "web", "web"]
             items = s.query(m.TravelItem).filter_by(owner_id=uid).all()
             assert {i.extraction["extractor"] for i in items} == {"jsonld", "ical", "gcal"}
             assert all(i.status["extract"] == "ok" for i in items)
-            assert [i.item_type for i in items].count("flight") == 1
+            assert [i.item_type for i in items].count("flight") == 2
             refs = {i.extraction["payload"].get("booking_reference") for i in items}
             assert {"DEMO-TK9", "DEMO-TH4", "DEMO-EV7", "DEMO-RL2"} <= refs
             # Seeding again without --replace, or rolling the same day, adds nothing.
             assert demo_seed.seed(s, today=TODAY)["seeded"] is False
             assert demo_seed.roll(s, TODAY) == {"rolled": 0}
-            assert s.query(m.IngestBatch).filter_by(user_id=uid).count() == 6
+            assert s.query(m.IngestBatch).filter_by(user_id=uid).count() == 8
 
     def test_the_seed_files_places_into_lists(seeded):
         _, uid = seeded
@@ -206,6 +207,84 @@ if DEPS:
             s.expire_all()
             assert s.get(m.User, uid).ui_theme == seen[-1]
 
+    def _seed_51(uid, day):
+        """What the apps test 5.1 against (YONDER-425), checked on `day`'s dates."""
+        from app import trip_themes
+        from app.trips import trip_preferences
+        d = lambda n: (day + timedelta(days=n)).isoformat()
+        with SessionLocal() as s:
+            t = _trips(s)
+            lis, france = t["demo:lisbon"], t["demo:france"]
+            # A theme suggestion on every trip, keyed so a page view keeps it.
+            for trip in t.values():
+                assert trip.theme_suggestion and trip.theme_suggestion_key == \
+                    trip_themes.fingerprint(trip_themes.inputs(s, trip),
+                                            trip_themes.months(trip), trip_themes._pool())
+            # The roster's combined constraints (D-251): Jane's and Sam's.
+            food = trip_preferences.combined_values(s, lis.id)["food"]
+            assert "vegetarian" in food["dietary_restrictions"] and food["allergies"]
+            # One timed proposal, one firm item with a proposal (D-252).
+            acts = {a.values.get("name"): a for a in s.query(m.TripActivity)
+                    .filter(m.TripActivity.trip_id.in_([lis.id, france.id]))}
+            lello, orsay = acts["Livraria Lello"], acts["Musée d'Orsay"]
+            assert (lello.starts_at, lello.proposed_start) == ("", f"{d(3)}T09:30")
+            assert (orsay.starts_at, orsay.proposed_start) == (f"{d(22)}T10:00",
+                                                               f"{d(22)}T14:00")
+            assert s.query(m.PackingTemplate).filter_by(user_id=uid).count() == 1
+            items = {i.extraction["payload"].get("booking_reference"): i
+                     for i in s.query(m.TravelItem).filter_by(owner_id=uid)}
+            assert items["DEMO-FD8"].review["action_taken"] == "ignored"
+            assert items["DEMO-OP5"].trip_id == france.id
+        h = _bearer(uid)
+        rv = client.get("/api/v1/review", headers=h).json()
+        # The return flight is ready and would start a Japan trip; the other
+        # Tokyo bookings wait for one.
+        assert (rv["counts"]["waiting"], rv["counts"]["ready"], rv["counts"]["all"]) == (5, 3, 9)
+        # The demo's own people (D-265), and one fare on both flights, shown as
+        # each flight's share (D-266).
+        with SessionLocal() as s:
+            assert {t.owner_id for t in s.query(m.TravelerIdentity).filter(
+                m.TravelerIdentity.display_name.in_(demo_seed._PEOPLE_NAMES))} == {uid}
+            legs = [i.id for i in s.query(m.TravelItem).filter_by(owner_id=uid,
+                                                                    item_type="flight")]
+        for iid in legs:
+            writes = [w["text"] for w in client.get(f"/api/v1/review/{iid}",
+                                                    headers=h).json()["writes"]]
+            assert any("its share of GBP 1,240.00 across 2 flights" in w for w in writes), writes
+        costs = {}
+        for ref in ("DEMO-TH4", "DEMO-OP5"):
+            with SessionLocal() as s:
+                iid = next(i.id for i in s.query(m.TravelItem).filter_by(owner_id=uid)
+                           if i.extraction["payload"].get("booking_reference") == ref)
+            costs[ref] = client.get(f"/api/v1/review/{iid}", headers=h).json()
+        hotel, opera = costs["DEMO-TH4"], costs["DEMO-OP5"]
+        assert hotel["costs"]["priced"] and hotel["costs"]["paid"]
+        assert {f["path"]: f["value"] for f in hotel["fields"]}["/payment/due_date"] == \
+            (day + timedelta(days=91)).isoformat()
+        paid = {f["path"]: f["value"] for f in opera["fields"]}["/payment/paid/amount"]
+        assert opera["costs"]["priced"] and float(paid) == 0 and opera["costs"]["payers"]
+
+    def test_the_seed_has_the_51_data_and_the_roll_keeps_it(seeded):
+        """YONDER-425: what the apps test 5.1 against, still there after a page
+        view (no model to ask) and after the roll moves every trip a month on."""
+        _, uid = seeded
+        _seed_51(uid, TODAY)
+        with SessionLocal() as s:                 # a page view leaves the suggestion
+            from app import trip_themes
+            for trip in demo_seed.seeded_trips(s):
+                trip_themes.ensure(s, trip, uid)
+            assert not trip_themes._running
+        later = TODAY + timedelta(days=40)       # new months for every trip
+        with SessionLocal() as s:
+            assert demo_seed.roll(s, later) == {"rolled": 40}
+        _seed_51(uid, later)
+        with SessionLocal() as s:                # --replace starts the profiles over
+            assert demo_seed.seed(s, replace=True, today=TODAY)["seeded"] is True
+            people = [t.id for t in s.query(m.TravelerIdentity).filter(
+                m.TravelerIdentity.display_name.in_(demo_seed._PEOPLE_NAMES))]
+            assert s.query(m.DiscoveryProfile).filter(
+                m.DiscoveryProfile.traveler_id.in_(people)).count() == 2
+
     def test_replace_leaves_no_strays(seeded):
         _, uid = seeded
         mods = (m.PlaceList, m.PlaceListMember, m.SavedPlace, m.TravelItem)
@@ -213,7 +292,7 @@ if DEPS:
             before = [s.query(mod).filter_by(owner_id=uid).count() for mod in mods]
             assert demo_seed.seed(s, replace=True, today=TODAY)["seeded"] is True
             assert [s.query(mod).filter_by(owner_id=uid).count() for mod in mods] == before
-            assert s.query(m.IngestBatch).filter_by(user_id=uid).count() == 6
+            assert s.query(m.IngestBatch).filter_by(user_id=uid).count() == 8
             demo_seed._remove(s, s.get(m.User, uid))
             assert not any(s.query(mod).filter_by(owner_id=uid).count() for mod in mods)
             assert not s.query(m.IngestBatch).filter_by(user_id=uid).count()

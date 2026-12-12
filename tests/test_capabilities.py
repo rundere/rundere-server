@@ -56,11 +56,44 @@ if DEPS:
                      "/api/v1/places/lists", "/api/v1/trips/none/timeline.pdf",
                      "/account/export", "/account/delete"):
             assert client.get(path, follow_redirects=False).status_code != 404, path
-        # POST-only and roster routes (trip_create, trip_roster): signed out, the
-        # route answers 401, never 404 or 405.
+        # POST-only, roster and profile routes (trip_create, trip_roster,
+        # my_profiles, my_inventory): signed out, the route answers 401, never 404 or 405.
         for method, path in (("post", "/api/v1/trips"),
                              ("get", "/api/v1/trips/none/travelers"),
                              ("post", "/api/v1/trips/none/travelers"),
-                             ("delete", "/api/v1/trips/none/travelers/none")):
+                             ("delete", "/api/v1/trips/none/travelers/none"),
+                             # trip_map (D-256)
+                             ("get", "/api/v1/trips/none/map"),
+                             ("put", "/api/v1/me/trip-map-filters"),
+                             # trip_packing_controls (YONDER-411)
+                             ("put", "/api/v1/trips/none/packing/bags"),
+                             ("put", "/api/v1/trips/none/packing/templates"),
+                             # discover_controls (YONDER-411)
+                             ("patch", "/api/v1/trips/none/findings/none"),
+                             ("post", "/api/v1/trips/none/findings/none/lock"),
+                             ("post", "/api/v1/trips/none/findings/none/rerun"),
+                             ("post", "/api/v1/trips/none/discovery-items/none/hide"),
+                             # trip_manage (YONDER-409)
+                             ("delete", "/api/v1/trips/none"),
+                             ("get", "/api/v1/trips/none/shares"),
+                             ("post", "/api/v1/trips/none/shares"),
+                             ("delete", "/api/v1/trips/none/shares/none"),
+                             ("put", "/api/v1/trips/none/owner"),
+                             # my_profiles, my_inventory (YONDER-408)
+                             ("get", "/api/v1/me/discovery-profile/editor"),
+                             ("patch", "/api/v1/me/discovery-profile"),
+                             ("put", "/api/v1/me/discovery-profile"),
+                             ("get", "/api/v1/me/packing-profile"),
+                             ("put", "/api/v1/me/packing-profile"),
+                             ("patch", "/api/v1/me/packing-profile"),
+                             ("get", "/api/v1/me/inventory"),
+                             ("post", "/api/v1/me/inventory"),
+                             ("patch", "/api/v1/me/inventory/none"),
+                             ("delete", "/api/v1/me/inventory/none"),
+                             ("get", "/api/v1/me/bags"),
+                             ("post", "/api/v1/me/bags"),
+                             ("get", "/api/v1/me/packing-templates"),
+                             ("post", "/api/v1/me/packing-templates"),
+                             ("delete", "/api/v1/me/packing-templates/none")):
             r = getattr(client, method)(path, follow_redirects=False)
             assert r.status_code not in (404, 405), (method, path, r.status_code)

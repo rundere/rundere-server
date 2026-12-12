@@ -99,6 +99,14 @@ The same principle as SPEC-4.2 §2: a **thin client of `/api/v1`**. Every rule
   certificate, so private-CA servers are added in Settings → Servers. Links with
   sign-in details in the address, or plain http to anything other than this
   device, are refused. Nothing is saved until the person confirms.
+- **D-264 — The 5.1 writes need a connection (proposed 2026-12-08; agreed by
+  merging).** Proposing, locking and moving times, trip access, profiles and
+  inventory, Discover and packing controls, the trip map's filters and a
+  booking's costs are all sent straight away and never queued. As before, the
+  outbox keeps only new journal entries, new expenses and shares. Queuing an
+  edit to shared trip state could replay it over someone else's later change.
+  The app gates each of these on its 5.1 capability, never on the server's
+  version.
 
 ## 5. The server API the app uses
 

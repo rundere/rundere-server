@@ -210,6 +210,47 @@ def filing_trip_filter(session, user):
     return or_(cond, Trip.id.in_(roster)) if roster else cond
 
 
+def visible_traveler_ids(session, user) -> set[int] | None:
+    """The travellers this person may see and pick (D-265), or None meaning
+    "all" (auth off). Yourself; the travellers on trips you own, are shared
+    or travel on (the guests on them, and through them the users you travel
+    with); the owners and sharers of those trips; and the travellers you
+    created. Admins get the same rule here: their pickers don't list
+    everyone's people. The admin Travellers page lists all (D-124)."""
+    if unrestricted(user):
+        return None
+    if user is None:
+        return set()
+    from app.models import TravelerIdentity
+    ids: set[int] = set()
+    if getattr(user, "traveler_id", None) is not None:
+        ids.add(user.traveler_id)
+    trips = ({row[0] for row in session.query(Trip.id).filter(Trip.owner_id == user.id)}
+             | _member_trip_ids(session, user) | _roster_trip_ids(session, user))
+    if trips:
+        ids |= {row[0] for row in session.query(TripTraveler.traveler_id)
+                .filter(TripTraveler.trip_id.in_(trips))}
+        people = ({row[0] for row in session.query(Trip.owner_id).filter(Trip.id.in_(trips))}
+                  | {row[0] for row in session.query(TripMember.user_id)
+                     .filter(TripMember.trip_id.in_(trips))})
+        people.discard(None)
+        if people:
+            ids |= {row[0] for row in session.query(User.traveler_id)
+                    .filter(User.id.in_(people), User.traveler_id.isnot(None))}
+    ids |= {row[0] for row in session.query(TravelerIdentity.id)
+            .filter(TravelerIdentity.owner_id == user.id)}
+    return ids
+
+
+def traveler_filter(session, user):
+    """`visible_traveler_ids` as a predicate for query(TravelerIdentity)."""
+    from app.models import TravelerIdentity
+    ids = visible_traveler_ids(session, user)
+    if ids is None:
+        return true()
+    return TravelerIdentity.id.in_(ids) if ids else false()
+
+
 def visible_trip_ids(session, user) -> set[str] | None:
     """The set of VIEW-visible trip ids, or None meaning "all" (unrestricted) —
     for scoping child tables by trip_id without a join."""
@@ -275,6 +316,39 @@ def trip_role(session, user, trip) -> str | None:
     if _is_member(session, user, trip) or _admin_sees(session, user, trip.owner_id):
         return "viewer"
     return None
+
+
+def sees_proposals(session, user, trip) -> bool:
+    """D-252 (SPEC-8 §16.2): the trip's editors — owner, traveller, admin for an
+    ownerless trip — see and change proposals; a viewer (an explicit share,
+    support access) never sees one. Decided by role rather than
+    `can_edit_trip`, so a demo server's visitors, who may edit nothing (D-198),
+    still see the demo trips' timelines whole."""
+    return trip_role(session, user, trip) in ("owner", "traveller", "admin")
+
+
+def visible_activities(session, user, trip, acts=None) -> list:
+    """The trip's timeline items this person may see (D-252). Every user-facing
+    reader goes through here, so no path filters on its own: a viewer gets no
+    pure proposal, and a firm item with a pending proposal shows at its firm
+    time. `acts` lets a caller pass items it has already loaded."""
+    from app.trips import proposals
+    if acts is None:
+        from app.models import TripActivity
+        acts = session.query(TripActivity).filter(TripActivity.trip_id == trip.id).all()
+    if sees_proposals(session, user, trip):
+        return list(acts)
+    return [a for a in acts if not proposals.is_pure_proposal(a)]
+
+
+def can_manage_trip(session, user, trip) -> bool:
+    """Delete the trip: its owner, or an admin for an ownerless trip (D-211).
+    Narrower than `can_edit_trip`: a traveller edits but doesn't delete, the
+    same rule as the API (YONDER-409). A demo server deletes nothing (D-198)."""
+    from app import demo
+    if demo.read_only():
+        return False
+    return trip_role(session, user, trip) in ("owner", "admin")
 
 
 # Back-compat alias — "access" means view.
@@ -396,6 +470,12 @@ def can_edit_capture(user, item) -> bool:
     a demo server edits nothing (D-198)."""
     if item is None:
         return False
+    return can_edit_capture_of(user, item.owner_id)
+
+
+def can_edit_capture_of(user, owner_id) -> bool:
+    """`can_edit_capture` from the capture's owner alone, for lists built from
+    views rather than rows (the API's Inbox rows, YONDER-427)."""
     from app import demo
     if demo.read_only():
         return False
@@ -403,9 +483,9 @@ def can_edit_capture(user, item) -> bool:
         return True
     if user is None:
         return False
-    if item.owner_id is not None and item.owner_id == user.id:
+    if owner_id is not None and owner_id == user.id:
         return True
-    return _admin_edits(user, item.owner_id)
+    return _admin_edits(user, owner_id)
 
 
 def require_capture_edit(user, item) -> None:

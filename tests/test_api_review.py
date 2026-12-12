@@ -201,6 +201,151 @@ if DEPS:
         who = {t["name"]: t["selected"] for t in r.json()["item"]["who"]}
         assert who == {"RV Alice": False, "RV Bob": True}
 
+    # ------------------------------------------------------------------ costs (D-263)
+    def test_costs_are_edited_on_review(w):
+        """The booking's price is reviewed before anything is logged: typed amounts,
+        a currency filled from the booking's other one, `cost` kept as the total,
+        each edit a field lock; payer and "don't log" kept on the review."""
+        h = H(w["alice"])
+        d = client.get(f"/api/v1/review/{w['event']}", headers=h).json()
+        costs = [f["path"] for f in d["fields"] if f.get("group") == "costs"]
+        assert "/payment/paid/amount" in costs and "/payment/due_date" in costs
+        assert d["costs"]["payer_id"] == w["ta"] and not d["costs"]["priced"]
+        r = client.patch(f"/api/v1/review/{w['event']}", headers=h, json={"fields": {
+            "/payment/total/amount": "1,200", "/payment/total/currency": "eur",
+            "/payment/paid/amount": "300", "/payment/due_date": "2027-03-01"}})
+        assert r.status_code == 200, r.text
+        assert "/payment/paid/amount" in r.json()["item"]["locked_fields"]
+        with SessionLocal() as s:
+            p = s.get(TravelItem, w["event"]).extraction["payload"]
+        eur = lambda a: {"amount": a, "currency": "EUR"}
+        assert p["payment"] == {"total": eur(1200.0), "paid": eur(300.0), "due": None,
+                                "due_date": "2027-03-01"}
+        assert p["cost"] == eur(1200.0)
+        # Paid → still to pay is how a reviewer turns the Actual into a plan.
+        r = client.patch(f"/api/v1/review/{w['event']}", headers=h, json={
+            "fields": {"/payment/paid/amount": "", "/payment/due/amount": "300"},
+            "cost_payer_id": w["tb"], "costs_off": True})
+        assert r.status_code == 200, r.text
+        c = r.json()["item"]["costs"]
+        assert c["off"] and not c["paid"] and c["payer_id"] == w["tb"]
+        with SessionLocal() as s:
+            p = s.get(TravelItem, w["event"]).extraction["payload"]
+        assert p["payment"]["paid"] is None and p["payment"]["due"] == eur(300.0)
+
+    def test_cost_edit_validation(w):
+        h = H(w["alice"])
+        for item, body, frag in [
+                ("event", {"fields": {"/payment/total/amount": "lots"}}, "plain amount"),
+                ("event", {"fields": {"/payment/total/currency": "EURO"}}, "currency code"),
+                ("event", {"fields": {"/payment/due_date": "1 March"}}, "YYYY-MM-DD"),
+                ("event", {"fields": {"/payment/paid/amount": "40"}}, "give a currency"),
+                ("event", {"cost_payer_id": 999999}, "traveller on this item's trip"),
+                ("flight", {"cost_payer_id": w["ta"]}, "file the item to a trip")]:
+            r = client.patch(f"/api/v1/review/{w[item]}", headers=h, json=body)
+            assert r.status_code == 400 and frag in r.json()["detail"], (body, r.text)
+        # Another person's capture: its price is as out of reach as the rest of it.
+        r = client.patch(f"/api/v1/review/{w['event']}", headers=H(w["bob"]),
+                         json={"fields": {"/payment/total/amount": "1"}, "costs_off": True})
+        assert r.status_code == 404
+
+    def test_costs_on_the_review_screen(w):
+        from app.review.routes import _fields
+        hdr = H(w["alice"])
+        page = client.get(f"/review/item/{w['event']}", headers=hdr)
+        assert page.status_code == 200
+        assert "Don’t log costs for this booking" in page.text and "Paid by" not in page.text
+        r = client.post(f"/review/item/{w['event']}/save", headers=hdr, data={
+            "f:/payment/paid/amount": "84.5", "f:/payment/paid/currency": "CHF",
+            "costs_present": "1", "cost_payer": str(w["tb"])})
+        assert r.status_code == 200 and "Paid by" in r.text
+        with SessionLocal() as s:
+            it = s.get(TravelItem, w["event"])
+            assert it.extraction["payload"]["payment"]["paid"] == {"amount": 84.5,
+                                                                   "currency": "CHF"}
+            assert it.review["cost_payer_id"] == w["tb"] and it.review["costs_off"] is False
+        assert [f["kind"] for f in _fields(it.extraction["payload"])
+                if f.get("group") == "costs"][:2] == ["number", "currency"]
+
+    def test_inbox_rows_name_their_own_state(w):
+        """All lists every capture, so each row says what it is: an ignored item
+        read "Ready" there and looked as if Ignore did nothing. A trip's
+        "waiting in Inbox" view leaves ignored captures out."""
+        import re
+        h = H(w["alice"])
+
+        def label(page, iid):
+            m = re.search(rf'hx-get="/review/item/{iid}\?.*?<span class="pill ([a-z]+)">([^<]+)<',
+                          page, re.S)
+            return m and (m.group(1), m.group(2))
+        r = client.post(f"/review/item/{w['event']}/ignore?bucket=all", headers=h)
+        assert label(r.text, w["event"]) == ("muted", "Ignored")
+        page = client.get("/inbox?bucket=all", headers=h).text
+        assert label(page, w["event"]) == ("muted", "Ignored")
+        assert label(page, w["flight"]) == ("ok", "Ready")
+        assert label(page, w["unresolved"]) == ("warn", "Needs you")
+        trip_view = client.get(f"/inbox?bucket=all&trip={w['trip']}", headers=h).text
+        assert w["event"] not in trip_view
+
+    def test_api_rows_name_their_state_and_a_trip_leaves_ignored_out(w):
+        """YONDER-426, the apps' match for the web rows above: each row carries
+        its `state`, ignored included, and ?trip= narrows like the trip's
+        "waiting in Inbox" link. Someone else's private trip is a 404."""
+        h = H(w["alice"])
+        trip_view = lambda: client.get(f"/api/v1/review?trip={w['trip']}", headers=h).json()
+        assert [i["id"] for i in trip_view()["items"]] == [w["event"]]
+        client.post(f"/api/v1/review/{w['event']}/ignore", headers=h)
+        rows = {i["id"]: i for i in client.get("/api/v1/review", headers=h).json()["items"]}
+        assert (rows[w["event"]]["state"], rows[w["event"]]["state_label"]) == ("ignored",
+                                                                                "Ignored")
+        assert rows[w["unresolved"]]["state"] == "attention"
+        assert rows[w["flight"]]["state"] == rows[w["flight"]]["bucket"]
+        detail = client.get(f"/api/v1/review/{w['event']}", headers=h).json()
+        assert detail["state"] == "ignored"
+        assert trip_view()["items"] == [] and trip_view()["counts"]["all"] == 0
+        assert client.get(f"/api/v1/review?trip={w['bobs']}", headers=h).status_code == 404
+
+    def test_a_view_only_capture_says_so_and_offers_nothing(w):
+        """YONDER-427: an admin sees a capture under support access (D-211) but
+        may not change it, so the API says `can_edit: false` and offers no
+        action, editable field or trip, instead of each failing with 403."""
+        with SessionLocal() as s:
+            s.get(User, w["alice"]).share_with_admins = True
+            admin = User(username="rv-admin", auth_source="local", is_admin=True)
+            s.add(admin); s.commit()
+            aid = admin.id
+        h = H(aid)
+        rows = {i["id"]: i for i in client.get("/api/v1/review", headers=h).json()["items"]}
+        assert rows[w["flight"]]["can_edit"] is False
+        d = client.get(f"/api/v1/review/{w['flight']}", headers=h).json()
+        assert d["can_edit"] is False and d["trip_options"] == []
+        assert not (d["can_approve"] or d["can_ignore"] or d["can_unapprove"])
+        assert d["fields"] and not any(f["editable"] for f in d["fields"])
+        assert client.post(f"/api/v1/review/{w['flight']}/ignore",
+                           headers=h).status_code == 403
+        # Its owner still edits it.
+        own = client.get(f"/api/v1/review/{w['flight']}", headers=H(w["alice"])).json()
+        assert own["can_edit"] and own["can_approve"] and own["trip_options"]
+        assert any(f["editable"] for f in own["fields"])
+    def test_people_lists_say_who_can_sign_in_and_put_guests_last(w):
+        """YONDER-428 (mark and sort): every list of people carries kind and
+        has_account, ordered the capture's owner, then logins, then guests."""
+        with SessionLocal() as s:
+            g = TravelerIdentity(display_name="RV Aaron Guest", kind="guest")
+            s.add(g); s.flush()
+            s.add(TripTraveler(trip_id=w["trip"], traveler_id=g.id, role="companion"))
+            s.commit()
+        h = H(w["alice"])
+        rv = lambda people: [(p["name"], p["has_account"]) for p in people
+                             if p["name"].startswith("RV ")]
+        expected = [("RV Alice", True), ("RV Bob", True), ("RV Aaron Guest", False)]
+        flight = client.get(f"/api/v1/review/{w['flight']}", headers=h).json()
+        assert rv(flight["passengers"]) == expected
+        event = client.get(f"/api/v1/review/{w['event']}", headers=h).json()
+        assert rv(event["who"]) == expected and {p["kind"] for p in event["who"]} == {"guest"}
+        roster = client.get(f"/api/v1/trips/{w['trip']}/travelers", headers=h).json()
+        assert [(t["display_name"], t["has_account"]) for t in roster["travelers"]] == expected
+
     # ------------------------------------------------------------------ actions
     def test_approve_unapprove_ignore(w):
         h = H(w["alice"])

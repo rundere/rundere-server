@@ -107,6 +107,10 @@ def load_theme(folder: Path) -> dict:
         raise ThemeError(f"{where}: version must be a positive integer")
     if not isinstance(pkg.get("tags"), list) or not all(isinstance(t, str) for t in pkg["tags"]):
         raise ThemeError(f"{where}: tags must be a list of strings")
+    # D-260: `match: false` keeps a theme out of Match my next trip's proposals
+    # (a theme people choose, such as Work); it defaults to true.
+    if not isinstance(pkg.setdefault("match", True), bool):
+        raise ThemeError(f"{where}: match must be true or false")
     for mode in MODES:
         m = pkg.get("modes", {}).get(mode)
         if not isinstance(m, dict):
@@ -339,6 +343,7 @@ def render_manifest(all_themes: list[dict]) -> str:
             for mode in MODES
         }
         if t["kind"] == "travel":
+            item["match"] = t["match"]           # D-260
             item["scene"] = {
                 "title": t["scene"]["title"],
                 "svg": f"{t['id']}/{t['scene']['file']}",

@@ -13,6 +13,7 @@
     "end_date",
     "notes",
     "expense_currency",
+    "theme",
     "source",
     "created_at",
     "updated_at",
@@ -61,6 +62,13 @@
       ]
     },
     "expense_currency": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "theme": {
+      "description": "The trip's own theme, chosen over the proposal (D-259).",
       "type": [
         "string",
         "null"
@@ -124,7 +132,9 @@
           "for",
           "from_capture",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "plan_status",
+          "proposal"
         ],
         "properties": {
           "id": {
@@ -166,6 +176,48 @@
               "null"
             ],
             "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+          },
+          "plan_status": {
+            "description": "SPEC-8 §16.1 (D-252): firm, or proposed (no firm date yet).",
+            "enum": [
+              "firm",
+              "proposed"
+            ]
+          },
+          "proposal": {
+            "description": "The pending proposed time (D-252), apart from the firm starts_at; only in a file for someone who sees proposals on the trip.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "starts_at",
+              "ends_at",
+              "proposed_at",
+              "by_me"
+            ],
+            "properties": {
+              "starts_at": {
+                "type": "string"
+              },
+              "ends_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "proposed_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+              },
+              "by_me": {
+                "type": "boolean"
+              }
+            }
           }
         }
       }

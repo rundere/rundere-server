@@ -19,11 +19,20 @@ Start from [`deploy/docker-compose.demo.example.yml`](../deploy/docker-compose.d
   at 03:00 in `TX_DEMO_TIMEZONE`, and at every start.
 - **Sample data shows off 5.0.** Besides the three trips and 13 saved places, the
   demo user has three place lists (Eat well, Rainy-day ideas, Japan next) and six
-  captures waiting in Review for an unplanned Tokyo trip, from different channels:
-  web pages (flight, hotel, event), forwarded emails (a train on a made-up
+  captures in Review for an unplanned Tokyo trip, from different channels:
+  web pages (a return flight, hotel, event), forwarded emails (a train on a made-up
   operator and a dinner `.ics` invite) and a Calendar event. All read
   deterministically, with no AI, and are fictional: Jane Doe, `DEMO-` codes,
-  "(sample)" venues, `example.com` hosts.
+  "(sample)" venues, `example.com` hosts. The Tokyo hotel shows a booking's
+  price (a deposit paid, the balance due), and two more captures sit on the
+  sample trips: a priced opera evening filed to the road trip and an ignored
+  fado night.
+- **And 5.1.** Jane and Sam have discovery profiles, each trip has a suggested
+  theme, two timeline items carry a proposed time and there's one packing
+  template. Jane and Sam belong to the demo login (D-265). The return flight to
+  Tokyo prints one fare on both legs, so each flight shows its share (D-266), and
+  it's ready to start a "Japan" trip that the other Tokyo bookings wait for. A trip's combined preferences are shown only to people who can edit
+  it, so a read-only demo doesn't show them; a writable showcase does.
 - **A different theme each day.** The nightly roll sets the demo login's travel
   theme to the next one in the theme manifest, chosen by date so a restart never
   skips or repeats one. If the manifest can't be read the theme is left alone.

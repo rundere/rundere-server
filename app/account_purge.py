@@ -211,6 +211,7 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
     _own(session, uid, res)
     _captures(session, uid, res)
     _traveller(session, tid, doomed_guests, res)
+    _owned_travellers(session, uid, res)
     _sign_in(session, uid, res)
     _unlink(session, uid, res, by_admin)
 
@@ -426,6 +427,30 @@ def _traveller(session: Session, tid: int | None, doomed_guests: set[int],
             continue
         for model in (HomeProfile, PackingProfile, DiscoveryProfile):
             _delete(session, res, model, model.traveler_id == gid)
+        session.delete(row)
+        res.add("traveler_identities", 1)
+    session.flush()
+
+
+def _owned_travellers(session: Session, uid: str, res: Result) -> None:
+    """The people the leaver created (D-265). One that a surviving trip still
+    lists passes to the owner of the earliest such trip (the backfill's rule,
+    migration 0062), or to nobody (admins only). One that nothing lists, and
+    no account is, was only the leaver's and goes, with its profiles."""
+    for row in (session.query(TravelerIdentity)
+                .filter(TravelerIdentity.owner_id == uid).all()):
+        linked = session.query(User).filter(User.traveler_id == row.id,
+                                            User.id != uid).count()
+        if linked or _referenced(session, row.id):
+            heir = (session.query(Trip.owner_id).join(
+                        TripTraveler, TripTraveler.trip_id == Trip.id)
+                    .filter(TripTraveler.traveler_id == row.id, Trip.owner_id.isnot(None),
+                            Trip.owner_id != uid)
+                    .order_by(Trip.created_at, Trip.id).first())
+            row.owner_id = heir[0] if heir else None
+            continue
+        for model in (HomeProfile, PackingProfile, DiscoveryProfile):
+            _delete(session, res, model, model.traveler_id == row.id)
         session.delete(row)
         res.add("traveler_identities", 1)
     session.flush()

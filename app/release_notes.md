@@ -17,6 +17,28 @@ How to write a section (the release PR does this; RELEASING.md):
 Run·dere was called Yonder until 4.4.0, so older notes use that name.
 -->
 
+## 5.1.0
+
+### For everyone
+- **A map for each trip.** The trip page has a Map tab with everything on the timeline. Filter it by person to see where each of you will be.
+- **Day view.** Open one day of a trip as an hour grid, to see how the day fits together.
+- **Proposed times.** A time can be proposed before it's firm. Proposals show as Proposed, with who suggested them, to everyone who can edit the trip, and any of them can make one firm. People a trip is shared with to view only see just the firm times. When an AI assistant plans through Run·dere, its times are always proposals.
+- **Travel themes that change.** Under Account → Appearance, choose Surprise me for a different theme every day or week, or Match my next trip to take the theme of your ongoing or next trip. There's also a new Work theme for work trips.
+- **Booking prices go to Costs.** When a confirmation shows a price, review shows the total, what's paid and what's still due. Approve it and the trip's Costs get a Plan line, and an Actual for what was paid. When one fare covers several flights, each flight gets an equal share.
+- **Everyone's preferences, combined.** Discover plans with the dietary needs, allergies and budgets of everyone on a trip, not just yours.
+- **Your people stay yours.** The travellers you add are yours. Other people see them only on trips you share with them, and adding a guest by name makes your own.
+- **More in the apps.** On iPhone and Android you can edit your discovery and packing profiles, your inventory, bags and templates. You can also delete, share and hand over a trip, edit, lock and re-run Discover findings, and see the Inbox for a trip.
+- **A trip is over when its last day is.** Once the last timeline item on its final day is done, the trip moves to past trips.
+- **Only a trip's owner can delete it.**
+
+### For admins
+- **Database migrations run on start.** Back up first as usual. Each existing traveller is given an owner: the person linked to it, else the owner of the earliest trip it's on. A guest on no trip and linked to nobody is visible only to admins.
+- **New accounts' theme.** Account → Appearance → "New accounts start with" sets it, and can be Surprise me or Match my next trip.
+- **Match my next trip uses AI when it's on** to suggest each trip's theme from its destinations and months (never people's names or notes). Without AI there's no suggestion: it uses a theme someone set on the trip, else the person's own fallback theme.
+- **Skills over MCP.** AI assistants connected to `/mcp` can read Run·dere's research kits and guides, including a new itinerary kit.
+- **The apps ask the server what it supports.** `/api/v1/auth/methods` lists the new features, including `booking_costs`, `review_state`, `review_can_edit`, `traveller_marks`, `traveller_scope` and `discover_languages`.
+- **Demo servers:** run `python -m app.cli demo-seed --replace` once after upgrading, so the sample data shows 5.1.
+
 ## 5.0.4 — 2026-11-24
 
 ### For everyone

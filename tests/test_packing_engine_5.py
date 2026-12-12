@@ -206,8 +206,11 @@ def world(monkeypatch):
         s.add(trip); s.flush()
         s.add_all([TripTraveler(trip_id=trip.id, traveler_id=ta.id, role="owner"),
                    TripTraveler(trip_id=trip.id, traveler_id=tb.id, role="companion"),
-                   TripActivity(trip_id=trip.id, type="flight",
-                                values={"from": "YYZ", "to": "GVA"})])
+                   # Dated, so it's firm and counts (D-252: an undated item
+                   # is a proposal, which packing leaves out).
+                   TripActivity(trip_id=trip.id, type="flight", starts_at="2031-06-02T09:00",
+                                values={"from": "YYZ", "to": "GVA",
+                                        "when": "2031-06-02T09:00"})])
         s.commit()
         ids = {"a": a.id, "b": b.id, "ta": ta.id, "tb": tb.id, "trip": trip.id,
                "ada": ta.display_name}

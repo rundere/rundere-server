@@ -12,6 +12,7 @@ OIDC endpoints arrive in Phase 1b behind the same router.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, Request
@@ -87,6 +88,14 @@ class UserOut(BaseModel):
     ui_theme: str = "base"
     resolved_theme: str = "base"
     scenery: bool = True
+    # D-257: how often Surprise me (ui_theme "random") moves on: day | week.
+    theme_every: str = "day"
+    # D-259: with ui_theme "next-trip", the theme (or "random") drawn when no
+    # trip decides. None = the server's default.
+    theme_fallback: str | None = None
+    # D-253 (SPEC-8 §16.3): where a drop onto an empty timeline day lands,
+    # HH:MM; 08:00 until the person sets their own.
+    day_start_time: str = "08:00"
 
 
 class TokenOut(BaseModel):
@@ -134,12 +143,17 @@ def _user_public(u: User) -> dict:
 
 
 def _appearance(u: User) -> dict:
-    """The person's theme fields (D-237, D-239, D-240)."""
+    """The person's theme fields (D-237, D-239, D-240, D-257): what they chose
+    (a package id or a mode such as "random") and what to draw today."""
     from app import themes
     stored = getattr(u, "ui_theme", None) or themes.BASE
     scenery = getattr(u, "scenery", None)
-    return {"ui_theme": stored, "resolved_theme": themes.resolve(stored),
-            "scenery": True if scenery is None else bool(scenery)}
+    return {"ui_theme": stored, "resolved_theme": themes.for_account(u),
+            "scenery": True if scenery is None else bool(scenery),
+            "theme_every": getattr(u, "theme_every", None) or "day",
+            "theme_fallback": getattr(u, "theme_fallback", None),
+            # Not appearance, but the same own-payload setting (D-253).
+            "day_start_time": getattr(u, "day_start_time", None) or "08:00"}
 
 
 # --------------------------------------------------------------------------- web
@@ -355,9 +369,20 @@ def api_me(user: User = Depends(authn.current_user)):
 class AppearanceBody(BaseModel):
     """Both optional: send only what changes."""
     ui_theme: str | None = Field(None, max_length=32, description=(
-        "A theme id from GET /api/v1/themes (e.g. base, desert). Unknown ids are "
-        "rejected with 422."))
+        "A theme id from GET /api/v1/themes (e.g. base, desert), \"random\" for "
+        "Surprise me (D-257, capability theme_surprise) or \"next-trip\" for Match "
+        "my next trip (D-259, capability theme_next_trip). Unknown ids are rejected "
+        "with 422."))
     scenery: bool | None = Field(None, description="Show the scenery floor (D-239).")
+    theme_every: Literal["day", "week"] | None = Field(None, description=(
+        "How often Surprise me moves on (D-257)."))
+    theme_fallback: str | None = Field(None, max_length=32, description=(
+        "With Match my next trip: the theme id, or \"random\", drawn when no trip "
+        "decides (D-259). \"\" clears it, so the server's default applies."))
+    day_start_time: str | None = Field(None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$|^$",
+                                       description=(
+        "HH:MM: where a timeline drop onto an empty day lands (D-253). \"\" "
+        "goes back to 08:00."))
 
 
 @router.patch("/api/v1/auth/me", response_model=UserOut)
@@ -366,19 +391,30 @@ def api_set_appearance(body: AppearanceBody, user: User = Depends(authn.first_pa
     """Set your own theme and scenery switch (SPEC-8 §15, D-237, D-239). The
     theme is checked against the manifest, never a fixed list, so a new theme
     package is selectable without a release (D-240). Only ever the caller's own
-    row: there is no user id to name. No admin default (Q-T1). First-party only,
+    row: there is no user id to name. An admin's default applies only to new
+    accounts (D-258). First-party only,
     like the sharing and email setters: the theme shows on the person's own
     surfaces (the web and the apps), so only those change it, never a
     connected app or an API token, which may still read it."""
     from app import themes
     user = session.get(User, user.id)
     if body.ui_theme is not None:
-        if not themes.is_known(body.ui_theme):
+        if not themes.is_choice(body.ui_theme):
             return JSONResponse({"detail": f"unknown theme {body.ui_theme!r}; see "
-                                 "GET /api/v1/themes"}, status_code=422)
+                                 "GET /api/v1/themes, \"random\" or \"next-trip\""},
+                            status_code=422)
         user.ui_theme = body.ui_theme
+    if body.theme_every is not None:
+        user.theme_every = body.theme_every
+    if body.theme_fallback is not None:
+        if body.theme_fallback and not themes.is_fallback(body.theme_fallback):
+            return JSONResponse({"detail": f"theme_fallback: unknown theme "
+                                 f"{body.theme_fallback!r}"}, status_code=422)
+        user.theme_fallback = body.theme_fallback or None
     if body.scenery is not None:
         user.scenery = body.scenery
+    if body.day_start_time is not None:
+        user.day_start_time = body.day_start_time or None
     session.commit()
     session.refresh(user)
     return _user_public(user)

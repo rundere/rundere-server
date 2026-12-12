@@ -21,6 +21,7 @@ from datetime import date, datetime, timezone
 
 from sqlalchemy.orm import Session
 
+from app.trips import proposals
 from app.models import DiscoveryFinding, DiscoveryRun, TripActivity
 from discover import items, policy
 from discover.home_filter import home_country_set, is_home_place
@@ -187,8 +188,9 @@ def rerun_finding(session: Session, finding, *, resolve_airport, geocoder,
     trip = session.get(Trip, finding.trip_id)
     if trip is None:
         return None
-    acts = session.query(TripActivity).filter(
-        TripActivity.trip_id == trip.id).all()
+    # D-252: planning uses firm items; a pure proposal counts for nothing.
+    acts = proposals.counting(session.query(TripActivity).filter(
+        TripActivity.trip_id == trip.id).all())
     derived = derive_locations(acts, resolve_airport=resolve_airport,
                                geocoder=geocoder)
     place = _find_place(derived, finding.scope, finding.place_key)
@@ -235,8 +237,9 @@ def run_discovery(session: Session, trip, *, resolve_airport, geocoder,
     session.flush()                 # need run.id for finding.run_id
 
     try:
-        acts = session.query(TripActivity).filter(
-            TripActivity.trip_id == trip.id).all()
+        # D-252: planning uses firm items; a pure proposal counts for nothing.
+        acts = proposals.counting(session.query(TripActivity).filter(
+            TripActivity.trip_id == trip.id).all())
         derived = derive_locations(acts, resolve_airport=resolve_airport,
                                    geocoder=geocoder)
         # Drop operator-excluded places before anything is planned or counted.

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON,
                         String, Text, UniqueConstraint)
+from sqlalchemy import event
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -29,6 +30,22 @@ def _running_version() -> str:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _default_theme(context) -> str:
+    """D-258: a new account starts with the server's default theme, whichever
+    way it is made (sign-up, SSO, proxy, an admin). Read in the insert's own
+    transaction; Base when unset, unknown or unreadable."""
+    from sqlalchemy import text
+
+    from app import themes
+    try:
+        value = context.connection.execute(
+            text("SELECT value FROM server_settings WHERE key = :k"),
+            {"k": themes.DEFAULT_KEY}).scalar()
+    except Exception:  # noqa: BLE001 - never block making an account
+        return themes.BASE
+    return value if themes.is_choice(value) else themes.BASE
 
 
 def _slug(text: str | None) -> str:
@@ -239,8 +256,17 @@ class User(Base):
     # mode stays per device, D-201). A string checked against the theme manifest,
     # not an enum, so new packages need no migration (D-240). D-239: the scenery
     # floor, on by default.
-    ui_theme: Mapped[str] = mapped_column(String(32), default="base", server_default="base")
+    ui_theme: Mapped[str] = mapped_column(String(32), default=_default_theme,
+                                          server_default="base")
+    # D-257: how often Surprise me (`ui_theme = random`) moves on: day | week.
+    theme_every: Mapped[str] = mapped_column(String(8), default="day", server_default="day")
+    # D-259: the person's own theme (an id or "random") when Match my next trip
+    # finds no trip to decide. NULL = the server's default (D-258).
+    theme_fallback: Mapped[str | None] = mapped_column(String(32))
     scenery: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    # D-253: when this person's day starts ("HH:MM"): where a drop onto an empty
+    # day lands on the timeline. NULL = 08:00 (app/trips/proposals.py).
+    day_start_time: Mapped[str | None] = mapped_column(String(5))
     # D-242: set while the account waits to be deleted (the pending marker). The
     # account is locked from the moment it is set; the request itself is the
     # `account_deletions` row.
@@ -249,6 +275,10 @@ class User(Base):
     # to link it. Never linked by itself (D-204). Soft link, no foreign key.
     requested_traveler_id: Mapped[int | None] = mapped_column(Integer, index=True)
     link_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # D-256: the trip-map kinds this person turned off (app/trips/trip_map.py
+    # KINDS), the same on every trip, device and app. What's hidden, not what's
+    # shown, so a kind added later starts out shown. NULL = everything shown.
+    trip_map_hidden: Mapped[list | None] = mapped_column(JsonCol)
 
 
 class UserIntegration(Base):
@@ -460,9 +490,17 @@ class TravelerIdentity(Base):
     in the admin UI, never hardcoded (same principle as HomeProfile).
     """
     __tablename__ = "traveler_identities"
+    # D-265: names are unique per owner, not server-wide, so two people can
+    # each have a guest called "Mum" (migration 0062).
+    __table_args__ = (Index("uq_traveler_identities_owner_name", "owner_id", "display_name",
+                            unique=True),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    display_name: Mapped[str] = mapped_column(String(128), unique=True)
+    display_name: Mapped[str] = mapped_column(String(128))
+    # D-265: who this traveller belongs to (a user id, soft link): whoever made
+    # them. NULL = nobody's, seen by admins only (house rule 2). Who can see a
+    # traveller is scope.visible_traveler_ids.
+    owner_id: Mapped[str | None] = mapped_column(String(36), index=True)
     kind: Mapped[str] = mapped_column(String(8), default="guest")   # self | guest
     aliases: Mapped[list | None] = mapped_column(JsonCol, default=list)
     airtrail_user_id: Mapped[str | None] = mapped_column(String(64))
@@ -528,6 +566,12 @@ class Trip(Base):
     # SPEC-10 (D-176): the ISO-4217 currency the trip's expense balances are shown
     # in. NULL = not chosen yet; the first expense's currency is used and saved.
     expense_currency: Mapped[str | None] = mapped_column(String(3))
+    # D-259 Match my next trip: the trip's own theme (an editor's override, NULL =
+    # use the proposal), and the theme the local model proposed from its
+    # destinations and months, with the fingerprint of what it was made from.
+    theme: Mapped[str | None] = mapped_column(String(32))
+    theme_suggestion: Mapped[str | None] = mapped_column(String(32))
+    theme_suggestion_key: Mapped[str | None] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now)
@@ -589,9 +633,26 @@ class TripActivity(Base):
     # from `values` on save or from a capture's payload (app/trips/geo.py,
     # migration 0029). NULL = not located yet.
     geo: Mapped[dict | None] = mapped_column(JsonCol, nullable=True)
+    # 5.1 (D-252, SPEC-8 §16): a PROPOSED time beside the firm one above. ISO
+    # local "YYYY-MM-DDTHH:MM", one proposal per item, last write wins; it
+    # changes nothing until someone locks it in. `proposed_by` is a user id,
+    # NULL for one the server seeded (a hotel's 3 PM / 11 AM). The status is
+    # derived from which times are set, never stored (migration 0060).
+    proposed_start: Mapped[str | None] = mapped_column(String(16))
+    proposed_end: Mapped[str | None] = mapped_column(String(16))
+    proposed_by: Mapped[str | None] = mapped_column(String(36))
+    proposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+@event.listens_for(TripActivity, "before_insert")
+def _seed_hotel_times(_mapper, _conn, target) -> None:
+    """D-252: a date-only hotel gets its tentative check-in/out as a proposal
+    when it's created, whichever path creates it — and never on an update."""
+    from app.trips.proposals import seed_hotel_times
+    seed_hotel_times(target)
 
 
 class TripActivityTraveler(Base):
@@ -1266,7 +1327,10 @@ class TripExpense(Base):
     # D-181: the planned item this actual fulfils (soft link), for plan vs actual.
     budget_item_id: Mapped[str | None] = mapped_column(String(36), index=True)
     notes: Mapped[str | None] = mapped_column(Text)
-    source: Mapped[str] = mapped_column(String(16), default="api")        # ios | web | mcp | api
+    source: Mapped[str] = mapped_column(String(16), default="api")        # ios | web | mcp | api | capture
+    # D-263: the booking it was logged from, and what was logged (hand edits differ).
+    source_key: Mapped[str | None] = mapped_column(String(200), index=True)
+    source_sig: Mapped[str | None] = mapped_column(String(64))
     # Where the person was when they logged it (YONDER-212). Captured by the iOS
     # app only; web, MCP and agents send none. Same names as JournalEntry.
     place_lat: Mapped[float | None] = mapped_column(Float)
@@ -1307,7 +1371,11 @@ class TripBudgetItem(Base):
     activity_id: Mapped[str | None] = mapped_column(String(36), index=True)
     notes: Mapped[str | None] = mapped_column(Text)
     sources: Mapped[list | None] = mapped_column(JsonCol)                 # [{title, url}]
-    source: Mapped[str] = mapped_column(String(16), default="api")        # ios | web | mcp | api
+    source: Mapped[str] = mapped_column(String(16), default="api")        # ios | web | mcp | api | capture
+    # D-263: when a booking's balance is due; the booking it came from, as on TripExpense.
+    due_on: Mapped[str | None] = mapped_column(String(10))
+    source_key: Mapped[str | None] = mapped_column(String(200), index=True)
+    source_sig: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now)

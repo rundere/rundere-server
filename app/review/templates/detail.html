@@ -164,6 +164,34 @@
 </div>
 {% endif %}
 
+{% if costs %}
+<div class="pax costs">
+  <h3>Costs</h3>
+  <input type="hidden" name="costs_present" value="1">
+  <p class="why">When this is logged, its price goes on the trip’s Costs: the booking total
+    as a Plan line, and what was paid as an Actual linked to it. Move an amount between
+    “Paid at booking” and “Still to pay” above to change which it is.</p>
+  {% if costs.paid %}
+    {% if costs.payers %}
+      <label>Paid by
+        <select name="cost_payer">
+          {% for t in costs.payers %}
+            <option value="{{ t.id }}" {% if t.id == costs.payer_id %}selected{% endif %}>{{ t.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <span class="why">Split evenly between the travellers on this booking; change it in Costs later.</span>
+    {% else %}
+      <p class="why">File it to a trip to choose who paid; it defaults to you.</p>
+    {% endif %}
+  {% endif %}
+  <label class="pax-opt {% if costs.off %}on{% endif %}">
+    <input type="checkbox" name="costs_off" {% if costs.off %}checked{% endif %}>
+    <span>Don’t log costs for this booking</span>
+  </label>
+</div>
+{% endif %}
+
 <div class="writes">
   <h3>What logging this will write</h3>
   {% if i.writes %}

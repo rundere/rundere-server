@@ -153,10 +153,11 @@
     <div class="yn-actrow yn-filterable">
       <span class="tag tag-chip bp-typetag">{{ b.category }}</span>
       <div class="bp-act-main">
-        <div class="bp-act-title">{{ b.title }}{% if b.draft %} <span class="tag tag-chip">draft</span>{% endif %}</div>
+        <div class="bp-act-title">{{ b.title }}{% if b.draft %} <span class="tag tag-chip">draft</span>{% endif %}{% if b.proposed %} <span class="tag tag-chip" title="Planned for a proposed item: not in the totals until it's locked in">proposed</span>{% endif %}</div>
         <div class="bp-act-sub">
           {% if costs.shared and b.for %}for {{ b.for }}{% endif %}{% if b.when %}{% if costs.shared and b.for %} · {% endif %}{{ b.when }}{% endif %}
           {% if b.actual %} · {{ b.actual }} spent{% endif %}
+          {% if b.due %} · balance due {{ b.due }}{% endif %}
         </div>
       </div>
       <div class="yn-costs-amt">

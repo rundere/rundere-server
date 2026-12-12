@@ -943,6 +943,7 @@ class BudgetLine:
     item: TripBudgetItem
     traveler_ids: list[int]          # who it's for
     total: Decimal | None            # in the trip currency; None = no rate
+    proposed: bool = False           # linked to a pure proposal: not in the totals (D-252)
 
 
 @dataclass
@@ -967,6 +968,16 @@ def _split_evenly(total: Decimal, ids: list[int], q: Decimal) -> dict[int, Decim
     return {t: (base + (1 if i < extra else 0)) * q for i, t in enumerate(sorted(ids))}
 
 
+def _pure_proposal_ids(session: Session, activity_ids: list[str]) -> set[str]:
+    if not activity_ids:
+        return set()
+    from app.models import TripActivity
+    from app.trips import proposals
+    return {a.id for a in session.query(TripActivity)
+            .filter(TripActivity.id.in_(activity_ids)).all()
+            if proposals.is_pure_proposal(a)}
+
+
 def plan(session: Session, trip: Trip, user=None) -> Plan:
     """The budget next to what was actually spent, in the trip currency (D-181),
     from what `user` can see (D-183). A planned cost is one amount (D-179); per
@@ -976,6 +987,7 @@ def plan(session: Session, trip: Trip, user=None) -> Plan:
     q = quantum(cur or "")
     items = budget_of(session, trip.id)
     tags = budget_people(session, [b.id for b in items])
+    proposed = _pure_proposal_ids(session, [b.activity_id for b in items if b.activity_id])
     lines, unconverted = [], []
     planned = drafts = Decimal(0)
     cats: dict[str, list[Decimal]] = {}
@@ -985,6 +997,13 @@ def plan(session: Session, trip: Trip, user=None) -> Plan:
         if not can_see(user, b.owner_id, people):
             continue
         total = None
+        if b.activity_id in proposed:
+            # D-252 (SPEC-8 §16.1): a proposal counts for nothing in planning, so
+            # a cost planned for one is shown, marked "proposed", but not summed.
+            if b.rate is not None:
+                total = (Decimal(b.amount) * Decimal(b.rate)).quantize(q, rounding=ROUND_HALF_UP)
+            lines.append(BudgetLine(item=b, traveler_ids=people, total=total, proposed=True))
+            continue
         if b.rate is None:
             unconverted.append(b.id)
         else:

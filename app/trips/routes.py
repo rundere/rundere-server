@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
@@ -30,7 +30,7 @@ from app.config import settings
 from app.db import get_session
 from app.models import (DiscoveryExclusion, DiscoveryFinding, DiscoveryRun, Trip,
                         TripActivity, TravelerIdentity, TripTraveler)
-from app.trips import types as activity_types
+from app.trips import proposals, types as activity_types
 from app.trips.enrich import prepare_activity
 from app.trips import who
 
@@ -112,11 +112,10 @@ def fmt_date_short(iso: str | None) -> str:
 # ----------------------------------------------------------------- status
 
 def trip_status(t: Trip, today: str) -> str:
-    if t.end_date and t.end_date < today:
-        return "past"
-    if t.start_date and t.start_date > today:
-        return "upcoming"
-    return "inprogress"
+    """The date-only status. The Trips list and Home use `nextup.trip_statuses`,
+    which also ends a trip once its last day's timeline is done (D-255)."""
+    from app.trips import nextup
+    return nextup.date_status(t, today)
 
 
 _IATA = re.compile(r"^[A-Z]{3}$")
@@ -136,9 +135,11 @@ def trip_route_codes(activities, limit: int | None = 4) -> list[str]:
     return codes if limit is None else codes[:limit]
 
 
-def trip_when(t: Trip, today: str) -> str:
-    """Relative timing for a trip card: "In progress", "in 12 days", "ended 3 days ago"."""
-    st = trip_status(t, today)
+def trip_when(t: Trip, today: str, status: str | None = None) -> str:
+    """Relative timing for a trip card: "In progress", "in 12 days", "ended 3 days ago".
+    `status` is the caller's (D-255: a trip whose last day's timeline is done is past
+    that same day, "ended today")."""
+    st = status or trip_status(t, today)
     if st == "inprogress":
         return "In progress" if t.start_date else "No dates"
     ref = t.start_date if st == "upcoming" else (t.end_date or t.start_date)
@@ -146,6 +147,8 @@ def trip_when(t: Trip, today: str) -> str:
         days = abs((date.fromisoformat(ref[:10]) - date.fromisoformat(today)).days)
     except (TypeError, ValueError):
         return ""
+    if days == 0 and st == "past":
+        return "ended today"
     unit = "day" if days == 1 else "days"
     return f"in {days} {unit}" if st == "upcoming" else f"ended {days} {unit} ago"
 
@@ -171,7 +174,8 @@ def packing_progress(session: Session, trip_ids, user=None) -> dict[str, dict]:
     return out
 
 
-def _trip_display(t: Trip, activities=(), today: str | None = None, packing=None) -> dict:
+def _trip_display(t: Trip, activities=(), today: str | None = None, packing=None,
+                  status: str | None = None) -> dict:
     notes = (t.notes or "").strip()
     today = today or date.today().isoformat()
     return {
@@ -180,7 +184,7 @@ def _trip_display(t: Trip, activities=(), today: str | None = None, packing=None
         "end_display": fmt_date(t.end_date) or "—",
         "notes_preview": notes or "—",
         "codes": trip_route_codes(activities),
-        "when": trip_when(t, today),
+        "when": trip_when(t, today, status),
         "item_count": len(activities),
         "packing": packing,
         "range_short": " – ".join(x for x in (fmt_date_short(t.start_date),
@@ -190,7 +194,9 @@ def _trip_display(t: Trip, activities=(), today: str | None = None, packing=None
 
 def _list_context(session: Session, q: str, status: str, user=None) -> dict:
     from app import clock
-    today = clock.today_for(session, user)          # the viewer's own date (D-187)
+    from app.trips import nextup
+    now = nextup.now_key(clock.now_for(session, user))  # the viewer's own clock (D-187)
+    today = now[:10]
     tab = "past" if status == "past" else "upcoming"   # always default: Upcoming
     # Phase 2: only trips the user may see (own + open + shared); no-op when
     # auth is off or the user is admin.
@@ -199,7 +205,9 @@ def _list_context(session: Session, q: str, status: str, user=None) -> dict:
     ql = q.lower().strip()
     if ql:
         trips = [t for t in trips if ql in (t.name or "").lower()]
-    annotated = [(t, trip_status(t, today)) for t in trips]
+    # A trip whose last day's timeline is done is past already (D-255, YONDER-420).
+    statuses = nextup.trip_statuses(session, trips, now, user)
+    annotated = [(t, statuses[t.id]) for t in trips]
     in_tab = {k: [(t, st) for (t, st) in annotated if (st == "past") == (k == "past")]
               for k, _ in TRIP_TABS}
 
@@ -208,11 +216,15 @@ def _list_context(session: Session, q: str, status: str, user=None) -> dict:
         for a in (session.query(TripActivity)
                   .filter(TripActivity.trip_id.in_([t.id for t in trips])).all()):
             acts_by_trip.setdefault(a.trip_id, []).append(a)
+        # D-252: the card's count and route codes from what this person sees.
+        acts_by_trip = {t.id: scope.visible_activities(session, user, t, acts_by_trip[t.id])
+                        for t in trips if t.id in acts_by_trip}
 
     pack = packing_progress(session, [t.id for t in trips], user)
 
     def disp(t):
-        d = _trip_display(t, acts_by_trip.get(t.id, ()), today, pack.get(t.id))
+        d = _trip_display(t, acts_by_trip.get(t.id, ()), today, pack.get(t.id),
+                          statuses[t.id])
         # The card's pencil only where the edit would be accepted: not a
         # view-only share (D-122), not a demo server (D-198, YONDER-261).
         d["can_edit"] = scope.can_edit_trip(session, user, t)
@@ -285,6 +297,54 @@ def _activity_display(a: TripActivity, tagged: list[int] | None = None,
     }
 
 
+def _plan_display(row: dict, a: TripActivity, people: dict[int, str]) -> dict:
+    """An editor's view of one item (SPEC-8 §16.4, D-252): where its proposal
+    puts it, the firm time it would replace, who proposed it, and which of
+    lock / unlock / move / unschedule apply. Viewers never get here, so their
+    rows stay exactly as before: firm times only (§16.2)."""
+    start, end = a.proposed_start, a.proposed_end
+    note = a.type == proposals.NOTE
+    pure = proposals.is_pure_proposal(a)
+    firm_when = (a.values or {}).get("when") or ""
+    if proposals.has_proposal(a):
+        state = "proposed" if pure else "change"
+    else:
+        state = "note" if note else ("unscheduled" if pure else "firm")
+    row.update({"plan": state, "is_note": note, "is_pure": pure,
+                "can_move": not note, "can_unlock": not note and not pure,
+                "can_lock": not note and proposals.has_proposal(a),
+                "proposed_start": start or "", "shown_start": proposals.shown_start(a),
+                "was_label": "", "proposer": ""})
+    if not proposals.has_proposal(a):
+        return row
+    # The card shows the proposed slot; the firm time it would replace is struck
+    # through, with its date when the proposal moved it to another day.
+    row["time_label"] = fmt_time_only(start)
+    if firm_when and firm_when != start:
+        row["was_label"] = (fmt_time_only(firm_when) if firm_when[:10] == start[:10]
+                            else fmt_datetime(firm_when))
+    multi = bool(end and end[:10] != start[:10])
+    row["multi_day"] = multi
+    row["span_label"] = ("→ " + fmt_date_short(end)) if multi else ""
+    # A seeded hotel time has no proposer (§16.1): Run·dere suggested it.
+    row["proposer"] = people.get(a.proposed_by, "") if a.proposed_by else "Run·dere"
+    return row
+
+
+def _proposer_names(session: Session, acts) -> dict[int, str]:
+    """User id → the name a card shows ("proposed by Ben"): the person's
+    traveller name when linked, else their username."""
+    from app.models import User
+    ids = {a.proposed_by for a in acts if getattr(a, "proposed_by", None)}
+    if not ids:
+        return {}
+    out = {}
+    for u in session.query(User).filter(User.id.in_(ids)).all():
+        t = session.get(TravelerIdentity, u.traveler_id) if u.traveler_id else None
+        out[u.id] = (t.display_name if t else None) or u.username
+    return out
+
+
 def _roster_names(session: Session, trip_id: str) -> dict[int, str]:
     ids = who.roster_ids(session, trip_id)
     if not ids:
@@ -337,33 +397,47 @@ def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
     }}
 
 
-def timeline_day_groups(session: Session, trip: Trip) -> list[dict]:
+UNSCHEDULED, NOTES = "_unscheduled", "_notes"
+
+
+def timeline_day_groups(session: Session, trip: Trip, acts=None, *,
+                        proposals_shown: bool = False) -> list[dict]:
     """The timeline as day groups of display-ready activities — shared by the
-    trip page and the PDF export."""
-    acts = list(trip_activities(session, trip.id))
-    # Sort by the denormalized starts_at; '' (undated) sorts to the end.
-    acts.sort(key=lambda a: (a.starts_at or "￿"))
+    trip page and the PDF export. `acts` is what the caller may show: the
+    person's visible items on the page, firm items in the PDF (D-252).
+
+    With `proposals_shown` (the trip's editors, scope.sees_proposals) an item
+    sits where its proposal puts it and carries its plan state (§16.4);
+    otherwise everything is placed by its firm time, as the PDF and viewers
+    need. Undated items go last: **Unscheduled** (pure proposals, D-252
+    amending D-210), then **Notes** (an undated Note is firm, owner 2026-11-26)."""
+    acts = list(trip_activities(session, trip.id) if acts is None else acts)
+    at = proposals.shown_start if proposals_shown else (lambda a: a.starts_at or "")
+    # Sort by the shown start; '' (undated) sorts to the end.
+    acts.sort(key=lambda a: (at(a) or "￿"))
     names = _roster_names(session, trip.id)
     tags = who.activity_map(session, [a.id for a in acts]) if len(names) > 1 else {}
+    people = _proposer_names(session, acts) if proposals_shown else {}
     day_groups: list[dict] = []
     index: dict[str, dict] = {}
     for a in acts:
-        key = (a.starts_at or "")[:10] or "_unscheduled"
+        key = at(a)[:10] or (NOTES if a.type == proposals.NOTE else UNSCHEDULED)
         grp = index.get(key)
         if grp is None:
-            grp = {"label": "Date not set" if key == "_unscheduled"
-                   else fmt_date(key), "day": "" if key == "_unscheduled" else key,
-                   "activities": []}
+            grp = {"label": {UNSCHEDULED: "Unscheduled", NOTES: "Notes"}.get(key)
+                   or fmt_date(key), "day": "" if key.startswith("_") else key,
+                   "key": key, "activities": []}
             index[key] = grp
             day_groups.append(grp)
-        grp["activities"].append(_activity_display(a, tags.get(a.id), names))
+        row = _activity_display(a, tags.get(a.id), names)
+        grp["activities"].append(_plan_display(row, a, people) if proposals_shown else row)
+    # The sort put both undated groups after every day; Notes goes very last.
+    day_groups.sort(key=lambda g: g["key"] == NOTES)
     return day_groups
 
 
 def _detail_context(session: Session, trip: Trip, user=None) -> dict:
     al = _al_clients(session, user)
-    day_groups = timeline_day_groups(session, trip)
-    acts = [a for g in day_groups for a in g["activities"]]
     notes = (trip.notes or "").strip()
     # D-199 (YONDER-185): a view-only share sees the trip without its edit
     # controls, packing or travellers' profile details. The server still refuses
@@ -384,20 +458,90 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
             "adventurelog_url": _collection_url(trip.adventurelog_collection_id,
                                                 al.public_url),
         },
-        "day_groups": day_groups,
-        "has_activities": bool(acts),
-        "next_activity_id": _next_activity_id(session, trip, user),
+        **_timeline_context(session, trip, user),
         "inbox_waiting": _inbox_waiting(session, trip, user),
         "linked_captures": _linked_captures(session, trip.id),
         **_push_state(trip, al),
-        **_travelers_context(session, trip.id),
+        **_travelers_context(session, trip.id, user),
         **_discovery_context(session, trip.id, user.id if user else None),
         **_packing_context(session, trip.id, user),
         **_sharing_context(session, trip, user),
         **_costs_context(session, trip, user),
         "journal": _journal_context(session, trip, user),
         "pdf_topics": _pdf_topics(session, trip, user),
+        "trip_map": _map_context(session, trip, user),
     }
+
+
+def _timeline_context(session: Session, trip: Trip, user) -> dict:
+    """What the Timeline tab draws (`_timeline.html`), on the page and in the
+    fragment the move and lock routes answer with (§16.4)."""
+    # D-252: a viewer never sees a pure proposal (scope.visible_activities), and
+    # sees firm items at their firm times.
+    sees = scope.sees_proposals(session, user, trip)
+    day_groups = timeline_day_groups(session, trip, scope.visible_activities(session, user, trip),
+                                     proposals_shown=sees)
+    rows = [a for g in day_groups for a in g["activities"]]
+    pending = [a["id"] for a in rows if a.get("can_lock")]
+    can_drag = sees and scope.can_edit_trip(session, user, trip)
+    if can_drag:
+        day_groups = _with_empty_days(trip, day_groups)
+    return {
+        "day_groups": day_groups,
+        "can_drag": can_drag,
+        # §16.3: where a drop onto an empty day lands; the drag readout shows it.
+        "day_start": (getattr(user, "day_start_time", None) or proposals.DEFAULT_DAY_START),
+        "has_activities": bool(rows),
+        "next_activity_id": _next_activity_id(session, trip, user),
+        "sees_proposals": sees,
+        # The proposals bar: what Lock all would lock, in timeline order, so
+        # "next" can walk through them (§16.4). Hidden from viewers.
+        "proposal_ids": pending if sees else [],
+        "unscheduled_count": sum(1 for a in rows if a.get("plan") == "unscheduled"),
+    }
+
+
+def _with_empty_days(trip: Trip, day_groups: list[dict]) -> list[dict]:
+    """The trip's days with nothing on them yet, as empty groups in date order,
+    so an item can be dragged onto an empty day (§16.3: it lands at the day
+    start). Only for the people who can drag; nobody else needs them."""
+    from datetime import timedelta
+    try:
+        d, end = date.fromisoformat(trip.start_date), date.fromisoformat(trip.end_date)
+    except (TypeError, ValueError):
+        return day_groups
+    have = {g["day"] for g in day_groups}
+    empty = []
+    while d <= end and len(empty) < 120:
+        k = d.isoformat()
+        if k not in have:
+            empty.append({"label": fmt_date(k), "day": k, "key": k, "activities": [],
+                          "empty": True})
+        d += timedelta(days=1)
+    if not empty:
+        return day_groups
+    dated = sorted([g for g in day_groups if g["day"]] + empty, key=lambda g: g["day"])
+    return dated + [g for g in day_groups if not g["day"]]
+
+
+def _map_context(session: Session, trip: Trip, user) -> dict:
+    """The Map tab's toggles and tiles (SPEC-8 §17, D-256). The data itself is
+    fetched when the tab is first shown. Tiles come through the server's own
+    route (D-218); with no tile template the map is drawn on a plain background."""
+    from app import demo
+    from app.places_map_web import map_enabled
+    from app.trips import trip_map
+    hidden = trip_map.clean_hidden(getattr(user, "trip_map_hidden", None)) if user else []
+    return {"kinds": [{**k, "on": k["key"] not in hidden} for k in trip_map.kinds_out()],
+            # D-252: the editors' proposals layer, a toggle beside the kinds.
+            "proposals": scope.sees_proposals(session, user, trip),
+            "proposals_on": trip_map.PROPOSALS not in hidden,
+            "tiles": "/places/map/tiles/{z}/{x}/{y}.png" if map_enabled() else "",
+            "attribution": settings.map_tile_attribution if map_enabled() else "",
+            # Saved on the account when there is one to write to; with sign-in
+            # off, or on the read-only demo (D-198), the browser keeps it instead.
+            "saves": (user is not None and getattr(user, "id", None) is not None
+                      and not demo.read_only())}
 
 
 def _pdf_topics(session: Session, trip: Trip, user) -> list[dict]:
@@ -570,7 +714,7 @@ def _link_creator(session: Session, trip_id: str, user) -> None:
         who.add_to_roster(session, trip_id, ident)
 
 
-def _travelers_context(session: Session, trip_id: str) -> dict:
+def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
     rows = (session.query(TripTraveler)
             .filter(TripTraveler.trip_id == trip_id).all())
     roles = {r.traveler_id: r.role for r in rows}
@@ -584,7 +728,8 @@ def _travelers_context(session: Session, trip_id: str) -> dict:
     travelers = [_traveler_view(idents[tid], role, tid in with_login)
                  for tid, role in roles.items() if tid in idents]
     travelers.sort(key=lambda v: (v["role"] != "self", v["name"].lower()))
-    avail_q = session.query(TravelerIdentity)
+    # "Add someone you've saved…" offers only your own people (D-265).
+    avail_q = session.query(TravelerIdentity).filter(scope.traveler_filter(session, user))
     if roles:
         avail_q = avail_q.filter(~TravelerIdentity.id.in_(roles))
     available = avail_q.order_by(TravelerIdentity.display_name).all()
@@ -734,6 +879,41 @@ def detail(trip_id: str, request: Request,
     return templates.TemplateResponse(request, "detail.html", ctx)
 
 
+@router.get("/{trip_id}/map.json")
+def trip_map_data(trip_id: str, request: Request, session: Session = Depends(get_session)):
+    """The Map tab's data (SPEC-8 §17, D-256): the same builder as
+    GET /api/v1/trips/{id}/map, with the same view rule as the trip page."""
+    from fastapi.responses import JSONResponse
+
+    from app.trips import trip_map
+    trip = scope.trip_or_none(session, request, trip_id)
+    if trip is None:
+        return JSONResponse({"detail": "Not found"}, status_code=404)
+    return JSONResponse(trip_map.trip_map(session, trip, scope.user_of(request)),
+                        headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/settings/map-filters")
+def save_map_filters(request: Request, hidden: list[str] = Form(default=[]),
+                     session: Session = Depends(get_session)):
+    """The Map tab's toggles, saved on your own account (D-256) so every trip,
+    device and app opens the same way. Unknown kinds are dropped. With sign-in
+    off there is nobody to save for: 204, and the page keeps it in the browser."""
+    from fastapi.responses import Response
+
+    from app.models import User
+    from app.trips import trip_map
+    user = scope.user_of(request)
+    if user is None or getattr(user, "id", None) is None:
+        return Response(status_code=204)
+    me = session.get(User, user.id)
+    if me is None:
+        return Response(status_code=204)
+    me.trip_map_hidden = trip_map.clean_hidden(hidden) or None
+    session.commit()
+    return Response(status_code=204)
+
+
 @router.get("/{trip_id}/timeline.pdf")
 def timeline_pdf(trip_id: str, request: Request, download: bool = False,
                  session: Session = Depends(get_session)):
@@ -839,7 +1019,8 @@ def discovery_places(session: Session, trip: Trip, uid: str | None) -> dict:
     from app.resolving import load_homes_for_user
     from discover.home_filter import home_country_set, is_home_place
     from discover.places import derive_locations
-    acts = trip_activities(session, trip.id)
+    # D-252: Discover researches the plan, not what's only proposed.
+    acts = proposals.counting(trip_activities(session, trip.id))
     result = derive_locations(acts, resolve_airport=_airport_resolver(),
                               geocoder=_photon())
     profiles = load_homes_for_user(session, uid)
@@ -1284,7 +1465,8 @@ def run_discovery_route(trip_id: str, request: Request,
     already in flight? Just show its panel (one run per person per trip).
 
     Per person (4.1): the run uses the VIEWER's discovery profile, nationality,
-    base currency, homes and excluded places, and its findings are theirs."""
+    base currency, homes and excluded places, and its findings are theirs; the
+    profile carries the whole roster's constraints, combined (D-251)."""
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
         return HTMLResponse("", status_code=404)
@@ -1310,6 +1492,7 @@ def start_discovery(session: Session, trip: Trip, user, *, topic: str | None = N
     from app.trips import discovery_jobs as dj
     from datetime import date as _date
     from discover.runner import trip_has_ended
+    from app.trips import trip_preferences as _trip_prefs
     if trip_has_ended(trip):
         return False
     uid = user.id if user else None
@@ -1320,7 +1503,9 @@ def start_discovery(session: Session, trip: Trip, user, *, topic: str | None = N
                   det_resolvers=_resolvers(), llm_resolvers=_llm_resolvers(uid),
                   home_profiles=load_homes_for_user(session, uid),
                   excluded=_excluded_keys(session, trip.id, uid),
-                  discovery_profile=(profile.values if profile else None),
+                  # D-251: an editor's run plans for the whole roster's constraints
+                  discovery_profile=_trip_prefs.discover_profile(
+                      session, trip, user, profile.values if profile else None),
                   nationality=(ident.nationality if ident else None),
                   base_currencies=_base_currencies(ident),
                   today=_date.today().isoformat(), user_id=uid,
@@ -1473,6 +1658,28 @@ def save_finding(trip_id: str, fid: str, request: Request, body: str = Form(""),
     f = _finding_or_404(session, request, trip_id, fid)
     if f is None:
         return HTMLResponse("", status_code=404)
+    apply_finding_edit(session, f, body=body, langs=langs, cur_base=cur_base,
+                       cur_rate=cur_rate)
+    session.commit()
+    return _refresh()
+
+
+def finding_edit_kind(f: DiscoveryFinding) -> str:
+    """What editing this finding changes (YONDER-411): `languages` (pick from
+    the vetted list), `rates` (the currency's conversion numbers), `summary`
+    (food/events: the city summary above the rows) or `body` (the markdown)."""
+    if f.topic == "language":
+        return "languages"
+    if f.topic == "currency" and (f.data or {}).get("currency"):
+        return "rates"
+    return "summary" if f.topic in ("food", "events") else "body"
+
+
+def apply_finding_edit(session: Session, f: DiscoveryFinding, *, body: str = "",
+                       langs=(), cur_base=(), cur_rate=()) -> None:
+    """A person's edit to their own finding — the web's editor and the API
+    (YONDER-411) both save through here. Marks it edited, which on a lockable
+    topic also locks it (discover/policy.py). Doesn't commit."""
     kept_history = (f.data or {}).get("history") if isinstance(f.data, dict) else None
     if f.topic == "language":
         # Rebuild the phrasebook from the picked languages (a manual override,
@@ -1521,8 +1728,6 @@ def save_finding(trip_id: str, fid: str, request: Request, body: str = Form(""),
     if kept_history and not (f.data or {}).get("history"):
         f.data = {**(f.data or {}), "history": kept_history}   # an edit keeps earlier versions
     f.status = "edited"          # on a lockable topic this also LOCKS it (discover/policy.py)
-    session.commit()
-    return _refresh()
 
 
 @router.post("/{trip_id}/finding/{fid}/lock", response_class=HTMLResponse)
@@ -1946,16 +2151,25 @@ def _current_archetype_ids(session: Session, trip_id: str, user_id=None) -> list
             if a.get("id")]
 
 
-def _regenerate_with_archetypes(request: Request, session: Session, trip: Trip,
-                                ids: list[str]) -> HTMLResponse:
+def regenerate_with_templates(session: Session, trip: Trip, uid, tid,
+                              ids: list[str]) -> None:
+    """Re-generate ONE person's list (D-123) with their explicit set of
+    templates (SPEC-5 §6.7.3); an empty set goes back to what the trip
+    suggests. The web and the API (YONDER-411) both go through here. Raises
+    PackingProfileRequired before the questionnaire is answered."""
     from app.resolving import load_homes_for_user
     from planning.runner import generate_plan
+    generate_plan(session, trip, resolve_airport=_airport_resolver(),
+                  geocoder=_photon(), home_profiles=load_homes_for_user(session, uid),
+                  manual_archetypes=ids, user_id=uid, traveler_id=tid)
+
+
+def _regenerate_with_archetypes(request: Request, session: Session, trip: Trip,
+                                ids: list[str]) -> HTMLResponse:
     from planning.runner import PackingProfileRequired
     uid, tid = _pack_identity(request)
     try:
-        generate_plan(session, trip, resolve_airport=_airport_resolver(),
-                      geocoder=_photon(), home_profiles=load_homes_for_user(session, uid),
-                      manual_archetypes=ids, user_id=uid, traveler_id=tid)
+        regenerate_with_templates(session, trip, uid, tid, ids)
     except PackingProfileRequired:
         pass
     return templates.TemplateResponse(request, "_packing_section.html",
@@ -1998,27 +2212,37 @@ def _set_trip_bags(request: Request, session: Session, trip: Trip,
                    ids: list[str]) -> HTMLResponse:
     """Store the trip's picked bags and put the lines in them, without
     re-generating (SPEC-5 §6.10.1). No list yet: generate one with them."""
-    from planning.runner import (PackingProfileRequired, bag_infos, generate_plan,
-                                 reassign_bags)
+    from planning.runner import PackingProfileRequired
     uid, tid = _pack_identity(request)
+    try:
+        set_trip_bags(session, trip, uid, tid, ids)
+    except PackingProfileRequired:
+        pass
+    return templates.TemplateResponse(request, "_packing_section.html",
+        {"request": request, "trip": {"id": trip.id},
+         **_packing_context(session, trip.id, scope.user_of(request))})
+
+
+def set_trip_bags(session: Session, trip: Trip, uid, tid, ids: list[str]) -> list[str]:
+    """Store ONE person's picked bags for a trip and put their lines in them,
+    without re-generating (SPEC-5 §6.10.1); with no list yet, generate one with
+    them. Only their own bags count (§6.6). The web and the API (YONDER-411)
+    both go through here. Returns the ids kept. Raises PackingProfileRequired
+    when there's no list and the questionnaire isn't answered."""
+    from planning.runner import bag_infos, generate_plan, reassign_bags
     mine = {b.id for b in bag_infos(session, uid)}
     ids = list(dict.fromkeys(i for i in ids if i in mine))
     plan = _latest_plan(session, trip.id, uid)
     if plan is None:
         from app.resolving import load_homes_for_user
-        try:
-            generate_plan(session, trip, resolve_airport=_airport_resolver(),
-                          geocoder=_photon(), home_profiles=load_homes_for_user(session, uid),
-                          bag_ids=ids, user_id=uid, traveler_id=tid)
-        except PackingProfileRequired:
-            pass
+        generate_plan(session, trip, resolve_airport=_airport_resolver(),
+                      geocoder=_photon(), home_profiles=load_homes_for_user(session, uid),
+                      bag_ids=ids, user_id=uid, traveler_id=tid)
     else:
         plan.bag_ids = ids or None
         reassign_bags(session, plan, uid, tid)
         session.commit()
-    return templates.TemplateResponse(request, "_packing_section.html",
-        {"request": request, "trip": {"id": trip.id},
-         **_packing_context(session, trip.id, scope.user_of(request))})
+    return ids
 
 
 def _current_bag_ids(session: Session, trip_id: str, user_id=None) -> list[str]:
@@ -2356,7 +2580,9 @@ def _discovery_profile_row(session: Session, traveler: TravelerIdentity | None,
     """ONE person's discovery profile (4.1, D-95: exactly one per person). The
     row on their traveller; for the `self` traveller, a pre-4.1 unassigned row
     counts too (it was the owner's). Nobody else ever sees another person's
-    tastes — no traveller, or no row yet, means a blank profile. `owner` (auth
+    profile — no traveller, or no row yet, means a blank profile. (Trip editors
+    see the roster's constraints only combined and unattributed: D-251,
+    trip_preferences.py.) `owner` (auth
     off, single-user): with no traveller at all, the unassigned row."""
     if traveler is None:
         if not owner:
@@ -2513,39 +2739,17 @@ async def save_discovery_profile(request: Request,
                            mobility: str = Form("no_limits"),
                            notes: str = Form(""),
                            session: Session = Depends(get_session)):
-    try:
-        budget = int(budget_ceiling)
-    except (TypeError, ValueError):
-        budget = 0
-    if budget not in (0, 1, 2, 3, 4):
-        budget = 0
-    # Interests are closed vocabularies (they map to query templates) — filter to
-    # known keys so the blob stays clean. Dietary allows custom strings (D-93), so
-    # it is not filtered. Cuisines are the vocabulary's keys, one radio group
-    # each (cuisine:<key> = like | neutral | dislike; YONDER-328).
-    from discover import cuisines
-    drinks_ok = {k for k, _ in DISCOVERY_DRINKS}
-    acts_ok = {k for k, _ in DISCOVERY_ACTIVITIES}
-    mob_ok = {k for k, _ in DISCOVERY_MOBILITY}
     form = await request.form()
+    # Cuisines are one radio group each (cuisine:<key> = like | neutral |
+    # dislike; YONDER-328).
     prefs = {k[8:]: str(v) for k, v in form.multi_items() if k.startswith("cuisine:")}
-    likes = cuisines.keys_only(k for k, v in prefs.items() if v == "like")
-    dislikes = cuisines.keys_only(k for k, v in prefs.items() if v == "dislike")
-    values = {
-        "food": {
-            "dietary_restrictions": [d.strip() for d in dietary_restrictions if d.strip()],
-            "cuisine_dislikes": dislikes,
-            "cuisine_likes": likes,
-            "allergies": allergies.strip(),
-            "budget_ceiling": budget,
-            # Try the destination's own food, past the dislikes (YONDER-328).
-            "prefer_local": bool(prefer_local_food),
-        },
-        "drink": {"interests": [x for x in drink_interests if x in drinks_ok]},
-        "activity": {"interests": [x for x in activity_interests if x in acts_ok]},
-        "practical": {"mobility": mobility if mobility in mob_ok else "no_limits"},
-        "notes": notes.strip()[:DISCOVERY_NOTES_MAX],   # for agents (4.5); free text
-    }
+    values = discovery_values(
+        dietary=dietary_restrictions, allergies=allergies,
+        prefer_local=bool(prefer_local_food), budget=budget_ceiling,
+        likes=[k for k, v in prefs.items() if v == "like"],
+        dislikes=[k for k, v in prefs.items() if v == "dislike"],
+        drinks=drink_interests, activities=activity_interests,
+        mobility=mobility, notes=notes)
     from app.acting import acting_for, audit_if_other
     acting = acting_for(session, request)
     trav, owner = acting.traveler, acting.owner_mode
@@ -2553,16 +2757,110 @@ async def save_discovery_profile(request: Request,
         return templates.TemplateResponse(request, "discovery_profile.html",
                                           _discovery_form_ctx(request, session))
     audit_if_other(session, request, acting, "discovery profile")
-    tid = trav.id if trav else None
-    row = _discovery_profile_row(session, trav, owner)
-    if row is None:
-        session.add(DiscoveryProfile(traveler_id=tid, values=values))
-    else:
-        row.traveler_id = tid        # claims a pre-4.1 unassigned row for self
-        row.values = values
+    save_discovery_values(session, trav, values, owner=owner)
     session.commit()
     return templates.TemplateResponse(request, "discovery_profile.html",
                                       _discovery_form_ctx(request, session, saved=True))
+
+
+def discovery_values(*, dietary=(), allergies="", prefer_local=False, budget=0,
+                     likes=(), dislikes=(), drinks=(), activities=(),
+                     mobility="no_limits", notes="") -> dict:
+    """The stored discovery profile from what someone chose — the web form and
+    the API (YONDER-408) both build it here, so they save exactly the same way.
+
+    Interests are closed vocabularies (they map to query templates), so they are
+    filtered to known keys and the blob stays clean. Dietary allows custom
+    strings (D-93), so it is not filtered. Cuisines are discover/cuisines.py
+    keys. A bad budget or mobility falls back to "no limit"."""
+    from discover import cuisines
+    try:
+        tier = int(budget)
+    except (TypeError, ValueError):
+        tier = 0
+    if tier not in (0, 1, 2, 3, 4):
+        tier = 0
+    drinks_ok = {k for k, _ in DISCOVERY_DRINKS}
+    mob_ok = {k for k, _ in DISCOVERY_MOBILITY}
+    return {
+        "food": {
+            "dietary_restrictions": [str(d).strip() for d in dietary or () if str(d).strip()],
+            "cuisine_dislikes": cuisines.keys_only(dislikes),
+            "cuisine_likes": cuisines.keys_only(likes),
+            "allergies": str(allergies or "").strip(),
+            "budget_ceiling": tier,
+            # Try the destination's own food, past the dislikes (YONDER-328).
+            "prefer_local": bool(prefer_local),
+        },
+        "drink": {"interests": [x for x in drinks or () if x in drinks_ok]},
+        "activity": {"interests": [x for x in activities or () if x in _ACTIVITY_KEYS]},
+        "practical": {"mobility": mobility if mobility in mob_ok else "no_limits"},
+        "notes": str(notes or "").strip()[:DISCOVERY_NOTES_MAX],   # for agents (4.5)
+    }
+
+
+def save_discovery_values(session: Session, traveler: TravelerIdentity | None,
+                          values: dict, *, owner: bool = False) -> DiscoveryProfile:
+    """Write ONE person's discovery profile (D-95). The caller has already
+    decided whose it is: the web from `acting_for`, the API from the signed-in
+    user's own traveller only (D-211). `owner` (auth off) is the web's alone.
+    Doesn't commit."""
+    tid = traveler.id if traveler else None
+    row = _discovery_profile_row(session, traveler, owner)
+    if row is None:
+        row = DiscoveryProfile(traveler_id=tid, values=values)
+        session.add(row)
+    else:
+        row.traveler_id = tid        # claims a pre-4.1 unassigned row for self
+        row.values = values
+    return row
+
+
+def discovery_editor(session: Session, traveler: TravelerIdentity | None) -> dict:
+    """ONE person's discovery profile as an editor sees it (YONDER-408): the
+    stored keys, unlabelled and lossless, so an app can show the form and send
+    the same values back, plus every choice it can offer. The labelled
+    `discovery_profile_public` is for agents and isn't safe to round-trip
+    (cuisines come back as labels; "every activity" reads as none)."""
+    from discover import cuisines
+    row = _discovery_profile_row(session, traveler)
+    d = _discovery_default()
+    v = {**d, **((row.values if row else None) or {})}
+    food = {**d["food"], **(v.get("food") or {})}
+    activity = {**d["activity"], **(v.get("activity") or {})}
+    return {
+        "exists": row is not None,
+        "values": {
+            "food": {
+                "dietary_restrictions": list(food.get("dietary_restrictions") or []),
+                "cuisine_likes": list(food.get("cuisine_likes") or []),
+                "cuisine_dislikes": list(food.get("cuisine_dislikes") or []),
+                "allergies": food.get("allergies") or "",
+                "budget_ceiling": food.get("budget_ceiling") or 0,
+                "prefer_local": bool(food.get("prefer_local")),
+            },
+            "drink": {"interests": list((v.get("drink") or {}).get("interests") or [])},
+            # As the web form: a new profile starts with every activity ticked,
+            # which searches the usual mix (YONDER-328).
+            "activity": {"interests": (list(activity.get("interests") or []) if row
+                                       else [k for k, _ in DISCOVERY_ACTIVITIES])},
+            "practical": {"mobility": ((v.get("practical") or {}).get("mobility")
+                                       or "no_limits")},
+            "notes": v.get("notes") or "",
+        },
+        "options": {
+            "dietary": [{"key": k, "label": t} for k, t in DISCOVERY_DIETARY],
+            "dietary_custom": True,            # D-93: other restrictions as free text
+            "cuisine_groups": [{"key": g["key"], "label": g["label"], "cuisines": [
+                {"key": c["key"], "label": c["label"]} for c in g["cuisines"]]}
+                for g in cuisines.groups()],
+            "drinks": [{"key": k, "label": t} for k, t in DISCOVERY_DRINKS],
+            "activities": [{"key": k, "label": t} for k, t in DISCOVERY_ACTIVITIES],
+            "budget": [{"tier": k, "label": t} for k, t in DISCOVERY_BUDGET],
+            "mobility": [{"key": k, "label": t} for k, t in DISCOVERY_MOBILITY],
+            "notes_max": DISCOVERY_NOTES_MAX,
+        },
+    }
 
 
 @router.get("/{trip_id}/edit", response_class=HTMLResponse)
@@ -2577,8 +2875,20 @@ def edit_trip(trip_id: str, request: Request, next: str = "",
         "show_al": _show_al_field(session, request),
         "form": {"name": trip.name, "start": trip.start_date or "",
                  "end": trip.end_date or "", "notes": trip.notes or "",
-                 "collection_id": trip.adventurelog_collection_id or ""},
+                 "collection_id": trip.adventurelog_collection_id or "",
+                 "theme": trip.theme or ""},
+        **_theme_choice(session, trip, request),
         "error": None})
+
+
+def _theme_choice(session: Session, trip: Trip, request: Request) -> dict:
+    """The edit form's Theme field (D-259): every theme, and the proposal's name.
+    Asking for a missing or stale proposal starts it in the background."""
+    from app import themes, trip_themes
+    trip_themes.ensure(session, trip, getattr(scope.user_of(request), "id", None))
+    names = {t["id"]: t["name"] for t in themes.picker()}
+    return {"theme_options": themes.picker(),
+            "suggestion": names.get(trip.theme_suggestion or "")}
 
 
 # ----------------------------------------------------------------- trip writes
@@ -2625,6 +2935,7 @@ def create_trip(request: Request, name: str = Form(""), start: str = Form(""),
 def update_trip(trip_id: str, request: Request, name: str = Form(""),
                 start: str = Form(""), end: str = Form(""), notes: str = Form(""),
                 adventurelog_collection_id: str | None = Form(None),
+                theme: str | None = Form(None),
                 next: str = Form(""), session: Session = Depends(get_session)):
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
@@ -2637,10 +2948,16 @@ def update_trip(trip_id: str, request: Request, name: str = Form(""),
             "action": f"/trips/{trip.id}", "next": dest,
             "show_al": adventurelog_collection_id is not None,
             "form": {"name": name, "start": start, "end": end, "notes": notes,
-                     "collection_id": adventurelog_collection_id or ""},
+                     "collection_id": adventurelog_collection_id or "",
+                     "theme": theme or ""},
+            **(_theme_choice(session, trip, request) if theme is not None else {}),
             "error": "A trip needs a name."})
     dates_before = (trip.start_date, trip.end_date)
     _save_trip_fields(trip, name, start, end, notes, adventurelog_collection_id)
+    if theme is not None:                 # D-259: the form's Theme field
+        from app import themes, trip_themes
+        trip.theme = theme if themes.is_known(theme) else None
+        trip_themes.forget()
     session.commit()
     if (trip.start_date, trip.end_date) != dates_before:
         _recheck_waiting(session, trip, scope.user_of(request))
@@ -2663,6 +2980,11 @@ def _recheck_waiting(session: Session, trip: Trip, user) -> None:
 def delete_trip(trip_id: str, request: Request, session: Session = Depends(get_session)):
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is not None:
+        # Only the owner deletes (an admin for an ownerless trip, D-211); a
+        # traveller can edit the trip but not remove it for everyone.
+        if not scope.can_manage_trip(session, scope.user_of(request), trip):
+            raise HTTPException(status_code=403,
+                                detail="only the trip's owner can delete it")
         # Everything that only exists for this trip goes with it; captures and
         # journal entries are kept and unlinked (app/trips/purge.py).
         from app.trips.purge import purge_trip
@@ -2674,7 +2996,7 @@ def delete_trip(trip_id: str, request: Request, session: Session = Depends(get_s
 def _travelers_section(request: Request, session: Session, trip_id: str) -> HTMLResponse:
     return templates.TemplateResponse(
         request, "_travelers_section.html",
-        {"request": request, **_travelers_context(session, trip_id)})
+        {"request": request, **_travelers_context(session, trip_id, scope.user_of(request))})
 
 
 @router.post("/{trip_id}/travelers", response_class=HTMLResponse)
@@ -2691,6 +3013,9 @@ def add_traveler(trip_id: str, request: Request, traveler_id: str = Form(""),
     except (TypeError, ValueError):
         tid = 0
     ident = session.get(TravelerIdentity, tid) if tid else None
+    visible = scope.visible_traveler_ids(session, scope.user_of(request))
+    if ident is not None and visible is not None and ident.id not in visible:
+        ident = None                       # someone else's person (D-265)
     if ident is not None and who.add_to_roster(session, trip_id, ident):
         session.commit()
     return _travelers_section(request, session, trip_id)
@@ -2703,12 +3028,12 @@ def add_guest(trip_id: str, request: Request, name: str = Form(""),
     (kind=guest, no profile, no nationality) and link it as a companion (§11.2's
     "+ Add new"). A guest needs no Discovery/Packing profile; those tables are
     optional and hang off the identity later if ever wanted (D-94). Reuses an
-    existing identity of the same name rather than duplicating it (display_name
-    is unique). Blank name is a no-op."""
+    existing identity of the same name among your own people (D-265) rather
+    than duplicating it. Blank name is a no-op."""
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
         return HTMLResponse("", status_code=404)
-    if who.quick_add_guest(session, trip_id, name) is not None:
+    if who.quick_add_guest(session, trip_id, name, scope.user_of(request)) is not None:
         session.commit()
     return _travelers_section(request, session, trip_id)
 
@@ -3066,8 +3391,10 @@ def _al_sync_ctx(session: Session, trip: Trip, client, uid: str | None = None,
     cid = trip.adventurelog_collection_id
     index = _al_collection_index(client, cid)
     push_items = []
-    for a in (session.query(TripActivity).filter(TripActivity.trip_id == trip.id)
-              .order_by(TripActivity.starts_at).all()):
+    # D-252: only firm items leave Run·dere; a proposal is pushed once locked.
+    for a in proposals.counting(session.query(TripActivity)
+                                .filter(TripActivity.trip_id == trip.id)
+                                .order_by(TripActivity.starts_at).all()):
         t = activity_types.get_type(a.type)
         kind = _activity_target_kind(a.type)
         push_items.append({"id": f"activity:{a.id}", "source": "Timeline",
@@ -3131,7 +3458,7 @@ def _build_push_plan(session, trip, item_ids, collection_id, airports, photon, c
         source, _, ident = raw.partition(":")
         if source == "activity":
             a = session.get(TripActivity, ident)
-            if a is None or a.trip_id != trip.id:
+            if a is None or a.trip_id != trip.id or not proposals.counts(a):
                 continue
             kind, body = _al_body_for_activity(a, collection_id, airports, photon, cache)
             marker = _activity_marker(a.id)
@@ -3442,8 +3769,10 @@ def activity_fields(trip_id: str, request: Request, activity_kind: str = ""):
 def edit_activity(trip_id: str, activity_id: str, request: Request,
                   session: Session = Depends(get_session)):
     a = session.get(TripActivity, activity_id)
-    if (a is None or a.trip_id != trip_id
-            or scope.trip_or_none(session, request, trip_id) is None):
+    trip = scope.trip_or_none(session, request, trip_id) if a is not None else None
+    # D-252: a viewer can't open a pure proposal by its id either.
+    if (a is None or a.trip_id != trip_id or trip is None
+            or not scope.visible_activities(session, scope.user_of(request), trip, [a])):
         return HTMLResponse("", status_code=404)
     return templates.TemplateResponse(request, "_activity_modal.html",
         _activity_modal_ctx(request, trip_id, mode="edit",
@@ -3538,3 +3867,333 @@ def delete_activity(trip_id: str, activity_id: str, request: Request,
         session.delete(a)
         session.commit()
     return _redirect(f"/trips/{trip_id}")
+
+
+# ----------------------------------------------------------------- proposals (D-253)
+# SPEC-8 §16.3/§16.4, the web twin of the /api/v1 proposal endpoints. Each
+# step is `proposals.*`, so the web, the API and MCP move and lock alike. Every
+# route needs edit access: trip_or_none answers a viewer's write with 403 (and
+# a demo server's, where nobody may edit, D-198), a stranger's with 404. Each
+# answers with the Timeline fragment, so a move doesn't reload the page.
+
+def _proposal_item(session: Session, request: Request, trip_id: str, activity_id: str):
+    trip = scope.trip_or_none(session, request, trip_id)
+    a = session.get(TripActivity, activity_id) if trip is not None else None
+    if a is None or a.trip_id != trip_id:
+        raise HTTPException(404, "activity not found")
+    return trip, a
+
+
+def _user_id(request: Request):
+    return getattr(scope.user_of(request), "id", None)
+
+
+def _timeline_fragment(request: Request, session: Session, trip: Trip,
+                       undo: list[dict] | None = None, message: str = "") -> HTMLResponse:
+    """The Timeline tab's body, re-rendered after a step. `undo` is what a lock
+    replaced (§16.3: no confirm, but ten seconds to take it back)."""
+    import json
+    user = scope.user_of(request)
+    ctx = {"request": request, "trip": {"id": trip.id},
+           "read_only": not scope.can_edit_trip(session, user, trip),
+           **_timeline_context(session, trip, user),
+           "undo": json.dumps(undo) if undo else "", "toast": message}
+    resp = templates.TemplateResponse(request, "_timeline.html", ctx)
+    # Costs and the map count only firm items: tell them the timeline changed.
+    resp.headers["HX-Trigger"] = "rundere:timeline"
+    return resp
+
+
+def _step(fn):
+    """A proposals step the item's state forbids → 409 with its reason."""
+    try:
+        return fn()
+    except proposals.NotAllowed as err:
+        raise HTTPException(409, str(err)) from None
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from None
+
+
+def _lock_snapshot(a: TripActivity) -> dict:
+    """Everything a lock overwrites, so Undo can put it back exactly."""
+    v = a.values or {}
+    return {"id": a.id, "when": v.get("when") or "", "endWhen": v.get("endWhen") or "",
+            "starts_at": a.starts_at or "", "proposed_start": a.proposed_start,
+            "proposed_end": a.proposed_end, "proposed_by": a.proposed_by,
+            "proposed_at": a.proposed_at.isoformat() if a.proposed_at else None}
+
+
+def _day_choices(session: Session, trip: Trip, user) -> list[dict]:
+    """Move to…'s days: the trip's date range, plus any day an item already
+    sits on outside it."""
+    from datetime import timedelta
+    days: set[str] = set()
+    try:
+        d, end = date.fromisoformat(trip.start_date), date.fromisoformat(trip.end_date)
+        while d <= end and len(days) < 120:
+            days.add(d.isoformat())
+            d += timedelta(days=1)
+    except (TypeError, ValueError):
+        pass
+    for a in scope.visible_activities(session, user, trip):
+        s = proposals.shown_start(a)[:10]
+        if proposals.is_day(s):
+            days.add(s)
+    return [{"day": d, "label": fmt_date(d)} for d in sorted(days)]
+
+
+@router.get("/{trip_id}/activity/{activity_id}/move", response_class=HTMLResponse)
+def move_activity_form(trip_id: str, activity_id: str, request: Request,
+                       session: Session = Depends(get_session)):
+    """Move to… (§16.3): the non-drag way to move an item, YONDER-209's
+    accessible fallback. Opens only for someone who could make the move."""
+    trip = scope.trip_or_none(session, request, trip_id)
+    a = session.get(TripActivity, activity_id) if trip is not None else None
+    if a is None or a.trip_id != trip_id:
+        return HTMLResponse("", status_code=404)
+    user = scope.user_of(request)
+    if not scope.can_edit_trip(session, user, trip):
+        return HTMLResponse("", status_code=403)
+    if a.type == proposals.NOTE:
+        return HTMLResponse("", status_code=409)
+    t = activity_types.get_type(a.type)
+    shown = proposals.shown_start(a)
+    return templates.TemplateResponse(request, "_move_modal.html", {
+        "trip_id": trip_id, "act": {"id": a.id, "title": t.title(a.values or {})},
+        "days": _day_choices(session, trip, user),
+        "current_day": shown[:10], "current_time": shown[11:16],
+        "is_firm": proposals.has_firm_date(a)})
+
+
+@router.post("/{trip_id}/activity/{activity_id}/move", response_class=HTMLResponse)
+def move_activity(trip_id: str, activity_id: str, request: Request,
+                  day: str = Form(""), time: str = Form(""),
+                  after_id: str = Form(""), before_id: str = Form(""),
+                  same_day: str = Form(""),
+                  session: Session = Depends(get_session)):
+    """Write a proposal (§16.3): an exact `time` on `day`, or a placement — an
+    hour after `after_id`, an hour before `before_id`, else after the day's last
+    item, or the person's day start on an empty day. `day=unscheduled` sends a
+    proposal to Unscheduled; a firm item is unlocked first (the two-click
+    shortcut, confirmed in the form). `same_day` is the day view's move (D-261):
+    409 unless the new start is on the day the item is shown on now."""
+    trip, a = _proposal_item(session, request, trip_id, activity_id)
+    uid = _user_id(request)
+    if same_day and day == "unscheduled":
+        raise HTTPException(409, "the day view can't unschedule an item (D-261)")
+    if day == "unscheduled":
+        _step(lambda: proposals.withdraw(a, unlock_first=True, by=uid))
+        session.commit()
+        return _timeline_fragment(request, session, trip)
+    if time:
+        start = f"{day}T{time}"
+    else:
+        def neighbour(aid):
+            if not aid:
+                return None
+            n = session.get(TripActivity, aid)
+            if n is None or n.trip_id != trip_id:      # never another trip's times
+                raise HTTPException(400, "after_id/before_id: not an item on this trip")
+            return n
+        after, before = neighbour(after_id), neighbour(before_id)
+        if after is None and before is None and proposals.is_day(day):
+            # Move to… with no time: after whatever is already on that day.
+            on_day = sorted((o for o in scope.visible_activities(session, scope.user_of(request), trip)
+                             if o.id != a.id and proposals.shown_start(o)[:10] == day
+                             and proposals.parse_local(proposals.shown_start(o))),
+                            key=proposals.shown_start)
+            after = on_day[-1] if on_day else None
+        from app.models import User
+        user = session.get(User, uid) if uid else None
+        start = _step(lambda: proposals.place(day, after=after, before=before,
+                                              day_start=getattr(user, "day_start_time", None)))
+    if same_day:
+        _step(lambda: proposals.keep_day(a, start))
+    _step(lambda: proposals.propose(a, start, by=uid))
+    session.commit()
+    return _timeline_fragment(request, session, trip)
+
+
+@router.post("/{trip_id}/activity/{activity_id}/lock", response_class=HTMLResponse)
+def lock_activity(trip_id: str, activity_id: str, request: Request,
+                  session: Session = Depends(get_session)):
+    """Lock it in: the proposed times become the firm ones (§16.3)."""
+    trip, a = _proposal_item(session, request, trip_id, activity_id)
+    before = _lock_snapshot(a)
+    _step(lambda: proposals.lock(a))
+    session.commit()
+    return _timeline_fragment(request, session, trip, undo=[before], message="Locked in.")
+
+
+@router.post("/{trip_id}/lock", response_class=HTMLResponse)
+def lock_all_activities(trip_id: str, request: Request, session: Session = Depends(get_session)):
+    """Lock all: every item with a proposed time. Unscheduled items have no time
+    to lock and stay where they are; Notes are always firm."""
+    trip = scope.trip_or_none(session, request, trip_id)
+    if trip is None:
+        raise HTTPException(404, "trip not found")
+    acts = (session.query(TripActivity)
+            .filter(TripActivity.trip_id == trip.id, TripActivity.proposed_start.isnot(None),
+                    TripActivity.type != proposals.NOTE).order_by(TripActivity.id).all())
+    undo = []
+    for a in acts:
+        undo.append(_lock_snapshot(a))
+        proposals.lock(a)
+    session.commit()
+    n = len(undo)
+    return _timeline_fragment(request, session, trip, undo=undo,
+                              message=f"Locked in {n} item{'' if n == 1 else 's'}.")
+
+
+@router.post("/{trip_id}/lock/undo", response_class=HTMLResponse)
+def undo_lock(trip_id: str, request: Request, undo: str = Form(""),
+              session: Session = Depends(get_session)):
+    """Undo a lock (§16.3's ten seconds). Each item goes back to exactly what it
+    was, but only if it's still as the lock left it — firm at the locked time,
+    nothing proposed since — so a late Undo can't overwrite someone's newer
+    change. Only items on this trip; the times are checked like any other."""
+    import json
+    trip = scope.trip_or_none(session, request, trip_id)
+    if trip is None:
+        raise HTTPException(404, "trip not found")
+    try:
+        rows = json.loads(undo or "[]")
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list) or len(rows) > 1000:
+        raise HTTPException(400, "undo: not a lock to take back")
+    restored = 0
+    for r in rows:
+        a = session.get(TripActivity, str((r or {}).get("id", ""))) if isinstance(r, dict) else None
+        if a is None or a.trip_id != trip.id or a.type == proposals.NOTE:
+            continue
+        locked_at = r.get("proposed_start") or ""
+        if proposals.has_proposal(a) or (a.starts_at or "") != locked_at:
+            continue                                   # changed since: leave it
+        ok = all(not v or proposals.is_day(v) or proposals.parse_local(v)
+                 for v in (r.get("when"), r.get("endWhen"), r.get("starts_at"),
+                           r.get("proposed_start"), r.get("proposed_end")))
+        if not ok:
+            continue
+        v = dict(a.values or {})
+        for key in ("when", "endWhen"):
+            if r.get(key):
+                v[key] = r[key]
+            else:
+                v.pop(key, None)
+        a.values = v
+        a.starts_at = r.get("starts_at") or ""
+        a.proposed_start, a.proposed_end = r.get("proposed_start"), r.get("proposed_end") or None
+        by = r.get("proposed_by")
+        a.proposed_by = by if isinstance(by, int) else None
+        try:
+            a.proposed_at = datetime.fromisoformat(r["proposed_at"]) if r.get("proposed_at") else None
+        except ValueError:
+            a.proposed_at = None
+        restored += 1
+    session.commit()
+    return _timeline_fragment(request, session, trip,
+                              message="Undone." if restored else "Changed since, so left as it is.")
+
+
+@router.post("/{trip_id}/activity/{activity_id}/unlock", response_class=HTMLResponse)
+def unlock_activity(trip_id: str, activity_id: str, request: Request,
+                    session: Session = Depends(get_session)):
+    """Firm to proposed at the same times: it stays on its day, dashed, and
+    stops counting towards planning (§16.3 step 1)."""
+    trip, a = _proposal_item(session, request, trip_id, activity_id)
+    _step(lambda: proposals.unlock(a, by=_user_id(request)))
+    session.commit()
+    return _timeline_fragment(request, session, trip)
+
+
+@router.post("/{trip_id}/activity/{activity_id}/proposal/withdraw", response_class=HTMLResponse)
+def withdraw_proposal(trip_id: str, activity_id: str, request: Request,
+                      session: Session = Depends(get_session)):
+    """Discard a firm item's proposal (the booking stays), or move a pure
+    proposal to Unscheduled. Never deletes the item: Dismiss is Delete."""
+    trip, a = _proposal_item(session, request, trip_id, activity_id)
+    outcome = _step(lambda: proposals.withdraw(a, by=_user_id(request)))
+    session.commit()
+    return _timeline_fragment(request, session, trip,
+                              message="Proposal discarded." if outcome == "discarded"
+                              else "Moved to Unscheduled.")
+
+
+# ----------------------------------------------------------------- the day view (D-261)
+# SPEC-8 §16.7, YONDER-418. One day as an hour grid, opened from its header on
+# the timeline. It only reads: a drag or the time field posts to …/move with
+# same_day (the server refuses another day), and lock and discard use the
+# routes above, so the grid moves and locks exactly as the timeline does. Those
+# answer with the timeline; the grid redraws itself on rundere:timeline.
+
+def _hour_label(h: int) -> str:
+    return f"{h % 12 or 12} {'AM' if h < 12 else 'PM'}"
+
+
+def _day_view_context(session: Session, trip: Trip, user, day: str) -> dict:
+    from datetime import timedelta
+    from app.trips import dayview
+    sees = scope.sees_proposals(session, user, trip)
+    can_edit = scope.can_edit_trip(session, user, trip)
+    # D-252: what this person may see, where they see it — a viewer gets firm
+    # items at firm times and never a proposal, exactly as on the timeline.
+    acts = scope.visible_activities(session, user, trip)
+    names = _roster_names(session, trip.id)
+    tags = who.activity_map(session, [a.id for a in acts]) if len(names) > 1 else {}
+    people = _proposer_names(session, acts) if sees else {}
+    days: set[str] = {day}
+    try:
+        d, last = date.fromisoformat(trip.start_date), date.fromisoformat(trip.end_date)
+        while d <= last and len(days) < 120:
+            days.add(d.isoformat())
+            d += timedelta(days=1)
+    except (TypeError, ValueError):
+        pass
+    items = []
+    for a in acts:
+        if sees and proposals.has_proposal(a):
+            # A proposed start with no proposed end (a date-only booking given
+            # a time) still runs to its firm end: it spans the same days.
+            firm_end = (a.values or {}).get("endWhen") or ""
+            start = a.proposed_start
+            end = a.proposed_end or (firm_end if firm_end[:10] >= start[:10] else "")
+        else:
+            start, end = a.starts_at or "", (a.values or {}).get("endWhen") or ""
+        row = _activity_display(a, tags.get(a.id), names)
+        if sees:
+            row = _plan_display(row, a, people)
+        if proposals.is_day(start[:10]):
+            days.add(start[:10])
+        items.append({"start": start, "end": end, "row": row,
+                      "end_label": fmt_time_only(end)})
+    grid = dayview.layout(day, items)
+    # Moving needs edit access and the editors' view (a demo server has neither,
+    # D-198), and only on an item's first day: a hotel's later nights stay put.
+    movable = sees and can_edit
+    for b in grid["blocks"] + grid["all_day"]:
+        b["can_move"] = movable and b["first_day"] and b["row"].get("can_move", False)
+        b["time"] = (b["row"].get("shown_start") or "")[11:16]
+    order = sorted(days)
+    i = order.index(day)
+    tops = [b["top"] for b in grid["blocks"]]
+    day_start = getattr(user, "day_start_time", None) or proposals.DEFAULT_DAY_START
+    first = min(tops) if tops else int(day_start[:2]) * 60
+    return {"trip": {"id": trip.id}, "day": day, "day_label": fmt_date(day),
+            "prev_day": order[i - 1] if i > 0 else "",
+            "next_day": order[i + 1] if i + 1 < len(order) else "",
+            "blocks": grid["blocks"], "all_day": grid["all_day"],
+            "hours": [{"h": h, "label": _hour_label(h)} for h in range(24)],
+            "scroll_to": max(0, first - 60),
+            "can_drag": movable, "read_only": not can_edit, "snap": dayview.SNAP}
+
+
+@router.get("/{trip_id}/day/{day}", response_class=HTMLResponse)
+def day_view(trip_id: str, day: str, request: Request, session: Session = Depends(get_session)):
+    """The day view (D-261): anyone who can see the trip can open it; only the
+    trip's editors get handles, the time field and proposals."""
+    trip = scope.trip_or_none(session, request, trip_id)
+    if trip is None or not proposals.is_day(day):
+        return HTMLResponse("", status_code=404)
+    return templates.TemplateResponse(request, "_day_view.html",
+                                      _day_view_context(session, trip, scope.user_of(request), day))

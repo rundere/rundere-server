@@ -491,6 +491,8 @@ Since D-146 that no longer holds.
 - **Not part of this decision:** how undated items are shown and managed on a
   trip beyond today's **Date not set** group (YONDER-207, and scheduling hints in
   YONDER-208). That comes in a later release.
+- *Amended by D-252 (5.1, §16): an item with no date is a proposed,
+  unscheduled item, and **Date not set** becomes **Unscheduled**.*
 
 ## 13. The trip PDF: sections and addresses (D-233)
 
@@ -676,6 +678,8 @@ glow stays dark-grounds-only.
   hills and two rows of pines; Metro, a skyline whose windows and street lamps
   light up at night; Winter, snowy peaks and pines, a ski chalet with lit
   windows and a snowman.
+  Work (5.1, D-260): an office supertall beside a park, with lit windows and
+  fewer people at night, and a dog and a cat.
 - **It's the floor, never the wallpaper.** On the web it's the last element of
   the page, full width, keeping the scene's 6:1 shape (at least 96px and at
   most 320px tall), cropped to the middle of the scene on narrow screens
@@ -728,13 +732,127 @@ After 5.0, `ui_theme` may also hold a mode:
 New themes after 5.0 (Jungle, Savanna, a sci-fi Orbit, …) are new packages that
 pass the guardrails: no migration and no app release.
 
+### Surprise me and the server's default theme (D-257, D-258)
+
+> **Agreed with the owner on 2026-11-24 and 2026-11-25; built in 5.1
+> (YONDER-416).** Match my next trip (`next-trip`, YONDER-417) follows in its
+> own change and reuses everything here.
+
+- **D-257: Surprise me, every day or every week.**
+  - `ui_theme = random` turns it on. `users.theme_every` is `day` (the default)
+    or `week`, as the person chooses. Nothing rotates per sign-in, so pages stay
+    stable.
+  - **Which theme.** Every travel package in the manifest is in the rotation,
+    never Base, with no exclusions for now. The server walks them in manifest
+    order from an offset fixed per person (a hash of their account id), one step
+    per period. Two periods in a row never get the same theme while there are
+    two or more packages. It's the demo's daily rotation made per person.
+  - **The period** is the person's own date (D-187): the day, or the week
+    starting on Monday. Nothing is stored and nothing has to run: every page,
+    device and app works out the same theme for the same period.
+  - `random` and `next-trip` are modes, never package ids. The manifest
+    ignores a package that takes either name, and `/api/v1/themes` never lists
+    them.
+  - **Older apps** keep working. `ui_theme` stays a string, and they draw
+    `resolved_theme` (D-240), so their picker just shows no theme selected.
+  - **The apps.** `PATCH /api/v1/auth/me` accepts `ui_theme: "random"` and
+    `theme_every`, and `/auth/me` returns `theme_every`. Capability
+    `theme_surprise` (D-244). The data export (D-241) includes `theme_every`.
+- **D-258: The server's default theme.**
+  - An admin chooses it on Account → Appearance: any theme, or Surprise me.
+  - Every account made after that starts with it, whichever way it was made
+    (sign-up, SSO, proxy, an admin). Existing accounts keep what they have.
+  - A stored theme whose package has gone falls back to the server default,
+    then to Base.
+  - It's a server setting (`appearance.default_theme`), and Base until an
+    admin sets one.
+
+### Match my next trip (D-259)
+
+> **Agreed with the owner on 2026-11-25 and 2026-11-29; built in 5.1
+> (YONDER-417).** It amends D-240: the local model proposes a trip's theme, and
+> there is no keyword-matching step.
+
+- **The mode.** `ui_theme = next-trip`. It's an alternative to Surprise me, not
+  combined with it.
+- **Which trip.** The ongoing trip first, else the very next one by start date
+  (no look-ahead window), among the person's own trips and the ones they travel
+  on (`scope.filing_trip_filter`). A trip only shared with them to view, or one
+  an admin sees through support access (D-211), is never "their" next trip.
+  - "Ongoing" is the Trips list's own rule (D-255), so a trip whose last day is
+    done has stopped counting.
+  - Trips with no start date are skipped.
+- **The trip's theme, in this order:**
+  1. The trip's own theme (`trips.theme`), when someone who can edit the trip
+     chose one. It's an override: a trip to Rio may be proposed as Coast, but on
+     a work trip the person picks Metro.
+  2. The theme the local model proposed (`trips.theme_suggestion`).
+  3. The person's own theme for when no trip decides (`users.theme_fallback`: a
+     theme, or Surprise me).
+  4. The server's default (D-258), then Base.
+- **The proposal.**
+  - The configured model (D-228, under Discover's AI setting: it sees only
+    public place facts) is given the trip's destinations and its months of
+    travel, and the installed travel themes (id, name, description, tags). It
+    must answer with exactly one of those ids. Vail in February may be Winter,
+    and in July Forest.
+  - **Destinations are place-level only.**
+    - The cities of the airports the trip flies into, from the bundled table,
+      leaving out the city it starts from.
+    - Without flights, the city and country of its located stays.
+    - Never people's names, the trip's name or notes, a street address, or
+      anything about the travellers (no stereotype profiles).
+  - It's made in the background, never while a page waits, and kept on the
+    trip with a fingerprint of what it was made from: the destinations, the
+    months and the installed themes. A change to any of them makes a new
+    proposal the next time the trip is looked at. With AI off, or the model
+    unreachable, there is no proposal and the order above moves on (D-146).
+- **Where it's set.**
+  - The trip's edit form has a Theme choice: "As proposed (…)" or any theme.
+  - Account → Appearance has a Match my next trip card, with the "Otherwise"
+    theme.
+  - The apps: `PATCH /api/v1/auth/me` takes `ui_theme: "next-trip"` and
+    `theme_fallback`. `PATCH /api/v1/trips/{id}` takes `theme` (`""` clears
+    it). Trips carry `theme` and `theme_suggestion`. Capability
+    `theme_next_trip` (D-244).
+  - The data export includes `theme_fallback` and each trip's `theme`.
+
+### Work, a theme that's chosen, not matched (D-260)
+
+> **Agreed with the owner on 2026-12-06 (the theme) and 2026-12-07 (D-260);
+> built in 5.1 (YONDER-423).** It amends
+> D-259's "the installed travel themes".
+
+- **Work** is a sixth travel theme, a Metro variant for business travel: Metro's
+  concrete and asphalt grounds, text and signals, with a calm steel-navy accent
+  (`#2E4A6E` / `#93B4D8`, hover and focus `#3B5D87` / `#B7CEE8`) in place of the
+  neon rose. Its floor is one generic stepped, banded office supertall (no real
+  building) beside a park with trees, a path, a pond and lamps; the tower's
+  windows light up at night. Small figures go in and out of the door by day,
+  with a few walkers, a dog and a cat on the path and a hedge. Fewer people show
+  at night: the door crowd is drawn in `foam`, which in dark mode is the
+  tower's own `feature` colour (one scene draws both modes, D-239). Tags:
+  `work`, `business`, `office`, `urban`.
+- **D-260: chosen, never proposed.** A theme package may set `"match": false`. Match my
+  next trip's model is never offered such a theme, because nothing about a
+  trip's destination or months says it's a work trip (there is no trip-purpose
+  signal). It's left out before the proposal's fingerprint is taken, so
+  installing it doesn't make every trip ask again. Work is the only such theme.
+- **Everything else treats it as any theme:** a person's `ui_theme` and
+  `theme_fallback`, a trip's own `theme` (the way to say "this one is a work
+  trip"), the server's default (D-258) and the Surprise me rotation (D-257).
+- `match` is in the generated `themes.json` and the server's own manifest only;
+  `GET /api/v1/themes` doesn't serve it, as the apps never propose themes.
+
 ### What the server can do (D-244) and scenes as PNG (D-245)
 
 - **Capabilities.** `GET /api/v1/auth/methods` (unauthenticated, so an app reads
   it before and after sign-in) returns `capabilities`, a list of stable lowercase
   names from `app/capabilities.py`: `trip_pdf_flags`, `release_notes`,
   `places_suggest`, `places_lists`, `themes`, `theme_scene_png`, `trip_create`
-  (`POST /trips`), `trip_roster` (`/trips/{id}/travelers`), and where the
+  (`POST /trips`), `trip_roster` (`/trips/{id}/travelers`), `trip_map`
+  (`/trips/{id}/map`, §17), `theme_surprise` (Surprise me, D-257),
+  `theme_next_trip` (Match my next trip, D-259), and where the
   web has them, `data_export` and `account_delete`. An app gates a feature on its
   name, not on a 404 or the version. Names are only ever added; an unknown name
   is ignored. A name is absent when the feature doesn't work on that server (no
@@ -747,6 +865,428 @@ pass the guardrails: no migration and no app release.
   app release. `scripts/build_tokens.py` renders them (`scripts/scene_png.py`,
   Pillow only) beside the SVGs as `scene-<mode>@<n>x.png`; `--check` fails when
   one is missing or its SVG changed. Android keeps using the SVG.
+
+## 16. Proposed and firm times on the timeline (D-252–D-254)
+
+> **Agreed with the owner on 2026-11-25 and 2026-11-26; built in 5.1.**
+> YONDER-406 (proposals) and YONDER-209 (drag and drop) are designed here
+> together. If another 5.1 branch claims D-252–D-254 first, renumber these
+> before merging.
+
+A plan changes before it's booked. Several people may each want something at
+2 PM. An agent may suggest a dinner without knowing whether it fits. Today
+anything added to a trip is final the moment it lands, and every traveller and
+viewer sees it. This section adds a second, tentative time to each timeline
+item. The **firm** time is what the trip runs on. The **proposed** time is what
+someone suggests, and it changes nothing until it's **locked in**. The owner
+agreed the rules on 2026-11-25 (YONDER-406). What follows turns them into a
+model, an API and a screen.
+
+### 16.1 The model (D-252)
+
+- **Two sets of times on `TripActivity`.**
+  - **Firm** stays where it is today, in `values["when"]` and
+    `values["endWhen"]`, with `starts_at` as its denormalised copy. Every
+    existing reader and every older app build keeps working on firm times
+    without change.
+  - **Proposed** is new: `proposed_start` and `proposed_end` (ISO local,
+    `YYYY-MM-DDTHH:MM`, nullable), plus `proposed_by` (user id) and
+    `proposed_at`. All of it lives in migration 0060 (0057 went to the trip
+    map, §17, 0058 to Surprise me, D-257, and 0059 to Match my next trip,
+    D-259),
+    together with `User.day_start_time` (16.3).
+- **There's one proposal per item.** Several items can be proposed for the
+  same slot. When two editors move the same item, the last write wins, and the
+  card says who proposed it ("Ben proposed 2:00 PM").
+- **Status is derived, never stored.** Storing it as well could drift from the
+  times.
+
+  | Firm | Proposed | Status | Shows as |
+  |---|---|---|---|
+  | date + time | none | **firm** | as today |
+  | date + time | a time | **firm, change proposed** | at the proposed slot, dashed, "was 4:00 PM" |
+  | date only | times | **firm date, proposed times** | on its firm day, times dashed |
+  | none | date + time | **proposed** | at the proposed slot, dashed, "Proposed" badge |
+  | none | none | **proposed, unscheduled** | in **Unscheduled** |
+
+- **What counts is the firm date.** An item counts towards planning if it has a
+  firm date. It counts on that date, at its firm time if it has one. Planning
+  means the budget, packing, the PDF, the dashboard, Discover's trip context,
+  the map and external pushes. So a date-only hotel still counts on its nights,
+  but a pure proposal counts for nothing. A budget row linked to a pure proposal
+  (`TripBudgetItem.activity_id`) is left out of the totals and marked
+  "proposed".
+- **How an item starts out.**
+  - **Firm** when a person adds it with a time: typed into the web or app
+    editor, or a captured booking.
+  - **Proposed and unscheduled** when it's added with no date. That covers a
+    Discover item, a saved place filed undated and an undated capture.
+  - **A timeline Note is always firm** (owner, 2026-11-26), with or without a
+    date, and never a proposal. It can't be dragged into a proposal, locked or
+    unscheduled, and viewers see it as they do today. An undated Note sits in
+    a **Notes** group at the end of the timeline, separate from Unscheduled.
+    Discover research notes aren't timeline items and aren't affected.
+  - **Agents always propose** (D-254). An agent's times land in the proposed
+    columns, whatever it sends.
+- **Hotels get tentative times.** A lodging item with a firm date and no firm
+  time gets a proposed check-in of **3:00 PM** and check-out of **11:00 AM**.
+  - These go into the proposed columns only. They never reach `values["when"]`,
+    an export or an external write, so D-06 holds and no time is invented as
+    firm.
+  - They're seeded once, when the item is created or when the migration first
+    runs, never on a later save. If someone clears them, a re-save or
+    re-commit doesn't bring them back.
+- **This amends D-210.** An item with no date is now a proposed, unscheduled
+  item. The timeline group is renamed from **Date not set** to **Unscheduled**.
+  Production has none today, so nothing visible changes there. The migration
+  writes no rows for them, because their status follows from having no firm
+  time.
+- **Recaptures stay safe to re-run.** The commit upsert (`committing.py`, on
+  `source_item_key`) rewrites the firm times as it does today. It keeps a
+  pending proposal, unless the new firm time now equals the proposed one; then
+  it clears the proposal. Re-running a commit changes nothing.
+
+### 16.2 Who sees what (D-252)
+
+- **Editors** (owner, traveller, admin; `can_edit_trip`) see and change every
+  proposal.
+- **Viewers** (a view-only share, support access) never see a proposal.
+  - Pure proposals are left out of every viewer read path: the trip page,
+    `GET /api/v1/trips/{id}`, the activities list, MCP `get_trip`, the PDF, the
+    Trip Map data (YONDER-413) and the archive export a viewer can make.
+  - A firm item with a pending proposal shows at its firm time, with no hint of
+    the proposal.
+- **One helper decides all of this.** `scope.py` gains
+  `visible_activities(session, user, trip)`, and every reader goes through it.
+  No path filters on its own.
+
+Every reader of `TripActivity` and what it uses:
+
+| Reader | Uses | Proposals for viewers |
+|---|---|---|
+| Trip page timeline (`timeline_day_groups`) | editors: the proposed slot if there is one, else firm; viewers: firm | hidden |
+| `api_v1` snapshot, activities, `_activity_out` | both sets of times, labelled | hidden; proposed fields null |
+| MCP `get_trip` | both sets of times, labelled | hidden |
+| Trip PDF | firm, locked-in items only (owner, 2026-11-26); a date-only hotel prints on its dates, without times | n/a (left out for everyone) |
+| Costs, budget totals (`costs.py`, `expenses.py`) | firm; pure proposals left out | n/a |
+| Packing (`planning/context.py`, `runner.py`) | firm; pure proposals left out | n/a |
+| Discover context (`discovery_jobs.py`, `discover/runner.py`, `discover/places.py`) | firm; pure proposals left out | n/a |
+| Dashboard "next up" (`dashboard.py`) | firm only | n/a |
+| Map and geo (`geo.py`, 413's endpoint) | editors: optional "show proposals" layer; viewers: firm | hidden |
+| Archive export (`archive.py`) | both sets of times, labelled | hidden for a viewer's export |
+| AdventureLog / AirTrail push | firm only | n/a |
+| Places "filed on" (`places.py`) | any item, proposed included (it's on the trip) | n/a |
+| Purge, who, demo seed | unaffected | n/a |
+
+### 16.3 Moving and locking (D-253)
+
+- **Dragging writes a proposal.** Dragging any item, firm or proposed, writes
+  only its proposed times. The duration is kept: the end moves by the same
+  amount as the start. A firm item keeps counting at its firm time until it's
+  locked.
+- **The main timeline moves items by day and by order** (owner, 2026-11-26).
+  An item is dropped onto a day, before or after an item already there. The
+  drop sets the proposed start like this:
+  - **Onto an empty day:** the person's **day start** time. This is a new
+    account setting, `User.day_start_time` (default **8:00 AM**), shown on the
+    account page and returned by `/api/v1/auth/me`.
+  - **After an item:** one hour after that item starts.
+  - **Before the day's first item:** one hour before it starts.
+  - The time is kept within that day (never before 00:00 or after 23:59).
+    The person then taps the proposed time to set it exactly.
+  - The drop can't take a time from its position on the screen, because the
+    timeline is a list of days, not an hour grid. The hour-by-hour **day view**
+    is a separate feature (16.7).
+- **The apps can drag more precisely.** The move endpoint (16.5) takes either
+  a placement (a day, plus an item to go before or after), which the server
+  turns into a time by the rules above, or an exact start. The apps use the
+  exact start, snapped to **30 minutes**. The web sends a placement.
+- **Locking is one action.**
+  - **Lock** on one item copies the proposed times into the firm times and
+    clears the proposal.
+  - **Lock all** does that for every item on the trip that has a proposed
+    time. Unscheduled items have no time to lock, so they stay where they are.
+  - There's no confirmation step, but a toast offers **Undo** for ten seconds.
+- **Discarding a proposal depends on the item.**
+  - On a **firm item with a change proposed**, **Discard** removes only the
+    proposal. It never deletes the booking.
+  - On a **pure proposal**, **Dismiss** deletes the item (owner) after a
+    confirm. **Move to Unscheduled** keeps the item and clears its proposed
+    date and time.
+- **Firm to Unscheduled goes through proposed** (owner, 2026-11-26). Only a
+  proposal can be unscheduled, and the steps always happen in this order:
+  1. **Unlock** (one click on a firm item) moves its firm times into the
+     proposed columns and clears the firm ones. The item stops counting
+     towards planning but stays on its day, dashed.
+  2. **Move to Unscheduled** (one click on the proposal) clears its proposed
+     date and time.
+  - As a shortcut, dragging a firm item onto the Unscheduled tray, or
+    choosing **Move to Unscheduled** on it, asks "Unlock and unschedule?" Saying
+    yes runs both steps, in that order, in one transaction. That's two clicks
+    in all.
+- **Move to…** is the non-drag fallback (YONDER-209, accessibility). A menu on
+  every card opens a day picker, a time field and Unscheduled. It writes the
+  same proposal as a drag.
+- **Every one of these needs edit access.** All moves and locks require
+  `can_edit_trip`. A viewer or a demo server gets a 403, and the screen offers
+  no handle.
+
+### 16.4 The screen
+
+- **Proposal style.**
+  - A dashed outline and a muted fill.
+  - A small **Proposed** badge on a pure proposal.
+  - On a firm item with a change, the old time struck through ("~~4:00 PM~~
+    2:00 PM") and "proposed by Ben".
+  - A padlock button on each card locks it with one tap or click.
+- **The proposals bar.** When any item has a proposed time, a bar sticks to the
+  top of the timeline: "**3 proposed changes** · Lock all". Each count jumps to
+  the next proposal. The bar is hidden from viewers.
+- **The Unscheduled indicator** (owner, 2026-11-25).
+  - The Unscheduled tray sits at the end of the timeline, as **Date not set**
+    does today. A pill in the trip header ("4 unscheduled ↓") scrolls to it.
+  - On a wide screen the tray is a side panel beside the days, so an item can
+    be dragged straight onto a day.
+  - On a phone the pill opens the tray as a bottom sheet, and an item is
+    dragged up out of it.
+- **Dragging on the web** (YONDER-209).
+  - Pointer events, with a long press (about 300 ms) on touch so the page still
+    scrolls, and an immediate drag from the handle with a mouse.
+  - It needs no new dependency: about 150 lines of `static/js/timeline-drag.js`
+    with HTMX posting the move.
+  - While dragging, a live readout shows the time the drop would give
+    ("2:00 PM, after Lunch"), worked out by the 16.3 rules.
+- **The apps.**
+  - iOS and Android get the same states, the same bar and the same tray.
+    Dragging is the platform's own (SwiftUI `draggable`, Compose
+    drag-and-drop).
+  - They gate on the new capability `timeline_proposals` (D-244), and
+    `contracts/` gains the fields and the endpoints.
+  - An older build without the capability sees a pure proposal as "Date not
+    set" and firm items as today. That's an acceptable fallback, and it never
+    shows a proposal to a viewer, because the server already hides them.
+
+### 16.5 API and MCP (D-253, D-254)
+
+- **What `ActivityOut` gains.** `plan_status` (`firm` | `proposed`),
+  `proposed_starts_at`, `proposed_ends_at`, `proposed_by` (a display name) and
+  `counts` (bool). All are null or absent for a viewer.
+- **The endpoints** (edit access only):
+  - `PUT /api/v1/trips/{id}/activities/{aid}/proposal` moves the item. It
+    takes either `{start, end?}` (exact; the apps snap to 30 minutes) or
+    `{day, after_id?, before_id?}` (a placement; the server applies the 16.3
+    rules). Without `end`, the duration is kept. It returns the proposed times
+    it set.
+  - `DELETE …/proposal` discards it (firm item) or moves it to Unscheduled
+    (pure proposal).
+  - `POST …/unlock` turns a firm item into a proposal at the same times.
+    `DELETE …/proposal?unlock=true` unlocks and unschedules in one transaction
+    (the 16.3 shortcut).
+  - `POST …/lock` locks one item.
+  - `POST /api/v1/trips/{id}/lock` locks all and returns
+    `{locked: n, ids: [...]}`. It takes an optional `ids` to lock just those,
+    so the app's undo and a future "lock this day" can use it.
+  - The web routes are the HTMX equivalents.
+- **Existing writes are unchanged.** `POST`/`PATCH …/activities` with a `when`
+  or `starts_at` still write firm times, as older builds expect. A new optional
+  `propose: true` sends the times to the proposed columns instead.
+- **MCP: agents always propose (D-254).**
+  - `add_activity`, `update_activity` and `add_item_to_timeline` write any
+    time they're given as proposed. They never touch firm times.
+  - The server instructions say so: "the people on the trip lock it in."
+  - There's no MCP lock tool. Locking is a person's decision, as a kept Discover
+    finding is (D-180).
+  - An agent that wants to change a firm booking proposes a new time, and the
+    booking stays as it is until a person locks it.
+
+### 16.6 Owner answers (2026-11-26)
+
+Written into 16.1 to 16.3:
+
+- **How a drop sets the time:** the day start (default 8 AM) on an empty day,
+  otherwise an hour before or after an item. The apps can be exact to 30
+  minutes, and the day view is a separate feature.
+- **Firm to Unscheduled:** unlock to a proposal first, then unschedule. There's
+  a two-click shortcut that does both, in that order.
+- **The PDF:** firm, locked-in items only.
+
+- **Notes:** a timeline Note is always firm, and undated Notes sit in their
+  own **Notes** group that everyone can see.
+
+### 16.7 The day view (D-261)
+
+> **The feature agreed with the owner on 2026-11-26; D-261 approved by the
+> owner on 2026-12-08; built in 5.1 (YONDER-418).** It is its own feature, not part of 406/209, and
+> moves and locks exactly as 16.3 says, through the same endpoints.
+
+Each day on the timeline opens an hour-by-hour grid of that day, where an item's
+position is its time.
+
+- **D-261: a day's hour grid, which never changes the day.**
+  - A **Day view** button on each day header opens the grid for that day, with
+    the previous and next day of the trip a click away. Unscheduled and Notes
+    have no day, so they have no day view.
+  - **Dragging an item up or down writes a proposal** at the time it's dropped
+    on (16.3: the duration is kept, and a firm item keeps counting at its firm
+    time until it's locked). The web grid snaps to **15 minutes**; the apps
+    keep 30 (owner, 2026-12-08). The start stays within the day; a kept end may
+    run past midnight.
+  - **It never moves an item to another day.** The grid's moves carry
+    `same_day`, and the server refuses (409) a move whose new start isn't on
+    the day the item is shown on now. Changing the day stays on the main
+    timeline (Move to…, or a drag between days).
+  - **What it shows.** Everything the person sees on that day (16.2): editors
+    see each item where its proposal puts it, dashed as on the timeline, with
+    a padlock on the card and Lock in and Discard in the list under the grid;
+    viewers see firm items at their firm times,
+    with no handles and no proposals. An item with a date and no time, and a
+    timed Note, are shown but can't be dragged; a date-only item sits in an
+    **All day** strip above the hours.
+  - **Multi-day items show on every day they span** (owner, 2026-12-08): at
+    their time on the first day, then in the All day strip ("night 2", "until
+    11:00 AM" on the last). They can be dragged only on their first day.
+  - **Overlaps sit side by side.** Several items can be proposed for one slot
+    (16.1), so items whose times overlap share the width.
+  - **Without a drag**, each card has a time field that proposes the same way
+    (YONDER-209's accessible fallback), so the grid never needs a pointer.
+  - **The apps** draw their own grid on the same endpoints: `PUT
+    …/proposal` with an exact `start` and `same_day: true`. They gate on the
+    capability `day_view` (D-244), which says the server honours `same_day`.
+
+### 16.8 Tests
+
+- **Per-status reads.** Every status in the 16.1 table shows correctly on the
+  web, the API and MCP.
+- **Drop rules.** A drop on an empty day uses the person's day start (8 AM by
+  default, and their own setting when set). A drop after an item lands an hour
+  after it starts, and one before the first item an hour before it. Both stay
+  within the day. An exact `start` is used as sent.
+- **Unlock and unschedule.** Unlock moves the firm times to proposed, and the
+  item stops counting. The shortcut does both steps in order in one
+  transaction. Only a proposal can be unscheduled.
+- **What counts.** Budget, packing, PDF and dashboard totals include
+  firm-dated items and leave pure proposals out. A date-only hotel still counts.
+- **Scoping.**
+  - A viewer sees no pure proposal and no proposed field on each read path in
+    16.2.
+  - A viewer, a stranger and a demo server get a 403 or 404 on move, discard,
+    unlock, lock and lock all.
+- **Notes.** A Note, dated or undated, is firm and visible to viewers. It
+  rejects being moved, unlocked or unscheduled.
+- **MCP.** `add_activity` with a time leaves the firm times empty.
+  `update_activity` on a firm booking leaves its firm time unchanged.
+- **Hotels.** The 3 PM / 11 AM defaults are seeded once. After they're
+  cleared, a re-save or re-commit doesn't bring them back, and they never reach
+  `values["when"]`.
+- **Recapture.** It keeps a pending proposal and clears one that now matches.
+  Running it twice changes nothing.
+- **Migration.** 0060 adds the proposed columns and `User.day_start_time`,
+  seeds hotel times for date-only lodging, and leaves undated items untouched.
+
+## 17. The trip map (D-256)
+
+> **Agreed with the owner on 2026-11-24 and 2026-11-25; built in 5.1
+> (YONDER-413).**
+
+A **Map** tab beside Timeline shows the trip's timeline on an interactive map.
+
+- **What's drawn.** Everything comes from the pins already stored on each item
+  (`TripActivity.geo`, app/trips/geo.py). Opening the map never geocodes or
+  routes anything (rule 5). Colours are the PDF's (`maps.KIND_COLOURS`), so the
+  two read the same.
+  - Flights are great-circle arcs between their airports, with a pin at each.
+    An arc over the 180° meridian stays continuous instead of crossing the world.
+  - Road trips follow their stored route line. Other travel (trains, ferries,
+    taxis, car rentals), and a road trip no router answered, is a dashed straight
+    line through its stops, with a pin at each.
+  - Stays, restaurants, tours and events are one pin each.
+  - Selecting a pin or a line shows the item and links to it on the Timeline.
+- **Filters: one toggle per kind, no date filter.**
+  - **Flights**: `flight`.
+  - **Stays**: `lodging`.
+  - **Events & activities**: `event`, `tour` and `dining`. Restaurants stay
+    here rather than getting a fifth toggle (owner, 2026-11-29).
+  - **Road trips & travel**: `drive`, `train`, `taxi`, `carRental` and `cruise`.
+
+  A type added later belongs to exactly one kind.
+- **Remembered per person.** What a person turns off is saved on their account
+  (`users.trip_map_hidden`, the kinds hidden), so every trip, device and app
+  opens the same way. It's separate from the PDF's choices (D-233). Storing what
+  is hidden means a kind added later starts out shown. With sign-in off there is
+  nobody to save for, and the browser keeps the choice instead. The data export
+  (D-241) includes it.
+- **Not on the map: a side panel.** Nothing seems to go missing.
+  - Every item with no date yet (Unscheduled, D-210), drawn on the map too if it
+    has a pin.
+  - Every item with no pin, because it has no place or nothing could be found.
+  - Each is listed once, saying which applies, and follows the kind toggles like
+    the map.
+  - An item located at only one end is drawn as the pin it has and isn't listed.
+  - Notes are never on the map or in the panel.
+- **Who sees what.** Anyone who can view the trip (`can_view_trip`), including a
+  view-only share, sees its map. The map shows what the Timeline shows that
+  person. When proposals arrive (§16), a viewer's map leaves them out exactly as
+  their Timeline does.
+- **No tile server (D-146).** With `TX_MAP_TILE_URL` empty or unreachable, the
+  lines and pins are drawn on a plain background, like the PDF's schematic map.
+  Tiles come through the server's own tile route (D-218); the browser never
+  talks to a tile server.
+- **Apps.**
+  - `GET /api/v1/trips/{id}/map` returns the kinds (key, label, colour), the
+    caller's `hidden` kinds, the drawn `features` and the `unplaced` panel
+    entries. Each feature carries its pins and, for flights and travel, its line
+    as decoded `[lat, lon]` pairs, so an app draws it without a polyline decoder.
+  - `PUT /api/v1/me/trip-map-filters` (`{"hidden": [...]}`) saves the caller's
+    choice. Unknown kinds are a 422.
+  - Capability `trip_map` (D-244).
+  - The iOS and Android contract snapshots are refreshed from the app repos as
+    usual. The app work is tracked in their own projects.
+
+## 18. Skills over MCP (D-262)
+
+> **Agreed with the owner on 2026-11-27 (YONDER-419); the skills chosen on
+> 2026-12-08; D-262 approved by the owner on 2026-12-08; built in 5.1.**
+
+MCP's skills extension (SEP-2640, `io.modelcontextprotocol/skills`; the SEP
+is final since 2026-09-13, the extension spec still beta) lets a server ship skills beside its tools: instructions a client
+loads only when a task needs them. Run·dere's research kits were already skill
+folders, served as prompts and as zips. This section serves them, and four new
+guides, as MCP skills.
+
+- **D-262: Run·dere ships its skills over MCP, static and the same for
+  everyone.**
+  - **What's served.** Every research kit (`research_kits/<slug>/SKILL.md`)
+    and every guide (`skills/<slug>/SKILL.md`). The guides, chosen by the owner
+    on 2026-12-08:
+    - `rundere-planning`: reading a trip, who may change what, and that
+      agents only propose (D-254);
+    - `rundere-preferences`: the profile and the trip's combined preferences
+      (D-251), never guessing whose a constraint is;
+    - `rundere-packing`: the user's own list, regenerated safely;
+    - `rundere-saved-places`: the Places Library, dry runs first, filing
+      undated or as a proposal.
+  - **Where.** All of them are MCP skills and zips (`GET /api/v1/skills`,
+    `GET /api/v1/skills/{slug}.zip`). Only the research kits are also
+    `research_*` prompts, because the guides are how-tos rather than tasks.
+    `/api/v1/research-kits` is unchanged.
+  - **On the wire.** The server declares the extension with no settings (so no
+    `resources/directory/read`), and answers `skills/list` and `skills/get`.
+    Each skill's files are resources at `skill://rundere/<name>/<file>`, listed
+    with their SHA-256 digest and size. The header is passed through as
+    written. The SDK declares the extension on the 2026-07-28 handshake
+    (`server/discover`); the two methods answer on every protocol version.
+  - **Graceful (D-146).** A client without the extension never asks for
+    skills, and sees the same tools and prompts as before. Its
+    `resources/list` now also shows the skills' `skill://` files, which it
+    may read or ignore.
+  - **Trust.** Skills are files in the repo, reviewed like code. Nothing in
+    them is generated per user or holds user data, so every caller gets the
+    same answer and a client may cache it for an hour, shared across sign-ins
+    (`cacheScope: public`). A skill changes only with a deploy.
+  - No new runtime dependency: the `mcp` SDK (2.2 and later) has the
+    extension framework. The tests add PyYAML to the dev extra.
+  - No skills-capable client had loaded these when they were built; the tests
+    check the server against the spec.
 
 ## Build order
 
@@ -1088,6 +1628,40 @@ pass the guardrails: no migration and no app release.
   `limit` (default 12, at most 50), soonest first, by the same rule. Its first entry is
   `next_activity`, so the Apple Watch rolls forward through it instead of rebuilding the
   list from one trip's cached snapshot (SPEC-11 §6).
+- **D-255 — A trip is over when its last day's timeline is done (YONDER-420; owner,
+  2026-11-29).** On a trip's last day, once every item on the viewer's timeline has
+  finished — the return flight has landed, the last hotel is checked out of — the trip
+  is past: the Trips list moves it to Past ("ended today"), and Home and
+  `/api/v1/dashboard` (`next_trip`, `upcoming_count`) move on to the next trip. An
+  item finishes at its end (`endWhen`), else at its start; a date-only item runs to
+  the end of its day. When nothing on the timeline touches the last day, the dates
+  decide, as before: in progress until the end date has passed. Items are read as in
+  D-172: wall clock, the viewer's own (traveller tags), notes never count. Before the
+  last day the dates alone decide. Choosing a trip to file a capture or a place into
+  still goes by dates, so the last day keeps accepting them.
+  `nextup.trip_statuses` is the one implementation. Owner-reported bug.
+- **D-256 — The trip map (YONDER-413; owner, 2026-11-24 and 2026-11-25).** A Map tab
+  draws the timeline from its stored pins: flights as arcs, travel along its line,
+  places as pins. It has one toggle per kind (flights, stays, events & activities,
+  road trips & travel), saved per person as the kinds hidden, and a side panel for
+  items with no date or no pin. Viewers of the trip see it. With no tile server it
+  uses a plain background. The apps get `GET /api/v1/trips/{id}/map` and
+  `PUT /api/v1/me/trip-map-filters` (capability `trip_map`). §17 has the detail;
+  `app/trips/trip_map.py` is the one implementation.
+- **D-257 — Surprise me, every day or every week (YONDER-416; owner, 2026-11-25).**
+  `ui_theme = random` rotates the person's travel theme each day or each week
+  (`users.theme_every`). It's worked out from their account and their own date,
+  walks the packages so two periods in a row differ, and never includes Base.
+  Capability `theme_surprise`. §15 has the detail. Amends D-240's one per day.
+- **D-258 — The server's default theme (owner, 2026-11-25).** An admin chooses
+  the theme new accounts start with. Existing accounts keep theirs, and a removed
+  theme falls back to it. §15.
+- **D-259 — Match my next trip (YONDER-417; owner, 2026-11-25 and 2026-11-29).**
+  `ui_theme = next-trip` draws the ongoing or next trip's theme. That's the
+  trip's own choice, else the theme the local model proposed from its
+  destinations and months (place facts only, made in the background and
+  cached), else the person's `theme_fallback`, then the server default.
+  Amends D-240: no keyword-matching step. §15.
 - **D-186 — How per-user connections are built (YONDER-190/192; accepted by the
   owner 2026-10-12).**
   - *Airports:* the bundled table is mwgg/Airports (MIT, with time zones;
@@ -1152,6 +1726,8 @@ pass the guardrails: no migration and no app release.
   date, and they are skipped at commit until one is set. An undated item's
   identity uses its stops or place and its capture, not a date. Display and
   management beyond **Date not set** is later (YONDER-207). See §12.
+  *Amended by D-252 (5.1): an undated item is an unscheduled proposal, and
+  the group is renamed **Unscheduled** (§16.1).*
 - **D-233 — The trip PDF's sections are the downloader's choice (YONDER-311;
   owner, 2026-11-10).** Times, addresses, maps and booking details are on by
   default and each can be left out; the person's own packing list and Discover
@@ -1218,3 +1794,39 @@ pass the guardrails: no migration and no app release.
   was typing or where they were. The scenery floor shows in compact-height
   landscape as a shorter band (amends D-239). The API is unaffected. See
   SPEC-4.2 §5 and SPEC-4.3 §4.1.
+- **D-252 — Timeline items have firm and proposed times (YONDER-406; owner,
+  2026-11-25 and 2026-11-26).** Firm times stay in `values["when"]`/`endWhen`.
+  Proposed times are separate columns, one proposal per item and last write
+  wins. The status is derived from which times are set. Only an item with a
+  firm date counts towards planning (budget, packing, the PDF, the dashboard,
+  Discover, the map and external pushes). Viewers never see a proposal.
+  - An item added with a time is firm. One with no date is an unscheduled
+    proposal, which amends D-210 ("Date not set" becomes "Unscheduled").
+  - Date-only hotels get proposed times of 3 PM / 11 AM, seeded once and
+    never made firm.
+  - A timeline Note is always firm.
+  - A recapture keeps a pending proposal.
+  See §16.1–16.2.
+- **D-253 — Moving and locking (YONDER-209, YONDER-406; owner, 2026-11-25 and
+  2026-11-26).** Dragging or "Move to…" writes a proposal. On the main
+  timeline an item is placed by day and order: the person's day start (default
+  8 AM) on an empty day, otherwise an hour before or after an item. The apps
+  may send an exact start, snapped to 30 minutes.
+  - Lock one item or lock all, in one action, with Undo.
+  - A firm item reaches Unscheduled only by unlocking to a proposal first.
+    There's a two-step shortcut that runs both in that order.
+  - Dismissing deletes only a pure proposal. Discarding a firm item's proposal
+    never deletes the booking.
+  - The hour-grid day view is a separate feature, D-261.
+  See §16.3–16.5 and §16.7.
+- **D-254 — Agents always propose (YONDER-406; owner, 2026-11-25).** The MCP
+  tools write times only as proposals, and there's no MCP lock tool; locking is
+  a person's decision. See §16.5.
+- **D-261 — The day view never changes the day (YONDER-418; owner,
+  2026-11-26 and 2026-12-08).** Each day opens an hour grid where a drag
+  proposes a time on that day only (`same_day`, 409 otherwise), snapping to 15
+  minutes on the web. Multi-day items show on every day they span. See §16.7.
+- **D-262 — Skills over MCP, static and the same for everyone (YONDER-419;
+  owner, 2026-11-27 and 2026-12-08; approved 2026-12-08).** Every research kit and four guides
+  (planning, preferences, packing, saved places) are MCP skills (SEP-2640) and
+  zips; only the kits are prompts. No user data, nothing per user. See §18.

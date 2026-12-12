@@ -13,6 +13,9 @@
     "support_access",
     "theme",
     "scenery",
+    "theme_every",
+    "theme_fallback",
+    "trip_map_hidden",
     "account_log"
   ],
   "properties": {
@@ -67,6 +70,28 @@
     },
     "scenery": {
       "type": "boolean"
+    },
+    "theme_every": {
+      "description": "How often Surprise me moves on (D-257).",
+      "type": "string",
+      "enum": [
+        "day",
+        "week"
+      ]
+    },
+    "theme_fallback": {
+      "description": "Match my next trip's theme when no trip decides (D-259).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "trip_map_hidden": {
+      "description": "Trip-map kinds the person turned off (D-256).",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     },
     "account_log": {
       "type": "array",

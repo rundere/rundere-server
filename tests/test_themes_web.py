@@ -145,7 +145,7 @@ if DEPS:
     def test_unknown_theme_rejected():
         uid = _mk_user("tw-unknown", ui_theme="coast")
         c = _web("tw-unknown")
-        for bad in ("jungle", "random", "", "../coast"):
+        for bad in ("jungle", "surprise", "", "../coast"):
             r = c.post("/account/appearance", data={"ui_theme": bad, "scenery": "1"},
                        follow_redirects=False)
             assert r.status_code == 303 and "err=" in r.headers["location"], bad
