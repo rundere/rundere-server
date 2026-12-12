@@ -17,7 +17,7 @@ How to write a section (the release PR does this; RELEASING.md):
 Run·dere was called Yonder until 4.4.0, so older notes use that name.
 -->
 
-## 5.1.0
+## 5.1.0 — 2026-12-11
 
 ### For everyone
 - **A map for each trip.** The trip page has a Map tab with everything on the timeline. Filter it by person to see where each of you will be.
