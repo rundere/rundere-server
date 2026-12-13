@@ -151,6 +151,11 @@ enum ServerCapability {
     static let timelineProposals = "timeline_proposals"    // D-252/253, RUNDEREIOS-25
     static let dayView = "day_view"                        // D-261, RUNDEREIOS-26
     static let bookingCosts = "booking_costs"              // D-263, RUNDEREIOS-30
+    static let reviewState = "review_state"                // YONDER-426: review `state`, GET /review?trip=
+    static let reviewCanEdit = "review_can_edit"           // YONDER-427: review `can_edit`
+    static let travellerMarks = "traveller_marks"          // YONDER-428: kind + has_account, you/logins/guests order
+    static let discoverLanguages = "discover_languages"    // YONDER-429: GET /discover/languages
+    static let travellerScope = "traveller_scope"          // D-265: lists offer only your own people
 }
 
 // MARK: - Dashboard
@@ -320,6 +325,10 @@ struct RosterOut: Codable, Hashable, Sendable {
 struct TravelerChoiceOut: Codable, Identifiable, Hashable, Sendable {
     let id: Int
     let display_name: String
+    /// 5.1 (YONDER-428): `self` | `guest`; nil before traveller_marks.
+    var kind: String? = nil
+    /// 5.1 (YONDER-428): can sign in (D-199); false = a guest. nil before traveller_marks.
+    var has_account: Bool? = nil
 }
 
 struct PlaceOut: Codable, Hashable, Sendable {
@@ -455,6 +464,13 @@ struct ReviewItemOut: Codable, Identifiable, Hashable, Sendable {
     let blocked: Bool
     let confidence: Double?
     let created_at: String?
+    /// 5.1 (YONDER-426): attention | waiting | ready | staged | logged | ignored;
+    /// nil = not checked yet, or a server before review_state.
+    var state: String? = nil
+    var state_label: String? = nil
+    /// 5.1 (YONDER-427): false for view-only support access and the demo. nil
+    /// before review_can_edit — read it through `isEditable`.
+    var can_edit: Bool? = nil
 }
 
 struct ReviewList: Codable, Sendable {
@@ -577,6 +593,11 @@ struct ReviewItemDetail: Codable, Identifiable, Sendable {
     let can_ignore: Bool
     /// 5.1 (D-263): the booking's price and who paid; nil when nothing's priced.
     var costs: ReviewCostsOut? = nil
+    /// 5.1 (YONDER-426): as on ReviewItemOut.
+    var state: String? = nil
+    var state_label: String? = nil
+    /// 5.1 (YONDER-427): as on ReviewItemOut; read it through `isEditable`.
+    var can_edit: Bool? = nil
 }
 
 /// One editable field of a capture (same specs as the web detail pane).
@@ -599,6 +620,8 @@ struct TravelerOptionOut: Codable, Identifiable, Hashable, Sendable {
     let name: String
     let kind: String?
     let selected: Bool
+    /// 5.1 (YONDER-428): can sign in (D-199); false = a guest. nil before traveller_marks.
+    var has_account: Bool? = nil
 }
 
 struct TripOptionOut: Codable, Identifiable, Hashable, Sendable {
@@ -1502,6 +1525,17 @@ struct FindingEditIn: Codable, Sendable {
     var rates: [RateIn]? = nil
 }
 
+/// 5.1 (YONDER-429): one choice from GET /discover/languages. `code` is what
+/// FindingEditIn.languages takes.
+struct LanguageOptionOut: Codable, Identifiable, Hashable, Sendable {
+    let code: String
+    let name: String
+}
+
+extension LanguageOptionOut {
+    var id: String { code }
+}
+
 struct RateIn: Codable, Hashable, Sendable {
     var base: String
     var per: Double
@@ -1525,7 +1559,7 @@ struct TripTemplatesIn: Codable, Sendable {
 }
 
 // Your profiles, inventory, bags and templates (YONDER-408; RUNDEREIOS-27).
-// The GETs return untyped dicts in OpenAPI; their models come with the screens.
+// The GETs return untyped dicts in OpenAPI: their models are in ProfileEditors.swift.
 
 struct DiscoveryProfileIn: Codable, Sendable {
     var food: DiscoveryFoodIn? = nil
@@ -1574,7 +1608,8 @@ struct PackingQuestionnaireIn: Codable, Sendable {
     var care: [String]? = nil
     var gear: [String]? = nil
     var tech: [String]? = nil
-    var bags: [String: JSONValue]? = nil
+    /// How many of each bag answer you own (0–99).
+    var bags: [String: Int]? = nil
 }
 
 struct InventoryItemOut: Codable, Identifiable, Hashable, Sendable {
@@ -1637,4 +1672,25 @@ struct TemplatePatch: Codable, Sendable {
 struct TemplateLineIn: Codable, Hashable, Sendable {
     var inventory_item_id: String
     var quantity: Int? = nil
+}
+
+// MARK: - 5.1 follow-ups (YONDER-426–429): readings that hold on older servers
+
+extension ReviewItemOut {
+    /// A server before review_can_edit sends nothing: treat it as editable, as before.
+    var isEditable: Bool { can_edit ?? true }
+}
+
+extension ReviewItemDetail {
+    var isEditable: Bool { can_edit ?? true }
+}
+
+extension TravelerOptionOut {
+    /// Only true when the server marks people (traveller_marks); an older server
+    /// gives no way to tell, so nobody is folded away as a guest.
+    var isGuest: Bool { has_account == false && kind != "self" }
+}
+
+extension TravelerChoiceOut {
+    var isGuest: Bool { has_account == false && kind != "self" }
 }
