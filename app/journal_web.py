@@ -33,7 +33,7 @@ _install_icons(templates)
 
 
 def _visible_trips(session: Session, user) -> list[dict]:
-    rows = (session.query(Trip).filter(scope.trip_filter(session, user))
+    rows = (session.query(Trip).filter(scope.trip_filter(session, user, support=False))
             .order_by(Trip.start_date.desc().nullslast(), Trip.name).all())
     return [{"id": t.id, "name": t.name,
              "start_date": t.start_date, "end_date": t.end_date,

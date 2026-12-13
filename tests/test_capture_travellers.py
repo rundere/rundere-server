@@ -204,7 +204,8 @@ if DEPS:
                 it.status = {**it.status, "resolve": "pending"}
                 s.commit()
             assert n("ct-sis") == base_sis + 2          # her batch + her pending item
-            assert n("ct-me") == base_me + 2            # admin sees all (unrestricted)
+            # An admin's own funnel: never another person's captures (D-267).
+            assert n("ct-me") == base_me
             assert 'hx-get="/review/to-process"' in client.get(
                 "/review", headers=_h("ct-sis")).text
         finally:

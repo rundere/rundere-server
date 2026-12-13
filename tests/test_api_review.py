@@ -315,8 +315,12 @@ if DEPS:
             s.add(admin); s.commit()
             aid = admin.id
         h = H(aid)
+        # D-267: out of the admin's own Inbox, listed on the person's trip.
         rows = {i["id"]: i for i in client.get("/api/v1/review", headers=h).json()["items"]}
-        assert rows[w["flight"]]["can_edit"] is False
+        assert w["flight"] not in rows and w["event"] not in rows
+        on_trip = {i["id"]: i for i in client.get(f"/api/v1/review?trip={w['trip']}",
+                                                  headers=h).json()["items"]}
+        assert on_trip[w["event"]]["can_edit"] is False
         d = client.get(f"/api/v1/review/{w['flight']}", headers=h).json()
         assert d["can_edit"] is False and d["trip_options"] == []
         assert not (d["can_approve"] or d["can_ignore"] or d["can_unapprove"])

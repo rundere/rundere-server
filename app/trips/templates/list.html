@@ -8,11 +8,18 @@
   {% endif %}
 </div>
 
-{% if has_any %}
+{% if has_any or support_offer %}
 <form id="trip-controls" class="bp-controls" data-no-submit>
   <input class="input bp-search" type="search" name="q" value="{{ q }}" placeholder="Search trips…"
          hx-get="/trips/list" hx-trigger="input changed delay:250ms, search"
          hx-target="#trip-groups" hx-include="#trip-controls, #trip-status">
+  {% if support_offer %}{# D-267: an admin's list is their own unless they ask #}
+  <label class="yn-check bp-support-toggle" title="Trips of people who let admins look, read-only">
+    <input type="checkbox" name="support" value="true" {% if support %}checked{% endif %}
+           hx-get="/trips/list" hx-trigger="change" hx-target="#trip-groups"
+           hx-include="#trip-controls, #trip-status"> Shared with me for support
+  </label>
+  {% endif %}
 </form>
 {% endif %}
 <div id="trip-groups">{% include "_groups.html" %}</div>

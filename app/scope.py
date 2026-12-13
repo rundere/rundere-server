@@ -179,18 +179,23 @@ def _is_member(session, user, trip) -> bool:
 
 
 # --------------------------------------------------------------------------- trips
-def trip_filter(session, user):
+def trip_filter(session, user, *, support: bool = True):
     """A predicate for `session.query(Trip).filter(...)` — VIEW visibility (own +
     traveller-on-roster + explicitly-shared; admins also ownerless trips and those
-    of people with live support access, D-211). `true()` when unrestricted."""
+    of people with live support access, D-211). `true()` when unrestricted.
+
+    `support=False` is an admin's own LIST (D-267): trips seen only through
+    support access stay out of it unless the admin asks for them, though each
+    one still opens."""
     if unrestricted(user):
         return true()
     if user is None:
         return false()
     cond = Trip.owner_id == user.id
     if is_admin(user):
-        cond = or_(cond, Trip.owner_id.is_(None),
-                   Trip.owner_id.in_(sharing_owner_ids()))
+        cond = or_(cond, Trip.owner_id.is_(None))
+        if support:
+            cond = or_(cond, Trip.owner_id.in_(sharing_owner_ids()))
     extra = _member_trip_ids(session, user) | _roster_trip_ids(session, user)
     return or_(cond, Trip.id.in_(extra)) if extra else cond
 
@@ -392,16 +397,19 @@ def require_trip(session, user, trip_id, *, edit: bool = False):
 
 
 # --------------------------------------------------------------------------- captures
-def capture_filter(user):
-    """A predicate for `session.query(TravelItem).filter(...)`."""
+def capture_filter(user, *, support: bool = True):
+    """A predicate for `session.query(TravelItem).filter(...)`. `support=False`
+    is an admin's own Inbox (D-267): other people's captures under support
+    access stay out of it."""
     if unrestricted(user):
         return true()
     if user is None:
         return false()
     cond = TravelItem.owner_id == user.id
     if is_admin(user):
-        cond = or_(cond, TravelItem.owner_id.is_(None),
-                   TravelItem.owner_id.in_(sharing_owner_ids()))
+        cond = or_(cond, TravelItem.owner_id.is_(None))
+        if support:
+            cond = or_(cond, TravelItem.owner_id.in_(sharing_owner_ids()))
     return cond
 
 
@@ -432,7 +440,7 @@ def batch_edit_filter(user):
     return cond
 
 
-def batch_filter(user):
+def batch_filter(user, *, support: bool = True):
     """IngestBatch predicate, same rule as captures (a batch becomes captures)."""
     from app.models import IngestBatch
     if unrestricted(user):
@@ -441,8 +449,9 @@ def batch_filter(user):
         return false()
     cond = IngestBatch.user_id == user.id
     if is_admin(user):
-        cond = or_(cond, IngestBatch.user_id.is_(None),
-                   IngestBatch.user_id.in_(sharing_owner_ids()))
+        cond = or_(cond, IngestBatch.user_id.is_(None))
+        if support:
+            cond = or_(cond, IngestBatch.user_id.in_(sharing_owner_ids()))
     return cond
 
 

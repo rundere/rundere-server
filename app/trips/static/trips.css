@@ -744,6 +744,9 @@ details.yn-finding[open] > summary .yn-finding-caret { transform: rotate(90deg);
 .yn-tcard-link:focus-visible::after { box-shadow: 0 0 0 2px var(--rd-surface), 0 0 0 4px var(--rd-focus-ring); }
 .yn-tcard-meta { display: flex; justify-content: space-between; gap: 12px; font-size: 13px;
   color: var(--rd-text-secondary); }
+/* D-267: a trip in an admin's list only through support access. */
+.yn-tcard-support { font-size: 12px; color: var(--rd-text-secondary); }
+.bp-support-toggle { font-size: 13px; color: var(--rd-text-secondary); }
 .yn-tcard-pack { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--rd-text-secondary); }
 .yn-tcard-bar { flex: 1; height: 6px; border-radius: var(--rd-radius-pill); background: var(--rd-border-subtle); overflow: hidden; }
 .yn-tcard-bar > span { display: block; height: 100%; background: var(--rd-success); }
