@@ -193,6 +193,8 @@ people up and make the trip's actual cost.
     stays deleted. The logging result says so.
   - **A cancellation removes the timeline item and leaves the costs, unlinked.**
     Refunds are entered by hand.
+    *Amended by D-268 (proposed, not built): an item already cancelled by hand
+    is kept, with its costs still linked.*
 - **D-266 — A price printed only as `cost` counts, and one fare is split
   between its flights (YONDER-430; owner, 2026-12-11). Amends D-263.**
   - **A fresh extraction's `cost` gives its total.** On NEXT, a local model
