@@ -158,9 +158,11 @@ def trip_map(session, trip, user=None) -> dict:
     # time. Editors get the proposals as a layer they can switch off (§16.2,
     # `proposals` true); undated ones stay in the side panel (owner, 2026-11-25).
     from app import scope
+    from app.trips import proposals
     acts = scope.visible_activities(
         session, user, trip,
         session.query(TripActivity).filter(TripActivity.trip_id == trip.id).all())
+    acts = proposals.active(acts)               # D-268: a cancelled item isn't on the map
     sees = scope.sees_proposals(session, user, trip)
     hidden = clean_hidden(getattr(user, "trip_map_hidden", None)) if user else []
     return {"trip_id": trip.id, "kinds": kinds_out(), "hidden": hidden,

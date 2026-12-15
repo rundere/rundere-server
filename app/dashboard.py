@@ -78,7 +78,7 @@ def viewer_activities(session: Session, trips: list[Trip], now: str, user=None) 
     from datetime import timedelta
 
     from app.models import TripActivity
-    ids = [t.id for t in trips]
+    ids = [t.id for t in trips if t.cancelled_at is None]   # D-269: a cancelled trip has no next
     if not ids:
         return []
     cutoff = (date.fromisoformat(now[:10]) - timedelta(days=60)).isoformat()

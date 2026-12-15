@@ -852,6 +852,32 @@ def test_yonder_activity_removed_on_cancellation():
     _cleanup_trips(s); s.close()
 
 
+def test_cancellation_email_keeps_an_item_the_person_cancelled_by_hand():
+    """D-268: a late cancellation email doesn't remove what the person kept."""
+    _skip()
+    from datetime import datetime, timezone
+
+    from app.models import TripActivity
+    s = SessionLocal()
+    it, tr = _add_linked(s, ["yonder.activity"])
+    C.commit_item(s, it, FakeAL(), FakeAT(), identities=[Ident("self", "vu75")],
+                  dry_run=False); s.commit()
+    act = s.query(TripActivity).filter_by(trip_id=tr.id).one()
+    act.cancelled_at = datetime.now(timezone.utc)
+    s.commit()
+    it2 = _add(s, _flight_payload(), targets=["yonder.activity"])
+    it2.trip_id = tr.id
+    it2.revision = {"action": "supersede"}
+    s.commit()
+    env = C.commit_item(s, it2, FakeAL(), FakeAT(), identities=[Ident("self", "vu75")],
+                        dry_run=False); s.commit()
+    ya = [r for r in env["results"] if r["target"] == "yonder.activity"][0]
+    assert ya["ok"] and "already cancelled by hand" in ya["skipped"]
+    kept = s.query(TripActivity).filter_by(trip_id=tr.id).one()
+    assert kept.cancelled_at is not None
+    _cleanup_trips(s); s.close()
+
+
 def test_yonder_write_refused_without_a_linked_trip():
     _skip()
     s = SessionLocal()

@@ -928,7 +928,7 @@ def _yonder_trip_context(session: Session, item: TravelItem,
     selected_name = None
 
     def _contains(t) -> bool:
-        if not (start and end and t.start_date and t.end_date):
+        if not (start and end and t.start_date and t.end_date) or t.cancelled_at is not None:
             return False
         return t.start_date <= start and end <= t.end_date
 
@@ -936,7 +936,8 @@ def _yonder_trip_context(session: Session, item: TravelItem,
     for t in trips:
         if t.id == selected:
             selected_name = t.name
-        opts.append({"id": t.id, "name": t.name or "(unnamed trip)",
+        opts.append({"id": t.id,
+                     "name": (t.name or "(unnamed trip)") + (" (cancelled)" if t.cancelled_at else ""),
                      "start_date": t.start_date or "", "end_date": t.end_date or "",
                      "contains": _contains(t), "selected": t.id == selected})
     opts.sort(key=lambda o: 0 if o["contains"] else 1)

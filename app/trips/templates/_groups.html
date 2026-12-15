@@ -32,6 +32,7 @@
           {% endif %}
         </div>
         {% if trip.by_support %}<div class="yn-tcard-support">Shared for support · view only</div>{% endif %}
+        {% if trip.cancelled and trip.cancel_reason %}<div class="yn-tcard-support">{{ trip.cancel_reason }}</div>{% endif %}
         <div class="yn-tcard-meta">
           <span>{{ trip.range_short or 'No dates' }}</span>
           <span>{{ trip.item_count }} item{{ '' if trip.item_count == 1 else 's' }}</span>

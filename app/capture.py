@@ -178,9 +178,10 @@ def _filing_trips(session: Session, user) -> list:
     from app.models import Trip
     trips = session.query(Trip).filter(scope.filing_trip_filter(session, user)).all()
     today = date.today().isoformat()
-    ahead = sorted((t for t in trips if (t.end_date or "") >= today),
+    # D-269: a cancelled trip is listed with the past ones, not ahead.
+    ahead = sorted((t for t in trips if (t.end_date or "") >= today and t.cancelled_at is None),
                    key=lambda t: t.start_date or "")
-    past = sorted((t for t in trips if (t.end_date or "") < today),
+    past = sorted((t for t in trips if (t.end_date or "") < today or t.cancelled_at is not None),
                   key=lambda t: t.start_date or "", reverse=True)
     return ahead + past
 

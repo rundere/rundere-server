@@ -45,6 +45,7 @@ def current() -> list[str]:
         "traveller_marks",     # every list of people carries kind + has_account, ordered you, logins, guests (YONDER-428)
         "discover_languages",  # GET /discover/languages: what a language finding can be edited to (YONDER-429)
         "traveller_scope",     # every list of people offers only your own people; travellers have owners (D-265)
+        "cancellation",        # cancelled items and trips: `cancelled`/`cancel_reason` on ActivityOut, TripSummary and their PATCH; ?include_cancelled=true on the trip snapshot (D-268, D-269)
         "admin_own_lists",     # an admin's lists are their own; GET /trips?support=true adds support-access trips (D-267)
     ]
     if account_deletion.available():

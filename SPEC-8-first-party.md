@@ -1291,17 +1291,21 @@ guides, as MCP skills.
 ## 19. Cancelled timeline items and trips (D-268, D-269)
 
 Plans change after the work is done. A cancelled flight or a called-off trip
-shouldn't have to be deleted to stop it counting. Planned for the release on
-`next`; not built yet. The owner asked for both features; the details below are
-proposed, with the choices still to confirm in §19.5.
+shouldn't have to be deleted to stop it counting. Built on
+`next` (YONDER-435, YONDER-436). The owner asked for both features and for a
+cancellation reason on each (2026-12-15); the other details are proposed, with the
+choices still to confirm in §19.5.
 
 ### 19.1 A cancelled timeline item (D-268)
 
 - **A person cancels it.** Cancel is a button on the item. It needs no booking
   email, since an airline may never send one.
-- **The model.** `TripActivity` gains `cancelled_at` and `cancelled_by` (user
-  id). Nothing else on the item changes,
-  so **Restore** puts it back exactly as it was.
+- **The model.** `TripActivity` gains `cancelled_at`, `cancelled_by` (user id)
+  and `cancel_reason` (migration 0063). Nothing else on the item changes, so
+  **Restore** puts it back exactly as it was.
+- **A reason, optional.** The person's own words, one line, up to 300
+  characters. The web asks in a prompt when they press Cancel; the API and MCP
+  take `cancel_reason`. It shows on the item and is dropped on Restore.
 - **Who.** Anyone who can edit the trip (`can_edit_trip`). Delete stays.
 - **What it looks like.** The item stays in its place, struck through with a
   "Cancelled" badge. Viewers see cancelled firm items too. A cancelled pure
@@ -1323,9 +1327,10 @@ proposed, with the choices still to confirm in §19.5.
 
 ### 19.2 A cancelled trip (D-269)
 
-- **The model.** `Trip` gains `cancelled_at` and `cancelled_by`. Status is still
-  derived: cancelled overrides what the dates say (D-255). There is no general
-  editable status.
+- **The model.** `Trip` gains `cancelled_at`, `cancelled_by` and `cancel_reason`
+  (migration 0063), the reason being optional and the person's own words, as for
+  an item. Status is still derived: cancelled overrides what the dates say
+  (D-255). There is no general editable status.
 - **Nothing is deleted or rewritten.** Timeline, packing, costs, Discover,
   documents, shares and journal links stay. Items aren't marked one by one, so
   **Restore** brings back the trip as it was, including which items were
@@ -1336,8 +1341,9 @@ proposed, with the choices still to confirm in §19.5.
 - **Trips list.** A **Cancelled** tab beside Upcoming and Past, shown only when
   the person has a cancelled trip.
 - **It's left out of "what's coming".** Home (featured trip, Next up, countdown,
-  upcoming count), the trip theme, the Places default trip and background
-  Discover jobs skip it. Its items count for nothing outside the trip itself.
+  upcoming count), the trip theme and the Places suggestion skip it. Discover
+  runs only when asked, so nothing scheduled needs to skip it. Its items count
+  for nothing outside the trip itself.
 - **Nothing auto-files into it.** The resolver's date match skips it, so a
   rebooking for the same dates doesn't land in the dead trip. A person can still
   file into it by hand, and the picker labels it "Cancelled".
@@ -1374,7 +1380,8 @@ Each has a proposed answer above.
 2. Only the owner cancels a whole trip. The alternative is any traveller.
 3. Costs logged against a cancelled item still count.
 4. Older app builds don't see cancelled items at all.
-5. A hand-cancelled flight stays in AirTrail; the item says to remove it there.
+5. A hand-cancelled flight stays in AirTrail: Run·dere doesn't write to it for
+   this (D-146), and the item doesn't say so yet.
 
 ## Build order
 
@@ -1941,10 +1948,12 @@ Each has a proposed answer above.
   (planning, preferences, packing, saved places) are MCP skills (SEP-2640) and
   zips; only the kits are prompts. No user data, nothing per user. See §18.
 - **D-268 — A timeline item can be cancelled without being deleted (YONDER-435;
-  owner asked, 2026-12-14; details proposed).** It stays on the timeline, marked,
-  stops counting towards planning and can be restored. A person cancels it, with
-  no booking email needed, and a later email doesn't remove it (amends D-263).
+  owner asked, 2026-12-14, reason added 2026-12-15; details proposed; built).**
+  It stays on the timeline, marked, stops counting towards planning and can be
+  restored. A person cancels it, with an optional reason and
+  no booking email needed; a later email doesn't remove it (amends D-263).
   See §19.1 and §19.5.
 - **D-269 — A trip can be cancelled without being deleted (YONDER-436; owner
-  asked, 2026-12-14; details proposed).** Everything on it is kept; it moves to
-  its own Trips tab and leaves Home and auto-filing. See §19.2 and §19.5.
+  asked, 2026-12-14, reason added 2026-12-15; details proposed; built).**
+  Everything on it is kept, with an optional reason; it moves to its own Trips
+  tab and leaves Home and auto-filing. See §19.2 and §19.5.

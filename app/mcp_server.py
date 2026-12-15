@@ -155,8 +155,11 @@ def get_trip(trip_id: TripId) -> dict[str, Any]:
     what the user may do here (viewer = read-only); each traveller has
     `has_account` (true = has a Run·dere login, false = a guest on the roster).
     A finding with an `attribution` (Open-Meteo weather) must be credited with
-    that text and link wherever you show its data."""
-    return _run(api_v1.api_trip_snapshot, trip_id=trip_id)
+    that text and link wherever you show its data. An activity with `cancelled`
+    true was called off by hand; it stays on the timeline but counts for nothing,
+    so don't plan around it."""
+    # D-268: cancelled items and trips come with `cancelled` and `cancel_reason`.
+    return _run(api_v1.api_trip_snapshot, trip_id=trip_id, include_cancelled=True)
 
 
 @mcp.tool()
@@ -185,10 +188,19 @@ def update_trip(trip_id: TripId,
                 name: Annotated[str | None, Field(description="New trip name")] = None,
                 start_date: Date = None, end_date: Date = None,
                 notes: Annotated[str | None, Field(description="Trip notes (replaces them)")] = None,
+                cancelled: Annotated[bool | None, Field(
+                    description="true calls the whole trip off (everything is kept); "
+                                "false restores it. Owner only")] = None,
+                cancel_reason: Annotated[str | None, Field(
+                    max_length=300, description="Why it was cancelled, in the "
+                                                "person's words")] = None,
                 ) -> dict[str, Any]:
     """Rename a trip or change its dates/notes. Only the fields you pass change.
-    Needs edit access (owner or traveller on it)."""
-    body = api_v1.TripPatch(name=name, start_date=start_date, end_date=end_date, notes=notes)
+    Needs edit access (owner or traveller on it). Set `cancelled` only when the
+    user says the trip is cancelled (D-269): nothing is deleted, the trip leaves
+    what's coming up, and the owner can restore it."""
+    body = api_v1.TripPatch(name=name, start_date=start_date, end_date=end_date, notes=notes,
+                            cancelled=cancelled, cancel_reason=cancel_reason)
     return _run(api_v1.api_update_trip, trip_id=trip_id, body=body)
 
 
@@ -282,10 +294,18 @@ def update_activity(trip_id: TripId,
                                     "Set a key to null to clear it.")] = None,
                     starts_at: Annotated[str | None, Field(
                         description="Proposed new time (ISO)")] = None,
-                    traveler_ids: TravelerIds = None) -> dict[str, Any]:
+                    traveler_ids: TravelerIds = None,
+                    cancelled: Annotated[bool | None, Field(
+                        description="true cancels the item (it stays on the timeline, "
+                                    "marked, and stops counting); false restores it")] = None,
+                    cancel_reason: Annotated[str | None, Field(
+                        max_length=300, description="Why it was cancelled, in the "
+                                                    "person's words")] = None) -> dict[str, Any]:
     """Edit a timeline item. Only what you pass changes; `values` is merged. A
     new time (`starts_at`, values.when or values.endWhen) is proposed and the
-    booked time stays until someone locks it in (D-254); a Note's is firm."""
+    booked time stays until someone locks it in (D-254); a Note's is firm.
+    Set `cancelled` only when the user says it's cancelled (D-268); nothing is
+    deleted and it can be restored."""
     def call(session, user):
         a = session.get(TripActivity, activity_id)
         mine = a is not None and a.trip_id == trip_id
@@ -300,7 +320,8 @@ def update_activity(trip_id: TripId,
                 current = {k: v for k, v in current.items() if k not in _TIME_KEYS}
             merged = {k: v for k, v in {**current, **values}.items() if v is not None}
         body = api_v1.ActivityPatch(type=type, values=merged, starts_at=starts_at,
-                                    traveler_ids=traveler_ids, propose=propose)
+                                    traveler_ids=traveler_ids, propose=propose,
+                                    cancelled=cancelled, cancel_reason=cancel_reason)
         return api_v1.api_update_activity(trip_id=trip_id, activity_id=activity_id,
                                           body=body, user=user, session=session)
     return _run(call)

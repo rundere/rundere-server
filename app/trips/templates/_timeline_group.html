@@ -15,7 +15,7 @@
   <div class="card blueprint bp-daycard yn-tl">
     {% for act in day.activities %}
     {% set tentative = act.plan in ('proposed', 'change', 'unscheduled') %}
-    <details class="bp-act{% if act.id == next_activity_id %} is-next{% endif %}{% if tentative %} is-proposed{% endif %}"
+    <details class="bp-act{% if act.id == next_activity_id %} is-next{% endif %}{% if tentative %} is-proposed{% endif %}{% if act.cancelled %} is-cancelled{% endif %}"
              id="act-{{ act.id }}" data-id="{{ act.id }}"
              {% if act.can_move and can_drag and not read_only %}data-movable="1" data-start="{{ act.shown_start }}"
              data-title="{{ act.title }}"{% if act.can_unlock %} data-firm="1"{% endif %}{% endif %}>
@@ -24,7 +24,7 @@
         <span class="yn-tl-node" aria-hidden="true"></span>{% if act.id == next_activity_id %}<span class="sr-only">Next up: </span>{% endif %}
         <span class="tag tag-chip bp-typetag">{{ icon('plane' if act.type == 'flight' else 'home' if act.type == 'lodging' else 'pin', 14) }}{{ act.type_label }}</span>
         <div class="bp-act-main">
-          <div class="bp-act-title">{{ act.title }}{% if act.is_pure %} <span class="tag yn-proposed-badge">Proposed</span>{% endif %}</div>
+          <div class="bp-act-title">{{ act.title }}{% if act.cancelled %} <span class="tag yn-cancelled-badge">Cancelled</span>{% endif %}{% if act.is_pure %} <span class="tag yn-proposed-badge">Proposed</span>{% endif %}</div>
           {% if act.subtitle %}<div class="bp-act-sub">{{ act.subtitle }}</div>{% endif %}
         </div>
         {% if act.traveler_names %}<span class="bp-who" title="Who this is for">{% for n in act.traveler_names %}<span class="tag tag-neutral bp-who-tag">{{ n }}</span>{% endfor %}</span>{% endif %}
@@ -38,6 +38,7 @@
         <span class="bp-chevron">▸</span>
       </summary>
       <div class="bp-act-body">
+        {% if act.cancelled %}<p class="yn-proposer yn-cancel-note">Cancelled{% if act.cancelled_on %} on {{ act.cancelled_on }}{% endif %}{% if act.cancel_reason %}: {{ act.cancel_reason }}{% endif %}. It no longer counts towards the plan.</p>{% endif %}
         {% if act.proposer %}<p class="yn-proposer">{{ 'Suggested' if act.proposer == 'Run·dere' else 'Proposed' }} by {{ act.proposer }}{% if act.was_label %} · firm until it's locked in: {{ act.was_label }}{% endif %}</p>{% endif %}
         {% if act.fields %}
         <div class="bp-field-grid">
@@ -79,6 +80,16 @@
           <button class="btn btn-ghost bp-sm" title="Make it a proposal again: it stays on its day but stops counting"
                   hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/unlock"
                   hx-target="#timeline-body" hx-swap="outerHTML">{{ icon('lock', 14) }} Unlock</button>
+          {% endif %}
+          {% if act.cancelled %}
+          <button class="btn btn-secondary bp-sm" title="Put it back on the plan"
+                  hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/restore"
+                  hx-target="#timeline-body" hx-swap="outerHTML">Restore</button>
+          {% elif act.can_cancel %}
+          <button class="btn btn-ghost bp-sm" title="Keep it on the timeline but stop counting it"
+                  hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/cancel"
+                  hx-prompt="Why is it cancelled? (optional)"
+                  hx-target="#timeline-body" hx-swap="outerHTML">Cancel</button>
           {% endif %}
           <button class="btn btn-secondary bp-sm"
                   hx-get="/trips/{{ trip.id }}/activity/{{ act.id }}/edit" hx-target="#modal-root">Edit</button>

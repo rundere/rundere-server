@@ -572,6 +572,12 @@ class Trip(Base):
     theme: Mapped[str | None] = mapped_column(String(32))
     theme_suggestion: Mapped[str | None] = mapped_column(String(32))
     theme_suggestion_key: Mapped[str | None] = mapped_column(String(40))
+    # D-269: a cancelled trip is kept whole. `cancelled_at` overrides the
+    # date-derived status; NULL = not cancelled. `cancelled_by` is a user id
+    # (soft link) and `cancel_reason` is the person's own free text.
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_by: Mapped[str | None] = mapped_column(String(36))
+    cancel_reason: Mapped[str | None] = mapped_column(String(300))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now)
@@ -642,6 +648,11 @@ class TripActivity(Base):
     proposed_end: Mapped[str | None] = mapped_column(String(16))
     proposed_by: Mapped[str | None] = mapped_column(String(36))
     proposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # D-268: a cancelled item stays on the timeline, marked, and counts for
+    # nothing (app/trips/proposals.counts). NULL = not cancelled.
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_by: Mapped[str | None] = mapped_column(String(36))
+    cancel_reason: Mapped[str | None] = mapped_column(String(300))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now)

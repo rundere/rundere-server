@@ -52,7 +52,8 @@ STATUS_LABELS = [("inprogress", "In progress"), ("upcoming", "Upcoming"),
                  ("past", "Past")]
 # The list's two tabs. "Upcoming" also holds in-progress (and undated) trips;
 # "Past" is grouped by year so a long history stays scannable.
-TRIP_TABS = [("upcoming", "Upcoming"), ("past", "Past")]
+# "Cancelled" (D-269) is offered only while the person has a cancelled trip.
+TRIP_TABS = [("upcoming", "Upcoming"), ("past", "Past"), ("cancelled", "Cancelled")]
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",
            "Oct", "Nov", "Dec"]
@@ -140,6 +141,8 @@ def trip_when(t: Trip, today: str, status: str | None = None) -> str:
     `status` is the caller's (D-255: a trip whose last day's timeline is done is past
     that same day, "ended today")."""
     st = status or trip_status(t, today)
+    if st == "cancelled":
+        return "Cancelled"
     if st == "inprogress":
         return "In progress" if t.start_date else "No dates"
     ref = t.start_date if st == "upcoming" else (t.end_date or t.start_date)
@@ -178,8 +181,11 @@ def _trip_display(t: Trip, activities=(), today: str | None = None, packing=None
                   status: str | None = None) -> dict:
     notes = (t.notes or "").strip()
     today = today or date.today().isoformat()
+    activities = proposals.active(activities)    # D-268: a cancelled item isn't counted
     return {
         "id": t.id, "name": t.name,
+        "cancelled": t.cancelled_at is not None,
+        "cancel_reason": t.cancel_reason or "",
         "start_display": fmt_date(t.start_date) or "—",
         "end_display": fmt_date(t.end_date) or "—",
         "notes_preview": notes or "—",
@@ -198,7 +204,7 @@ def _list_context(session: Session, q: str, status: str, user=None,
     from app.trips import nextup
     now = nextup.now_key(clock.now_for(session, user))  # the viewer's own clock (D-187)
     today = now[:10]
-    tab = "past" if status == "past" else "upcoming"   # always default: Upcoming
+    tab = status if status in ("past", "cancelled") else "upcoming"   # default: Upcoming
     # Phase 2: only trips the user may see (own + open + shared); no-op when
     # auth is off. An admin's list is their own; the trips of people who let
     # admins look (support access, D-211) join it only when the toggle is on
@@ -217,8 +223,12 @@ def _list_context(session: Session, q: str, status: str, user=None,
     # A trip whose last day's timeline is done is past already (D-255, YONDER-420).
     statuses = nextup.trip_statuses(session, trips, now, user)
     annotated = [(t, statuses[t.id]) for t in trips]
-    in_tab = {k: [(t, st) for (t, st) in annotated if (st == "past") == (k == "past")]
+    # D-269: Upcoming holds everything that is neither past nor cancelled.
+    in_tab = {k: [(t, st) for (t, st) in annotated
+                  if (st if st in ("past", "cancelled") else "upcoming") == k]
               for k, _ in TRIP_TABS}
+    if tab == "cancelled" and not in_tab["cancelled"]:
+        tab = "upcoming"                      # nothing cancelled (any more): back to the default
 
     acts_by_trip: dict[str, list] = {}
     if trips:
@@ -270,7 +280,7 @@ def _list_context(session: Session, q: str, status: str, user=None,
         "q": q, "status": tab,
         "support_offer": support_offer, "support": support,
         "tabs": [{"key": k, "label": l, "count": len(in_tab[k]), "active": k == tab}
-                 for k, l in TRIP_TABS],
+                 for k, l in TRIP_TABS if k != "cancelled" or in_tab[k]],
         # When a search misses in this tab but hits in the other, say so.
         "other_tab": {"key": other, "label": dict(TRIP_TABS)[other],
                       "count": len(in_tab[other])},
@@ -304,6 +314,11 @@ def _activity_display(a: TripActivity, tagged: list[int] | None = None,
         "has_end": bool(end_when),
         "traveler_ids": who_ids,
         "traveler_names": [names[tid] for tid in who_ids],
+        # D-268: cancelled by hand; the card is struck through, with the reason.
+        "cancelled": proposals.is_cancelled(a),
+        "cancel_reason": a.cancel_reason or "",
+        "cancelled_on": fmt_date_short(a.cancelled_at.date().isoformat()) if a.cancelled_at else "",
+        "can_cancel": a.type != proposals.NOTE and not proposals.is_cancelled(a),
         "geo": a.geo,                    # located points / route line (geo.py)
     }
 
@@ -321,9 +336,11 @@ def _plan_display(row: dict, a: TripActivity, people: dict[int, str]) -> dict:
         state = "proposed" if pure else "change"
     else:
         state = "note" if note else ("unscheduled" if pure else "firm")
+    gone = proposals.is_cancelled(a)       # D-268: a cancelled item is only restored
     row.update({"plan": state, "is_note": note, "is_pure": pure,
-                "can_move": not note, "can_unlock": not note and not pure,
-                "can_lock": not note and proposals.has_proposal(a),
+                "can_move": not note and not gone,
+                "can_unlock": not note and not pure and not gone,
+                "can_lock": not note and not gone and proposals.has_proposal(a),
                 "proposed_start": start or "", "shown_start": proposals.shown_start(a),
                 "was_label": "", "proposer": ""})
     if not proposals.has_proposal(a):
@@ -465,6 +482,10 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
             "start_display": fmt_date(trip.start_date) or "—",
             "end_display": fmt_date(trip.end_date) or "—",
             "notes": notes, "has_notes": bool(notes),
+            "cancelled": trip.cancelled_at is not None,
+            "cancel_reason": trip.cancel_reason or "",
+            "cancelled_on": (fmt_date_short(trip.cancelled_at.date().isoformat())
+                             if trip.cancelled_at else ""),
             "adventurelog_collection_id": trip.adventurelog_collection_id,
             "adventurelog_url": _collection_url(trip.adventurelog_collection_id,
                                                 al.public_url),
@@ -3007,6 +3028,40 @@ def delete_trip(trip_id: str, request: Request, session: Session = Depends(get_s
     return _redirect("/trips")
 
 
+# ----------------------------------------------------------------- cancel (D-269)
+# SPEC-8 §19.2. Called off, not deleted: everything on the trip stays. Only the
+# trip's owner (an admin for an ownerless trip), as for delete, because it
+# changes the trip for everyone on it. The reason arrives like an item's.
+
+def _manage_trip(session: Session, request: Request, trip_id: str) -> Trip:
+    trip = scope.trip_or_none(session, request, trip_id)
+    if trip is None:
+        raise HTTPException(404, "trip not found")
+    if not scope.can_manage_trip(session, scope.user_of(request), trip):
+        raise HTTPException(403, "only the trip's owner can cancel or restore it")
+    return trip
+
+
+@router.post("/{trip_id}/cancel", response_class=HTMLResponse)
+async def cancel_trip_route(trip_id: str, request: Request,
+                            session: Session = Depends(get_session)):
+    from app.trips import cancelling
+    trip = _manage_trip(session, request, trip_id)
+    cancelling.cancel_trip(trip, by=_user_id(request), reason=await _reason_of(request))
+    session.commit()
+    return _redirect(f"/trips/{trip_id}")
+
+
+@router.post("/{trip_id}/restore", response_class=HTMLResponse)
+def restore_trip_route(trip_id: str, request: Request,
+                       session: Session = Depends(get_session)):
+    from app.trips import cancelling
+    trip = _manage_trip(session, request, trip_id)
+    cancelling.restore_trip(trip)
+    session.commit()
+    return _redirect(f"/trips/{trip_id}")
+
+
 def _travelers_section(request: Request, session: Session, trip_id: str) -> HTMLResponse:
     return templates.TemplateResponse(
         request, "_travelers_section.html",
@@ -3881,6 +3936,40 @@ def delete_activity(trip_id: str, activity_id: str, request: Request,
         session.delete(a)
         session.commit()
     return _redirect(f"/trips/{trip_id}")
+
+
+# ----------------------------------------------------------------- cancel (D-268)
+# SPEC-8 §19.1. A person cancels an item by hand; it stays on the timeline,
+# marked, and counts for nothing. The reason is the person's own words, sent
+# by the button's prompt (htmx `HX-Prompt`) or a `reason` form field.
+
+async def _reason_of(request: Request) -> str | None:
+    typed = request.headers.get("HX-Prompt")
+    if typed is None:
+        try:
+            typed = (await request.form()).get("reason")
+        except Exception:                       # no body: no reason
+            typed = None
+    return proposals.clean_reason(typed)
+
+
+@router.post("/{trip_id}/activity/{activity_id}/cancel", response_class=HTMLResponse)
+async def cancel_activity(trip_id: str, activity_id: str, request: Request,
+                          session: Session = Depends(get_session)):
+    trip, a = _proposal_item(session, request, trip_id, activity_id)
+    reason = await _reason_of(request)
+    _step(lambda: proposals.cancel(a, by=_user_id(request), reason=reason))
+    session.commit()
+    return _timeline_fragment(request, session, trip, message="Cancelled.")
+
+
+@router.post("/{trip_id}/activity/{activity_id}/restore", response_class=HTMLResponse)
+def restore_activity(trip_id: str, activity_id: str, request: Request,
+                     session: Session = Depends(get_session)):
+    trip, a = _proposal_item(session, request, trip_id, activity_id)
+    proposals.restore(a)
+    session.commit()
+    return _timeline_fragment(request, session, trip, message="Restored.")
 
 
 # ----------------------------------------------------------------- proposals (D-253)
