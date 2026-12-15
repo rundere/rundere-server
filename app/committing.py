@@ -892,6 +892,13 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
                                     "ok": True, "skipped": "cancellation — nothing "
                                     "on the Run·dere trip to remove"})
                     continue
+                if existing.cancelled_at is not None:
+                    # D-268: the person already cancelled it by hand, so a late
+                    # cancellation email must not remove what they kept.
+                    results.append({"target": target, "operation": "cancel",
+                                    "ok": True, "skipped": "already cancelled by hand — "
+                                    "kept on the Run·dere trip"})
+                    continue
                 extra = {"deleted_id": existing.id}
                 if not dry_run:
                     from app.trips import who

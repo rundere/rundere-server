@@ -476,7 +476,9 @@ def suggest_trip(session: Session, trips: list, place: SavedPlace, today: str | 
     from app.models import TripActivity
     from resolve.place_lookup import _metres
     today = today or date.today().isoformat()
-    live = [t for t in trips if not t.end_date or t.end_date >= today]
+    # D-269: a cancelled trip is never suggested.
+    live = [t for t in trips if (not t.end_date or t.end_date >= today)
+            and t.cancelled_at is None]
     if not live:
         return None
     if place.lat is not None and place.lon is not None:

@@ -71,6 +71,11 @@ class TripSummary(BaseModel):
     # destinations and months (None until made, or with AI off).
     theme: str | None = None
     theme_suggestion: str | None = None
+    # D-269 (capability cancellation): the person called the trip off. It stays
+    # whole; `cancel_reason` is their own words.
+    cancelled: bool = False
+    cancelled_at: Instant = None
+    cancel_reason: str | None = None
 
 
 class PlaceOut(BaseModel):
@@ -120,6 +125,13 @@ class ActivityOut(BaseModel):
     proposed_starts_at: str | None = None
     proposed_ends_at: str | None = None
     proposed_by: str | None = None       # a display name; null = the server (hotel times)
+    # D-268 (capability cancellation): cancelled by hand. It stays on the
+    # timeline and counts for nothing (`counts` is false). Left out of the trip
+    # snapshot unless `include_cancelled=true`, so an app that doesn't know the
+    # field never shows a cancelled item as live.
+    cancelled: bool = False
+    cancelled_at: Instant = None
+    cancel_reason: str | None = None
 
 
 class TravelerOut(BaseModel):
@@ -539,6 +551,11 @@ class TripPatch(BaseModel):
     notes: str | None = None
     # D-259: a theme id from GET /themes overrides the proposal; "" clears it.
     theme: str | None = Field(None, max_length=32)
+    # D-269: true calls the trip off (kept whole), false restores it; omit =
+    # unchanged. Only the owner (or an admin for an ownerless trip). The reason
+    # is stored only when cancelling.
+    cancelled: bool | None = None
+    cancel_reason: str | None = Field(None, max_length=300)
 
 
 class ActivityIn(BaseModel):
@@ -557,6 +574,10 @@ class ActivityPatch(BaseModel):
     starts_at: str | None = None
     traveler_ids: list[int] | None = None     # omit = unchanged, [] = everyone
     propose: bool = False                     # D-253: times go to the proposal, firm untouched
+    # D-268: true cancels the item (kept, marked, not counted), false restores it;
+    # omit = unchanged. `cancel_reason` is stored only when cancelling.
+    cancelled: bool | None = None
+    cancel_reason: str | None = Field(None, max_length=300)
 
 
 class PackingItemPatch(BaseModel):
@@ -666,10 +687,11 @@ class PackingItemIn(BaseModel):
 
 # --------------------------------------------------------------------------- helpers
 def _trip_summary(session: Session, t: Trip, user) -> TripSummary:
+    from app.trips import proposals
     from app.trips.routes import trip_route_codes
     # D-252: counted from what this person sees, so a viewer's count doesn't
     # give away a proposal.
-    acts = scope.visible_activities(session, user, t)
+    acts = proposals.active(scope.visible_activities(session, user, t))   # D-268
     n = len(acts)
     flights = [a for a in acts if a.type == "flight"]
     return TripSummary(id=t.id, name=t.name, start_date=t.start_date,
@@ -677,7 +699,9 @@ def _trip_summary(session: Session, t: Trip, user) -> TripSummary:
                        activity_count=n, airports=trip_route_codes(flights, limit=None),
                        notes=t.notes, can_edit=scope.can_edit_trip(session, user, t),
                        my_role=scope.trip_role(session, user, t) or "viewer",
-                       theme=t.theme, theme_suggestion=t.theme_suggestion)
+                       theme=t.theme, theme_suggestion=t.theme_suggestion,
+                       cancelled=t.cancelled_at is not None, cancelled_at=t.cancelled_at,
+                       cancel_reason=t.cancel_reason)
 
 
 def _roster_travelers(session: Session, trip_id: str) -> list[TravelerOut]:
@@ -729,6 +753,8 @@ def _activity_out(a: TripActivity, traveler_ids: list[int] | None = None, *,
         map_url=activity_types.map_url(a.type, v),
         geo=public_geo(a.geo),
         traveler_ids=traveler_ids or [],
+        cancelled=a.cancelled_at is not None, cancelled_at=a.cancelled_at,
+        cancel_reason=a.cancel_reason,
         **({"plan_status": proposals.plan_status(a), "counts": proposals.counts(a),
             "proposed_starts_at": a.proposed_start, "proposed_ends_at": a.proposed_end,
             "proposed_by": (names or {}).get(a.proposed_by) if a.proposed_by else None}
@@ -783,12 +809,16 @@ def _packing_out(session: Session, trip_id: str, user) -> "PackingOut | None":
                       items=[_packing_item_out(i) for i in items])
 
 
-def _snapshot(session: Session, trip: Trip, user) -> TripSnapshot:
+def _snapshot(session: Session, trip: Trip, user, include_cancelled: bool = False) -> TripSnapshot:
+    from app.trips import proposals
     from app.trips.routes import _airport_resolver, _photon, trip_activities
     from discover.places import derive_locations
 
     # D-252: a viewer never sees a pure proposal.
     acts = scope.visible_activities(session, user, trip, trip_activities(session, trip.id))
+    # D-268: cancelled items are sent only to a client that asks for them.
+    if not include_cancelled:
+        acts = proposals.active(acts)
     # D-199: a viewer gets the timeline and map only. Discover, packing, the
     # discovery profile and linked captures belong to the people travelling.
     viewer = scope.trip_role(session, user, trip) == "viewer"
@@ -803,7 +833,7 @@ def _snapshot(session: Session, trip: Trip, user) -> TripSnapshot:
     # materialized places (lat/lon) — the map/offline source
     places = []
     try:
-        derived = derive_locations(acts, resolve_airport=_airport_resolver(),
+        derived = derive_locations(proposals.active(acts), resolve_airport=_airport_resolver(),
                                    geocoder=_photon())
         places = [PlaceOut(key=p.place_key, label=p.label, city=p.city,
                            country=p.country, lat=p.lat, lon=p.lon)
@@ -1079,10 +1109,11 @@ def api_trips(support: bool = False, user=Depends(authn.current_user),
 
 
 @router.get("/trips/{trip_id}", response_model=TripSnapshot)
-def api_trip_snapshot(trip_id: str, user=Depends(authn.current_user),
+def api_trip_snapshot(trip_id: str, include_cancelled: bool = False,
+                      user=Depends(authn.current_user),
                       session: Session = Depends(get_session)):
     trip = scope.require_trip(session, user, trip_id)       # 404 if not visible
-    return _snapshot(session, trip, user)
+    return _snapshot(session, trip, user, include_cancelled)
 
 
 @router.get("/trips/{trip_id}/timeline.pdf",
@@ -1144,8 +1175,11 @@ def _review_detail(session: Session, item: TravelItem, user) -> ReviewItemDetail
     for t in (session.query(Trip).filter(scope.filing_trip_filter(session, user))
               .order_by(Trip.start_date.desc()).all()):
         contains = bool(start and end and t.start_date and t.end_date
-                        and t.start_date <= start and end <= t.end_date)
-        trip_opts.append(TripOptionOut(id=t.id, name=t.name or "(unnamed trip)",
+                        and t.start_date <= start and end <= t.end_date
+                        and t.cancelled_at is None)
+        trip_opts.append(TripOptionOut(id=t.id,
+                                       name=(t.name or "(unnamed trip)")
+                                       + (" (cancelled)" if t.cancelled_at else ""),
                                        start_date=t.start_date, end_date=t.end_date,
                                        contains=contains, selected=t.id == item.trip_id))
     trip_opts.sort(key=lambda o: 0 if o.contains else 1)
@@ -1633,6 +1667,15 @@ def api_update_trip(trip_id: str, body: TripPatch,
             raise HTTPException(422, f"theme: unknown theme {body.theme!r}; see GET /themes")
         trip.theme = body.theme or None
         trip_themes.forget()
+    if body.cancelled is not None:
+        # D-269: like deleting, only the owner (an admin for an ownerless trip).
+        from app.trips import cancelling
+        if not scope.can_manage_trip(session, user, trip):
+            raise HTTPException(403, "only the trip's owner can cancel or restore it")
+        if body.cancelled:
+            cancelling.cancel_trip(trip, by=user.id, reason=body.cancel_reason)
+        else:
+            cancelling.restore_trip(trip)
     session.commit()
     if (trip.start_date, trip.end_date) != dates_before:
         # Re-dated: it may now cover captures waiting for a trip (YONDER-222).
@@ -2109,6 +2152,15 @@ def api_update_activity(trip_id: str, activity_id: str, body: ActivityPatch,
         a.starts_at = body.starts_at or ""
     elif body.values is not None:
         a.starts_at = (a.values or {}).get("when") or a.starts_at
+    if body.cancelled is not None:
+        from app.trips import proposals
+        try:
+            if body.cancelled:
+                proposals.cancel(a, by=user.id, reason=body.cancel_reason)
+            else:
+                proposals.restore(a)
+        except proposals.NotAllowed as err:
+            raise HTTPException(409, str(err)) from None
     from app.trips import who
     tagged = (_set_activity_travelers(session, a, body.traveler_ids)
               if body.traveler_ids is not None
@@ -4123,6 +4175,7 @@ class BudgetItemOut(BaseModel):
     owner_id: str | None = None
     # D-252: planned for a pure proposal, so shown but left out of every total.
     proposed: bool = False
+    cancelled: bool = False     # D-268: planned for a cancelled item; not in the totals
 
 
 class CategoryPlanOut(BaseModel):
@@ -4395,7 +4448,8 @@ def _budget_out(line, actual: str = "0", nm: dict[int, str] | None = None) -> Bu
         rate=b.rate, rate_source=b.rate_source, rate_date=b.rate_date, status=b.status, place_key=b.place_key,
         activity_id=b.activity_id, notes=b.notes, sources=b.sources or [], source=b.source,
         due_on=b.due_on,
-        actual=actual, owner_id=b.owner_id, proposed=getattr(line, "proposed", False))
+        actual=actual, owner_id=b.owner_id, proposed=getattr(line, "proposed", False),
+        cancelled=getattr(line, "cancelled", False))
 
 
 def plan_out(session: Session, trip: Trip, user=None, expense_rows=None) -> PlanOut:
