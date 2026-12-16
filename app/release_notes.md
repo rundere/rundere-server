@@ -17,6 +17,17 @@ How to write a section (the release PR does this; RELEASING.md):
 Run·dere was called Yonder until 4.4.0, so older notes use that name.
 -->
 
+## 5.2.0 — 2026-12-16
+
+### For everyone
+- **Cancel a flight, hotel or any other timeline item without deleting it.** Press **Cancel**, add a reason if you like (for example "Airline cancelled it"), and the item stays on the timeline, struck through and marked **Cancelled**. It stops counting towards your plan, budget totals, the map and Next up. **Restore** puts it back exactly as it was.
+- **Cancel a whole trip and keep all the planning.** The owner can press **Cancel trip** and give a reason. The trip moves to a new **Cancelled** tab on the Trips page, drops off Home and Next up, and stops collecting new bookings automatically. **Restore trip** brings it back. Nothing on it is deleted.
+- **A late cancellation email won't undo your choice.** If you already cancelled an item by hand, a cancellation email arriving afterwards leaves it as it is.
+
+### For admins
+- **Apps and agents can cancel too.** The API and MCP tools accept `cancelled` and `cancel_reason` on trips and timeline items, and `GET /api/v1/capabilities` lists `cancellation`. Cancelled items are left out of a trip's snapshot unless a client asks with `?include_cancelled=true`, so older app builds never show one as live. The phone apps don't have Cancel buttons yet.
+- **One database migration (0063)** adds the cancellation columns. It runs on start and needs no action.
+
 ## 5.1.1 — 2026-12-12
 
 ### For everyone
