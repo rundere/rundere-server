@@ -916,6 +916,16 @@ details.yn-finding[open] > summary .yn-finding-caret { transform: rotate(90deg);
   border-radius: var(--rd-radius-pill); color: var(--rd-text-muted); background: transparent;
   vertical-align: middle; }
 .yn-was { color: var(--rd-text-muted); margin-right: 4px; }
+/* D-268: a cancelled item stays in place, struck through, with a badge. */
+.yn-tl .bp-act.is-cancelled > .yn-actrow .bp-act-title,
+.yn-tl .bp-act.is-cancelled > .yn-actrow .bp-act-sub,
+.yn-tl .bp-act.is-cancelled > .yn-actrow .bp-act-time { text-decoration: line-through;
+  color: var(--rd-text-muted); }
+.yn-tl .bp-act.is-cancelled .yn-tl-node { background: transparent;
+  box-shadow: inset 0 0 0 1px var(--rd-text-muted); }
+.yn-cancelled-badge { font-size: 11px; padding: 1px 6px; border: 1px solid var(--rd-text-muted);
+  border-radius: var(--rd-radius-pill); color: var(--rd-text-muted); background: transparent;
+  vertical-align: middle; text-decoration: none; }
 .yn-proposer { margin: 0 0 8px; color: var(--rd-text-muted); font-size: 13px; }
 .yn-tl-hint { margin: 4px 0 8px; color: var(--rd-text-muted); font-size: 13px; }
 .yn-lock-btn { display: inline-flex; align-items: center; justify-content: center;
@@ -1033,6 +1043,9 @@ details.yn-drop-target > summary { outline: 2px solid var(--rd-accent); outline-
 .yn-dv-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .yn-dv-item-title { flex: 1 1 180px; min-width: 0; }
 .yn-dv-item.is-proposed .yn-dv-item-title { font-style: italic; }
+.yn-dv-chip.is-cancelled, .yn-dv-block.is-cancelled { opacity: .6; }
+.yn-dv-block.is-cancelled .yn-dv-title, .yn-dv-item.is-cancelled .yn-dv-item-title,
+.yn-dv-chip.is-cancelled { text-decoration: line-through; }
 .yn-dv-item .yn-proposer { margin: 0; }
 .yn-dv-timeform { display: inline-flex; gap: 6px; margin: 0; }
 .yn-dv-timeform .input { width: 8.5em; }

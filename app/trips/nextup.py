@@ -135,7 +135,11 @@ def label(m: Moment) -> str:
 
 def date_status(t, today: str) -> str:
     """"past" | "upcoming" | "inprogress" from the trip's own dates alone: the
-    rule every trip falls back to, and the whole answer before its last day."""
+    rule every trip falls back to, and the whole answer before its last day.
+    A trip the person cancelled is "cancelled" whatever its dates say (D-269):
+    every reader that asks for upcoming or in-progress trips then skips it."""
+    if getattr(t, "cancelled_at", None) is not None:
+        return "cancelled"
     if t.end_date and t.end_date < today:
         return "past"
     if t.start_date and t.start_date > today:

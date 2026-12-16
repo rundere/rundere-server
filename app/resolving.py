@@ -64,7 +64,10 @@ def _linkable_trips(session: Session, item: TravelItem) -> list:
     from app.models import Trip, User
     user = session.get(User, item.owner_id) if item.owner_id else None
     q = session.query(Trip)
-    return (q.filter(scope.filing_trip_filter(session, user)) if user else q).all()
+    trips = (q.filter(scope.filing_trip_filter(session, user)) if user else q).all()
+    # D-269: a cancelled trip takes nothing in by itself, so a rebooking for the
+    # same dates isn't filed into it. A person can still file into it by hand.
+    return [t for t in trips if t.cancelled_at is None]
 
 
 def _auto_link_yonder_trip(session: Session, item: TravelItem,

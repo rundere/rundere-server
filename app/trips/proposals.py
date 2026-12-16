@@ -50,12 +50,24 @@ def is_pure_proposal(a) -> bool:
     return a.type != NOTE and not has_firm_date(a)
 
 
+def is_cancelled(a) -> bool:
+    """D-268: the person cancelled this item. It stays on the timeline, marked."""
+    return getattr(a, "cancelled_at", None) is not None
+
+
+def active(acts) -> list:
+    """The items that haven't been cancelled (D-268): what a card's count and
+    route codes, and the trip map, are made from."""
+    return [a for a in acts if not is_cancelled(a)]
+
+
 def counts(a) -> bool:
-    """Whether planning uses this item: anything but a pure proposal (§16.1). A
-    date-only hotel counts on its nights; a firm item with a pending proposal
-    counts at its firm time until it's locked; an undated Note stays firm, as
-    it always was (planning that needs a date skips it anyway)."""
-    return not is_pure_proposal(a)
+    """Whether planning uses this item: anything but a pure proposal (§16.1) or
+    a cancelled item (D-268). A date-only hotel counts on its nights; a firm
+    item with a pending proposal counts at its firm time until it's locked; an
+    undated Note stays firm, as it always was (planning that needs a date skips
+    it anyway)."""
+    return not is_pure_proposal(a) and not is_cancelled(a)
 
 
 def counting(acts) -> list:
@@ -63,7 +75,8 @@ def counting(acts) -> list:
 
 
 def plan_status(a) -> str:
-    """`firm` or `proposed`, as the API reports it (§16.5)."""
+    """`firm` or `proposed`, as the API reports it (§16.5). Cancelled is a
+    separate flag (D-268), so this still says what the item was."""
     return "proposed" if is_pure_proposal(a) else "firm"
 
 
@@ -152,6 +165,44 @@ def _refuse_note(a, what: str) -> None:
         raise NotAllowed(f"a Note is always firm and can't be {what} (§16.1)")
 
 
+def _refuse_cancelled(a) -> None:
+    if is_cancelled(a):
+        raise NotAllowed("this item is cancelled; restore it first (D-268)")
+
+
+REASON_MAX = 300
+
+
+def clean_reason(text) -> str | None:
+    """A cancellation reason as stored (D-268, D-269): the person's own words on
+    one line, trimmed and cut to REASON_MAX. Empty = none given."""
+    text = " ".join(str(text or "").split())
+    return text[:REASON_MAX] or None
+
+
+def cancel(a, *, by: str | None, reason=None) -> bool:
+    """Cancel a timeline item (D-268): it stays where it is, marked, and counts
+    for nothing. Nothing else about it changes, so `restore` is exact. A Note
+    isn't a plan item and can't be cancelled. False when it already was (the
+    first reason and time stand)."""
+    if a.type == NOTE:
+        raise NotAllowed("a Note can't be cancelled; delete it instead")
+    if is_cancelled(a):
+        return False
+    a.cancelled_at = datetime.now(timezone.utc)
+    a.cancelled_by = by
+    a.cancel_reason = clean_reason(reason)
+    return True
+
+
+def restore(a) -> bool:
+    """Undo `cancel`. False when it wasn't cancelled."""
+    if not is_cancelled(a):
+        return False
+    a.cancelled_at = a.cancelled_by = a.cancel_reason = None
+    return True
+
+
 def place(day: str, *, after=None, before=None, day_start: str | None = None) -> str:
     """The proposed start a drop onto `day` gets (§16.3): an hour after the
     item it follows, an hour before the item it precedes, or the person's day
@@ -191,6 +242,7 @@ def propose(a, start: str, end: str | None = None, *, by: str | None) -> None:
     """Write a proposal (a drag, Move to…, or an agent). Firm times are never
     touched. Without `end` the duration is kept: the end moves with the start."""
     _refuse_note(a, "moved")
+    _refuse_cancelled(a)
     if is_day(start):
         # A date with no time yet (an agent's "sometime on the 3rd", or an
         # unlocked date-only booking): kept date-only, so a lock is exact.
@@ -228,6 +280,7 @@ def lock(a) -> None:
     """Copy the proposed times into the firm ones and clear the proposal. The
     values dict is replaced, not edited, so the JSON column sees the change."""
     _refuse_note(a, "locked")
+    _refuse_cancelled(a)
     if not has_proposal(a):
         raise NotAllowed("nothing proposed to lock")
     v = dict(a.values or {})
@@ -247,6 +300,7 @@ def unlock(a, *, by: str | None) -> None:
     cleared, so the item stops counting but stays on its day. A date-only firm
     time stays date-only, so a lock brings it back exactly."""
     _refuse_note(a, "unlocked")
+    _refuse_cancelled(a)
     if not has_firm_date(a):
         raise NotAllowed("this item is already a proposal")
     v = dict(a.values or {})
@@ -267,6 +321,7 @@ def withdraw(a, *, unlock_first: bool = False, by: str | None = None) -> str:
     `unlock_first` a firm item is unlocked and then unscheduled, in that order
     (the two-click shortcut). Returns what happened: discarded | unscheduled."""
     _refuse_note(a, "unscheduled")
+    _refuse_cancelled(a)
     if unlock_first and has_firm_date(a):
         unlock(a, by=by)
     clear_proposal(a)

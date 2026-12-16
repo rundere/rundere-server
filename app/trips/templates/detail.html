@@ -6,9 +6,10 @@
 <div class="card blueprint bp-trip-header">
   <div class="bp-trip-head-row">
     <div>
-      <h1 class="bp-h1">{{ trip.name }}{% if view_only %} <span class="tag tag-neutral yn-view-only-badge" title="Shared with you to view. You can't change this trip.">{{ icon('lock', 14) }}View only</span>{% endif %}</h1>
+      <h1 class="bp-h1">{{ trip.name }}{% if trip.cancelled %} <span class="tag yn-cancelled-badge">Cancelled</span>{% endif %}{% if view_only %} <span class="tag tag-neutral yn-view-only-badge" title="Shared with you to view. You can't change this trip.">{{ icon('lock', 14) }}View only</span>{% endif %}</h1>
       <div class="bp-daterange">{{ trip.start_display }} – {{ trip.end_display }}{% if inbox_waiting %}
         · <a class="yn-inbox-waiting" href="/inbox?bucket=all&amp;trip={{ trip.id }}">{{ inbox_waiting }} waiting in Inbox</a>{% endif %}</div>
+      {% if trip.cancelled %}<p class="bp-trip-notes yn-cancel-note">Cancelled{% if trip.cancelled_on %} on {{ trip.cancelled_on }}{% endif %}{% if trip.cancel_reason %}: {{ trip.cancel_reason }}{% endif %}. Everything is kept, and it's left out of what's coming up.</p>{% endif %}
       {% if trip.has_notes %}<p class="bp-trip-notes">{{ trip.notes }}</p>{% endif %}
     </div>
     <div class="bp-trip-actions">
@@ -51,6 +52,14 @@
       <button class="btn btn-secondary"
               hx-get="/trips/{{ trip.id }}/edit?next=/trips/{{ trip.id }}" hx-target="#modal-root">Edit trip</button>
       {% if my_role in ("owner", "admin") %}
+      {% if trip.cancelled %}
+      <button class="btn btn-secondary" title="Put the trip back on your plans"
+              hx-post="/trips/{{ trip.id }}/restore">Restore trip</button>
+      {% else %}
+      <button class="btn btn-ghost" title="Keep everything, but call the trip off"
+              hx-post="/trips/{{ trip.id }}/cancel"
+              hx-prompt="Why is the trip cancelled? (optional)">Cancel trip</button>
+      {% endif %}
       <button class="btn btn-danger"
               hx-post="/trips/{{ trip.id }}/delete"
               hx-confirm="Delete this trip and its activities?">Delete</button>
