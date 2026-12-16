@@ -1,6 +1,6 @@
 # Run·dere (formerly Yonder) — Setup & Usage Guide
 
-> Current for **v5.1.1**.
+> Current for **v5.2.0**.
 
 ## 1 What you need
 
