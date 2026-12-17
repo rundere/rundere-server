@@ -5,8 +5,8 @@ description = "Run·dere (formerly Yonder): a self-hosted travel tracker that re
 license = "AGPL-3.0-only"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.165.2",
-    "uvicorn>=0.56.0",
+    "fastapi>=0.168.0",
+    "uvicorn>=0.57.0",
     "sqlalchemy>=2.1.10",
     "alembic>=1.20.1",
     "psycopg[binary]>=3.3.9",
@@ -20,7 +20,7 @@ dependencies = [
     "pydantic-settings>=2.16.4",
     # >=6.21.1: CVE-2026-113786, after PYSEC-2026-4153..4160 (YONDER-297).
     # pypdf parses uploaded PDFs.
-    "pypdf>=7.3.0",
+    "pypdf>=7.3.1",
     # Declared directly: app/trips/maps.py draws trip maps with it (WeasyPrint
     # also needs it). >=13.0.0: the CVE-2026-1123xx/1128xx image-decoder fixes.
     "pillow>=13.0.0",
@@ -42,7 +42,7 @@ dependencies = [
 # (scripts/prepublish.py, YONDER-287). Dev-only; the image doesn't install them.
 dev = ["pytest>=9.2.0", "httpx>=0.29.0", "bandit>=1.7.9", "pip-audit>=2.7",
        # Skills over MCP test: a skill header must equal its YAML (D-262).
-       "pyyaml>=6"]
+       "pyyaml>=6.0.4"]
 
 [tool.setuptools]
 packages = ["ai", "app", "app.review", "app.trips", "resolve", "extract", "adapters", "adapters.targets", "discover", "discover.resolvers", "planning"]
