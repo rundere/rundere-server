@@ -156,6 +156,9 @@ enum ServerCapability {
     static let travellerMarks = "traveller_marks"          // YONDER-428: kind + has_account, you/logins/guests order
     static let discoverLanguages = "discover_languages"    // YONDER-429: GET /discover/languages
     static let travellerScope = "traveller_scope"          // D-265: lists offer only your own people
+    // Server 5.1.1 and 5.2.
+    static let adminOwnLists = "admin_own_lists"           // D-267: GET /trips?support=true
+    static let cancellation = "cancellation"               // D-268/269: cancel items and trips
 }
 
 // MARK: - Dashboard
@@ -223,6 +226,11 @@ struct TripSummary: Codable, Identifiable, Hashable, Sendable {
     /// server's model proposed. nil on older servers.
     var theme: String? = nil
     var theme_suggestion: String? = nil
+    /// 5.2 (D-269): the trip was called off. Everything on it is kept;
+    /// `cancel_reason` is the person's own words. nil on older servers.
+    var cancelled: Bool? = nil
+    var cancelled_at: String? = nil
+    var cancel_reason: String? = nil
 }
 
 extension TripSummary {
@@ -265,6 +273,11 @@ struct ActivityOut: Codable, Identifiable, Hashable, Sendable {
     var proposed_ends_at: String? = nil
     var proposed_by: String? = nil
     var counts: Bool? = nil
+    /// 5.2 (D-268): cancelled by hand. It stays on the timeline and counts for
+    /// nothing. The snapshot sends these only with `include_cancelled=true`.
+    var cancelled: Bool? = nil
+    var cancelled_at: String? = nil
+    var cancel_reason: String? = nil
 }
 
 /// An activity's located points (from/to/via, or the single place) and a road
@@ -491,6 +504,9 @@ struct TripPatch: Codable, Sendable {
     var notes: String?
     /// 5.1 (D-259): the trip's own theme; "" clears it.
     var theme: String? = nil
+    /// 5.2 (D-269): true calls the trip off, false restores it; omit = unchanged.
+    var cancelled: Bool? = nil
+    var cancel_reason: String? = nil
 }
 
 /// A new hand-made trip (server 5.0.3, YONDER-404, RUNDEREIOS-13): the web's
@@ -527,6 +543,9 @@ struct ActivityPatch: Codable, Sendable {
     var starts_at: String?
     var traveler_ids: [Int]?
     var propose: Bool? = nil
+    /// 5.2 (D-268): true cancels the item, false restores it; omit = unchanged.
+    var cancelled: Bool? = nil
+    var cancel_reason: String? = nil
 }
 
 struct PackingItemPatch: Codable, Sendable {
@@ -909,6 +928,8 @@ struct BudgetItemOut: Codable, Identifiable, Hashable, Sendable {
     var rate_date: String? = nil
     var due_on: String? = nil
     var proposed: Bool? = nil
+    /// 5.2 (D-268): planned for a cancelled item, so left out of totals.
+    var cancelled: Bool? = nil
 }
 
 struct CategoryPlanOut: Codable, Hashable, Sendable {
