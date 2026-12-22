@@ -22,3 +22,10 @@ path = "tests/test_prepublish.py"
 fingerprint = "85ee99a2a88b"
 where = "history"
 reason = "An old version of the scanner's own test built a database URL from an f-string whose password part was the literal {RANDOM} template, not a credential (2026-10-19)."
+
+[[allow]]
+check = "deps"
+rule = "vulnerable-dependency"
+path = "pillow==13.0.0"
+fingerprint = "118f4a762e50"
+reason = "CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9, 2026-12-22): ImageMath divide/modulo can crash the process. Nothing here or in the installed dependencies calls ImageMath, and no fixed Pillow is released yet. Remove this entry when upgrading past 13.0.0."
