@@ -172,7 +172,7 @@ touched a row.
 | Where | Holds | On deletion |
 |---|---|---|
 | `<TX_DOCUMENTS_DIR>/<user id>/` | The person's files | Folder removed |
-| The export folder (§2.5), `<user id>/` | Their archive, for up to 7 days | Folder removed |
+| The export folder (§2.5), `<user id>/` | Their archive, for up to 7 days, and a file they uploaded to import, for up to an hour of use (§7.7) | Folder removed |
 | The hoster's mailbox, `Rundere/Captured` | Emails the person forwarded | Moved to Trash, found by Message-ID as the retention job does (D-196). Never expunged |
 | The hoster's mailbox, `Rundere/Dropped` | Mail that matched nobody | Left to its 30-day rule |
 | The map tile cache | Public map tiles | Untouched: nothing personal |
@@ -827,8 +827,9 @@ Migrations: 8b added `archive_exports` (0054); 9b added the deletion record
 
 ## 7. Import, moving and the trip file (proposed)
 
-Status: **proposed 2026-12-22, YONDER-274; agreed by merging. Not built.** Release **5.3**, with
-linked trips and households (owner, 2026-12-23).
+Status: **proposed 2026-12-22, YONDER-274; agreed by merging.** The trip file (§7.6) and the checks
+on an uploaded file (§7.7) are built; importing an account (§7.3 to §7.5) is not. Release **5.3**,
+with linked trips and households (owner, 2026-12-23).
 
 ### 7.1 Decisions
 
@@ -914,6 +915,30 @@ because it works when one server is gone.
   booking references. It never holds costs, documents, Discover, packing or comments.
 - The importer sees who made it and becomes the owner of the copy.
 
+How it is built (`app/trip_file.py`):
+
+- **Schemas.** `trip-manifest` and `trip-file` in `schemas/archive/v1/`, strict like the others.
+  The trip is a subset of the archive's trip format, not the same schema with holes in it, so
+  nothing can be added to the archive and reach a trip file by accident.
+- **Who.** The trip's owner only: not a traveller, a viewer, or an admin on an ownerless trip. It
+  doesn't ask who they are again, because the trip's PDF already gives the same reader as much.
+- **Fields.** Each activity type has a list of its fields in three groups: always, booking
+  references, notes. A field in none of them isn't written, and a test fails until it is placed.
+  Booking references are the confirmation, seat, cabin and Source (an email's subject or a link that
+  often holds the code), and a link in the Map field that isn't to a map. Notes include the trip's
+  notes, cancellation reasons and whole **Note** items, titles too. Both are off by default.
+- **Proposed times never go** (D-252). An item with no firm time is left out, and so is a proposed
+  time on a firm one: the file goes to someone who would be a viewer here, and further away.
+- **A cancelled trip or item stays cancelled.** Who cancelled it isn't in the file.
+- **People are names.** `made_by` is the owner's name as a traveller. With no traveller it is empty,
+  and never the username. "Me" in the file is whoever made it, not whoever imports it.
+- **Importing.** Trips › Import a trip file. Each name becomes a person without a login, owned by the
+  importer. The preview lets them say which name is theirs, or none, and match a name to one of
+  their own people of the same name. Someone with a login is never offered or matched, because being
+  on a trip's roster opens it to them (D-199). A name already taken becomes "Mum (2)".
+- **Again.** A trip they have is not imported twice, whether they imported it or it is their own on
+  this server. The page links to it. One they deleted since comes back only when they tick that.
+
 ### 7.7 Security
 
 An imported file is hostile until proven otherwise:
@@ -928,6 +953,19 @@ An imported file is hostile until proven otherwise:
   an owner has no effect.
 - One import at a time per person. Web only, behind a fresh confirmation of identity, as
   the export is. No MCP. Closed on a demo server (D-198). Logged as counts.
+
+How it is built (`app/archive_read.py`, shared by both imports):
+
+- **The upload** has its own limit, `TX_IMPORT_MAX_MB` (100). A trip file may also unpack to 17 MB,
+  hold 5,000 items and 200 people, and no more.
+- **Unknown is not wrong.** A path, field or activity type this server doesn't know is left out and
+  counted in the preview, because adding one keeps the version (§2.3). A path that leads outside the
+  zip, a repeated or encrypted entry, a missing field or a wrong value refuses the whole file.
+- **Between preview and confirmation** the file waits at
+  `<TX_EXPORT_DIR>/<user id>/import-<kind>-<token>.zip`, one per person and kind, readable by the
+  server's user only. No table: being in that folder, it is deleted with the account (§3.5). It can
+  be used for an hour. It is deleted on confirming or cancelling, and an expired one by the next
+  upload to the server or the daily job.
 
 ### 7.8 Tests the build must have
 
@@ -960,4 +998,4 @@ database backup does that job for the same version, and it needs its own decisio
   command line. The last admin and the demo server are guarded. The apps link
   to the web page. (built in wave 9b; §3 amended 2026-11-14)
 - **D-275 — Import an archive.** Proposed 2026-12-22, §7.1. Not built.
-- **D-276 — The trip file.** Proposed 2026-12-22, §7.6. Not built.
+- **D-276 — The trip file.** Proposed 2026-12-22, §7.6. Built for 5.3.

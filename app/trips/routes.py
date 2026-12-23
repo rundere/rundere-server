@@ -483,6 +483,7 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
         # No edit controls: a viewer, or anyone on a demo server (D-198), where
         # can_edit_trip is always false but every tab still shows.
         "read_only": not scope.can_edit_trip(session, user, trip),
+        "can_make_file": user is not None and my_role == "owner",      # D-276
         "trip": {
             "id": trip.id, "name": trip.name,
             "start_display": fmt_date(trip.start_date) or "—",
@@ -900,6 +901,8 @@ def decline_share_request(request_id: str, request: Request,
 def index(request: Request, q: str = "", status: str = "upcoming", support: bool = False,
           session: Session = Depends(get_session)):
     ctx = {"request": request,
+           # D-276: accounts only, like every page that takes in a file of data.
+           "can_import": getattr(scope.user_of(request), "id", None) is not None,
            "share_requests": share_requests(session, scope.user_of(request)),
            **_list_context(session, q, status, scope.user_of(request), support)}
     return templates.TemplateResponse(request, "list.html", ctx)

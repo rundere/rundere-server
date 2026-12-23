@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "manifest.json in a trip file",
+  "description": "Run·dere trip file, format 1 (SPEC-13 §7.6, D-276). Strict: adding a field means editing this schema in the same change (§2.3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "format_version",
+    "scope",
+    "server_version",
+    "server_id",
+    "exported_at",
+    "made_by",
+    "includes",
+    "files"
+  ],
+  "properties": {
+    "format": {
+      "const": "rundere-archive"
+    },
+    "format_version": {
+      "const": 1
+    },
+    "scope": {
+      "const": "trip"
+    },
+    "server_version": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "server_id": {
+      "description": "The server that wrote it (D-284).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,36}$"
+    },
+    "exported_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+    },
+    "made_by": {
+      "description": "The sender's name as a traveller. Never a username or an email.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 128
+    },
+    "includes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "notes",
+        "booking_references"
+      ],
+      "properties": {
+        "notes": {
+          "type": "boolean"
+        },
+        "booking_references": {
+          "type": "boolean"
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "section",
+          "sha256",
+          "bytes",
+          "count"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "section": {
+            "const": "trip"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

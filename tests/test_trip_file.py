@@ -1,0 +1,731 @@
+"""The trip file (SPEC-13 §7.6, §7.7, §7.8, D-276): one trip as a zip its owner
+can send, and importing it. What may leave, what a hostile file can't do, and
+that a second import adds nothing.
+
+Run: pytest tests/test_trip_file.py
+"""
+import copy
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+import time
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+try:
+    from fastapi.testclient import TestClient
+    import jsonschema
+    DEPS = True
+except ImportError:
+    DEPS = False
+
+if DEPS:
+    from app import (account_purge, archive, archive_read, authn, confirm, demo, import_store,
+                     retention, trip_file)
+    from app import models as m
+    from app.archive_read import BadArchive, Limits
+    from app.config import settings
+    from app.db import SessionLocal, engine
+    from app.main import app
+    from app.trips.types import all_types
+
+    m.Base.metadata.create_all(engine)
+    PW = "tfx-correct-horse"
+    OTHER_SERVER = "11111111-2222-4333-8444-555555555555"
+    PIN = {"points": [{"role": "place", "label": "Kelp Lane 4", "lat": 64.1, "lon": -21.9,
+                       "source": "photon", "address": "Kelp Lane 4, Reykjavik"}],
+           "key": "digest-of-values", "complete": True, "at": "2026-01-01T00:00:00+00:00"}
+
+    @pytest.fixture(autouse=True)
+    def env(tmp_path, monkeypatch):
+        monkeypatch.setattr(settings, "auth_required", True)
+        monkeypatch.setattr(settings, "auth_cookie_secure", False)
+        monkeypatch.setattr(settings, "export_dir", str(tmp_path / "exports"))
+        confirm._attempts._hits.clear()
+        yield tmp_path
+        with SessionLocal() as s:
+            uids = [i for (i,) in s.query(m.User.id).filter(m.User.username.like("tfx-%"))]
+            trips = [i for (i,) in s.query(m.Trip.id).filter(
+                m.Trip.owner_id.in_(uids) | m.Trip.name.like("Tfx %"))]
+            acts = [i for (i,) in s.query(m.TripActivity.id).filter(
+                m.TripActivity.trip_id.in_(trips))]
+            s.query(m.TripActivityTraveler).filter(
+                m.TripActivityTraveler.activity_id.in_(acts)).delete(synchronize_session=False)
+            for model in (m.TripActivity, m.TripTraveler, m.TripMember, m.TripExpense):
+                s.query(model).filter(model.trip_id.in_(trips)).delete(synchronize_session=False)
+            s.query(m.Trip).filter(m.Trip.id.in_(trips)).delete(synchronize_session=False)
+            for model in (m.Origin, m.AccountEvent):
+                s.query(model).filter(model.user_id.in_(uids)).delete(synchronize_session=False)
+            s.query(m.User).filter(m.User.id.in_(uids)).delete(synchronize_session=False)
+            s.query(m.TravelerIdentity).filter(
+                m.TravelerIdentity.owner_id.in_(uids)
+                | m.TravelerIdentity.display_name.like("Tfx %")).delete(synchronize_session=False)
+            s.commit()
+
+    # ------------------------------------------------------------------ helpers
+    def _user(name, **kw):
+        with SessionLocal() as s:
+            t = m.TravelerIdentity(display_name=f"Tfx {name.title()}")
+            s.add(t)
+            s.flush()
+            u = m.User(username=f"tfx-{name}", email=f"{name}@example.test", auth_source="local",
+                       password_hash=authn.hash_password(PW), traveler_id=t.id, **kw)
+            s.add(u)
+            s.commit()
+            s.expunge(u)
+            return u
+
+    def _web(user, sure=True):
+        c = TestClient(app, follow_redirects=False)
+        c.cookies.set(settings.auth_cookie_name, authn.issue_web_token(user))
+        if sure:
+            r = c.post("/account/confirm", data={"password": PW, "next": "/trips/import"})
+            assert r.status_code == 303 and r.headers["location"] == "/trips/import"
+        return c
+
+    def _person(owner, name):
+        with SessionLocal() as s:
+            t = m.TravelerIdentity(display_name=name, kind="guest", owner_id=owner.id)
+            s.add(t)
+            s.commit()
+            return t.id
+
+    def _trip(owner, *, with_ids=(), items=(), **kw):
+        """A trip of `owner`'s. `items`: (type, values, extra columns)."""
+        with SessionLocal() as s:
+            t = m.Trip(**{"name": "Tfx Iceland", "start_date": "2027-05-01",
+                          "end_date": "2027-05-09", "owner_id": owner.id, **kw})
+            s.add(t)
+            s.flush()
+            for tid in (owner.traveler_id, *with_ids):
+                s.add(m.TripTraveler(trip_id=t.id, traveler_id=tid))
+            for atype, values, extra in items:
+                s.add(m.TripActivity(trip_id=t.id, type=atype, values=values,
+                                     **{"starts_at": values.get("when") or "", **extra}))
+            s.commit()
+            return t.id
+
+    def _make(user, trip_id, **ticked):
+        with SessionLocal() as s:
+            return trip_file.build(s, s.get(m.User, user.id), s.get(m.Trip, trip_id), **ticked)
+
+    def _open(data):
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        manifest = json.loads(zf.read("manifest.json"))
+        return manifest, json.loads(zf.read(manifest["files"][0]["path"]))
+
+    def _item(**kw):
+        return {"id": "a-1", "type": "dining", "cancelled_at": None, "cancel_reason": None,
+                "values": {"when": "2027-05-02T19:00", "name": "Kelp House"}, "geo": None,
+                "for": [], **kw}
+
+    def _doc(**kw):
+        return {"id": "t-1", "name": "Tfx Sent", "start_date": "2027-05-01",
+                "end_date": "2027-05-09", "cancelled_at": None, "cancel_reason": None,
+                "notes": None, "timeline": [_item()],
+                "travellers": [{"ref": "t1", "name": "Kenji Sato", "is_me": True},
+                               {"ref": "t2", "name": "Mum", "is_me": False}], **kw}
+
+    def _zip(doc=None, *, manifest=None, data=None, extra=(), path=None, method=zipfile.ZIP_DEFLATED):
+        """A trip file from another server, with anything about it changed."""
+        doc = _doc() if doc is None else doc
+        data = json.dumps(doc).encode() if data is None else data
+        path = path or f"trips/{doc['id']}.json"
+        head = {"format": "rundere-archive", "format_version": 1, "scope": "trip",
+                "server_version": "5.3.0", "server_id": OTHER_SERVER,
+                "exported_at": "2027-01-02T03:04:05Z", "made_by": "Kenji Sato",
+                "includes": {"notes": False, "booking_references": False},
+                "files": [{"path": path, "section": "trip", "bytes": len(data), "count": None,
+                           "sha256": hashlib.sha256(data).hexdigest()}], **(manifest or {})}
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", compression=method) as zf:
+            zf.writestr("manifest.json", json.dumps(head))
+            zf.writestr(path, data)
+            for name, body in extra:
+                zf.writestr(name, body)
+        return out.getvalue()
+
+    def _read(data, tmp_path):
+        p = tmp_path / "upload.zip"
+        p.write_bytes(data)
+        return trip_file.read(p)
+
+    def _upload(c, data):
+        return c.post("/trips/import", files={"file": ("whatever ../../x.zip", data)})
+
+    def _import(user, data, c=None, **form):
+        """Upload and confirm. Returns the new trip's id."""
+        c = c or _web(user)
+        r = _upload(c, data)
+        assert r.status_code == 303, r.text
+        r = c.post(r.headers["location"], data=form)
+        assert r.status_code == 303, r.text
+        return r.headers["location"].removeprefix("/trips/")
+
+    def _trips(user):
+        with SessionLocal() as s:
+            return s.query(m.Trip).filter_by(owner_id=user.id).count()
+
+    # ------------------------------------------------------------------ what leaves
+    def test_every_field_of_every_type_is_sorted():
+        """A new activity field stays off the file until someone decides when it
+        may be on it, and the schema and the importer know it."""
+        props = archive_read.schema("trip-file")["properties"]["timeline"]["items"]["properties"]
+        for t in all_types():
+            f = trip_file.FIELDS[t.key]
+            placed = [*f.always, *f.booking, *f.notes]
+            assert sorted(placed) == sorted(x["key"] for x in t.fields), t.key
+            assert set(placed) <= set(props["values"]["properties"]), t.key
+
+    def _full_trip(owner):
+        everything = []
+        for t in all_types():
+            values = {f["key"]: f"tfx-{t.key}-{f['key']}" for f in t.fields}
+            values |= {"when": "2027-05-02T10:00", "mapLink": "https://maps.google.com/maps?q=1,2",
+                       "sourceLink": f"https://booking.example.com/{t.key}?code=SECRET",
+                       "stray": "tfx-stray"}
+            if "endWhen" in {f["key"] for f in t.fields}:
+                values["endWhen"] = "2027-05-02T12:00"
+            else:
+                values.pop("endWhen", None)
+            everything.append((t.key, values, {}))
+        return _trip(owner, notes="tfx-trip-notes", theme="desert", expense_currency="ISK",
+                     items=everything)
+
+    def test_notes_and_booking_references_only_when_ticked():
+        ana = _user("ana")
+        tid = _full_trip(ana)
+        plain = _make(ana, tid)
+        manifest, doc = _open(plain)
+        text = json.dumps(doc)
+        for hidden in ("SECRET", "confirmation", "-seat", "-cabin", "notes\"", "tfx-note-",
+                       "tfx-trip-notes", "tfx-stray", "desert", "ISK"):
+            if hidden == "notes\"":
+                assert doc["notes"] is None and '"notes": "' not in text
+            else:
+                assert hidden not in text, hidden
+        assert "note" not in {i["type"] for i in doc["timeline"]}
+        assert manifest["includes"] == {"notes": False, "booking_references": False}
+
+        _, doc = _open(_make(ana, tid, booking=True))
+        text = json.dumps(doc)
+        assert "tfx-event-seat" in text and "tfx-cruise-cabin" in text and "SECRET" in text
+        assert "tfx-dining-notes" not in text and "tfx-note-" not in text
+        _, doc = _open(_make(ana, tid, notes=True))
+        text = json.dumps(doc)
+        assert "tfx-dining-notes" in text and "tfx-note-text" in text and "tfx-trip-notes" in text
+        assert "SECRET" not in text and "tfx-event-seat" not in text
+        assert "tfx-stray" not in json.dumps(_open(_make(ana, tid, notes=True, booking=True))[1])
+
+    def test_a_map_field_holding_another_link_counts_as_a_booking_reference():
+        ana = _user("ana")
+        tid = _trip(ana, items=[("tour", {"when": "2027-05-02", "name": "Whales",
+                                          "mapLink": "https://tickets.example.com/SECRET"}, {})])
+        assert "SECRET" not in json.dumps(_open(_make(ana, tid))[1])
+
+    def test_the_file_names_people_and_nobodys_account():
+        ana, ben = _user("ana"), _user("ben")
+        mum = _person(ana, "Tfx Mum")
+        tid = _trip(ana, with_ids=(ben.traveler_id, mum), items=[
+            ("lodging", {"when": "2027-05-01", "name": "Kelp House"}, {"geo": PIN})])
+        data = _make(ana, tid, notes=True, booking=True)
+        manifest, doc = _open(data)
+        assert manifest["made_by"] == "Tfx Ana"
+        assert [(p["name"], p["is_me"]) for p in doc["travellers"]] == [
+            ("Tfx Ana", True), ("Tfx Ben", False), ("Tfx Mum", False)]
+        text = json.dumps([manifest, doc])
+        for private in (ana.id, ben.id, ana.username, ben.username, "example.test",
+                        "digest-of-values", "proposed"):
+            assert private not in text, private
+        with SessionLocal() as s:                          # no name to give: none is made up
+            s.query(m.User).filter_by(id=ana.id).update({"traveler_id": None})
+            s.commit()
+        manifest, _ = _open(_make(ana, tid))
+        assert manifest["made_by"] is None
+
+    def test_proposals_stay_home():
+        """D-252: what a view-only guest wouldn't see isn't in the file."""
+        ana = _user("ana")
+        tid = _trip(ana, items=[
+            ("dining", {"name": "Only an idea"}, {"proposed_start": "2027-05-03T20:00"}),
+            ("tour", {"name": "Undated"}, {}),
+            ("dining", {"when": "2027-05-02T19:00", "name": "Firm"},
+             {"proposed_start": "2027-05-04T21:30"})])
+        _, doc = _open(_make(ana, tid, notes=True, booking=True))
+        assert [i["values"]["name"] for i in doc["timeline"]] == ["Firm"]
+        assert "2027-05-04" not in json.dumps(doc)
+
+    def test_files_match_their_schemas_and_checksums():
+        ana = _user("ana")
+        data = _make(ana, _full_trip(ana), notes=True, booking=True)
+        manifest, doc = _open(data)
+        jsonschema.validate(manifest, archive_read.schema("trip-manifest"))
+        jsonschema.validate(doc, archive_read.schema("trip-file"))
+        raw = zipfile.ZipFile(io.BytesIO(data)).read(manifest["files"][0]["path"])
+        assert hashlib.sha256(raw).hexdigest() == manifest["files"][0]["sha256"]
+
+    def test_only_the_owner_downloads_it():
+        ana, ben, cy = _user("ana"), _user("ben"), _user("cy")
+        root = _user("root", is_admin=True)
+        tid = _trip(ana, with_ids=(ben.traveler_id,), name="Tfx Ísland / ../x\"")
+        with SessionLocal() as s:
+            s.add(m.TripMember(trip_id=tid, user_id=cy.id))
+            s.commit()
+        url = f"/trips/{tid}/trip-file"
+        r = _web(ana, sure=False).post(url, data={"notes": "1"})
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+        assert re.fullmatch(r'attachment; filename="rundere-trip-Tfx-sland[-.x]+-\d{8}\.zip"; '
+                            r"filename\*=UTF-8''rundere-trip-Tfx-%C3%8Dsland[-.x]+-\d{8}\.zip",
+                            r.headers["content-disposition"]), r.headers["content-disposition"]
+        assert _open(r.content)[0]["includes"] == {"notes": True, "booking_references": False}
+        assert _web(ben, sure=False).post(url).status_code == 403          # travels on it
+        assert _web(cy, sure=False).post(url).status_code == 403           # views it
+        assert _web(_user("dee"), sure=False).post(url).status_code == 404
+        assert _web(root, sure=False).post(url).status_code == 404         # an admin is a stranger
+        with SessionLocal() as s:
+            s.get(m.Trip, tid).owner_id = None
+            s.commit()
+        assert _web(root, sure=False).post(url).status_code == 403         # nobody's trip
+        with SessionLocal() as s:
+            s.get(m.Trip, tid).owner_id = ana.id
+            s.commit()
+        page = _web(ana, sure=False).get(f"/trips/{tid}").text
+        assert f'action="{url}"' in page
+        assert 'name="notes" value="1">' in page and 'name="booking" value="1">' in page   # off
+        assert url not in _web(ben, sure=False).get(f"/trips/{tid}").text
+
+    # ------------------------------------------------------------------ there and back
+    def test_export_import_export_again_changes_only_ids():
+        ana, ben = _user("ana"), _user("ben")
+        mum = _person(ana, "Mum")
+        when = datetime(2027, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+        route = {**PIN, "points": [{**PIN["points"][0], "role": r} for r in ("from", "to")],
+                 "route": {"polyline": "_izlhA~rlgdF_{geC~ywl@", "distance_km": 12.5,
+                           "duration_minutes": 14, "provider": "osrm"}}
+        tid = _trip(ana, with_ids=(mum,), notes="Pack light", items=[
+            ("lodging", {"when": "2027-05-01", "endWhen": "2027-05-03", "name": "Kelp House",
+                         "confirmation": "KH-1"}, {"geo": PIN}),
+            ("drive", {"when": "2027-05-04T09:00", "from": "A", "to": "B"}, {"geo": route}),
+            ("tour", {"when": "2027-05-05T09:00", "name": "Whales"},
+             {"cancelled_at": when, "cancel_reason": "Too windy", "cancelled_by": ana.id}),
+            ("note", {"title": "Door", "text": "Blue one"}, {})],
+            cancelled_at=when, cancel_reason="Moved to June", cancelled_by=ana.id)
+        with SessionLocal() as s:
+            tour = s.query(m.TripActivity).filter_by(trip_id=tid, type="tour").one()
+            s.add(m.TripActivityTraveler(activity_id=tour.id, traveler_id=mum))
+            s.commit()
+        sent = _make(ana, tid, notes=True, booking=True)
+
+        new = _import(ben, sent)
+        with SessionLocal() as s:
+            t = s.get(m.Trip, new)
+            assert (t.owner_id, t.source, t.cancelled_by) == (ben.id, "import", None)
+            stay = s.query(m.TripActivity).filter_by(trip_id=new, type="lodging").one()
+            from app.trips import geo
+            assert geo._reusable(stay.geo, geo.fingerprint("lodging", stay.values))   # no lookup
+            assert not s.query(m.TripActivity.id).filter(
+                m.TripActivity.trip_id == new, m.TripActivity.source_item_key.isnot(None)).all()
+            # Ben said he isn't on it, so he isn't; nobody on it has a login.
+            on_it = {i.traveler_id for i in s.query(m.TripTraveler).filter_by(trip_id=new)}
+            people = s.query(m.TravelerIdentity).filter(m.TravelerIdentity.id.in_(on_it)).all()
+            assert {(p.display_name, p.owner_id, p.generic, p.kind) for p in people} == {
+                ("Tfx Ana", ben.id, True, "guest"), ("Mum", ben.id, True, "guest")}
+            assert not s.query(m.User).filter(m.User.traveler_id.in_(on_it)).count()
+
+        def bare(data):
+            _, doc = _open(data)
+            names = {p["ref"]: p["name"] for p in doc["travellers"]}
+            doc["travellers"] = sorted(names.values())
+            for item in doc["timeline"]:
+                item["for"] = [names[r] for r in item["for"]]
+                del item["id"]
+            doc["timeline"].sort(key=json.dumps)
+            return {k: v for k, v in doc.items() if k != "id"}
+        assert bare(_make(ben, new, notes=True, booking=True)) == bare(sent)
+        assert _trips(ana) == 1                            # the sender's trip is untouched
+
+    def test_importing_twice_adds_nothing_and_says_so():
+        ben = _user("ben")
+        c = _web(ben)
+        new = _import(ben, _zip(), c)
+        r = _upload(c, _zip())
+        page = c.get(r.headers["location"]).text
+        assert "You already have this trip" in page and f'href="/trips/{new}"' in page
+        assert "Import this trip" not in page
+        again = c.post(r.headers["location"])              # pressed anyway, from an old page
+        assert again.headers["location"] == r.headers["location"]
+        assert _trips(ben) == 1
+        with SessionLocal() as s:
+            assert s.query(m.TripActivity).filter_by(trip_id=new).count() == 1
+            assert s.query(m.TravelerIdentity).filter_by(owner_id=ben.id).count() == 2
+
+    def test_a_trip_deleted_since_comes_back_only_if_asked():
+        ben = _user("ben")
+        c = _web(ben)
+        new = _import(ben, _zip(), c)
+        assert c.post(f"/trips/{new}/delete").status_code == 200
+        r = _upload(c, _zip())
+        assert "deleted it since" in c.get(r.headers["location"]).text
+        assert c.post(r.headers["location"]).headers["location"] == r.headers["location"]
+        assert _trips(ben) == 0
+        back = c.post(r.headers["location"], data={"again": "1", "with-t2": "mine"})
+        assert _trips(ben) == 1
+        r = _upload(c, _zip())                             # and it is known again
+        assert back.headers["location"] in c.get(r.headers["location"]).text
+
+    def test_the_owners_own_file_on_the_same_server_is_the_trip_they_have():
+        ana = _user("ana")
+        tid = _trip(ana)
+        c = _web(ana)
+        page = c.get(_upload(c, _make(ana, tid)).headers["location"]).text
+        assert "You already have this trip" in page and f'href="/trips/{tid}"' in page
+
+    def test_an_import_says_nothing_about_someone_elses_trip():
+        """The same file for a person the trip isn't shared with is just a file."""
+        ana, ben = _user("ana"), _user("ben")
+        tid = _trip(ana)
+        sent = _make(ana, tid)
+        c = _web(ben)
+        page = c.get(_upload(c, sent).headers["location"]).text
+        assert "already" not in page and tid not in page
+        new = _import(ben, sent, c)
+        assert _web(ana, sure=False).get(f"/trips/{new}").status_code == 404
+        assert _web(_user("root", is_admin=True), sure=False).get(f"/trips/{new}").status_code == 404
+
+    # ------------------------------------------------------------------ people
+    def _on(trip_id):
+        with SessionLocal() as s:
+            ids = [t.traveler_id for t in s.query(m.TripTraveler).filter_by(trip_id=trip_id)]
+            return {t.display_name: t.id for t in s.query(m.TravelerIdentity)
+                    .filter(m.TravelerIdentity.id.in_(ids))}
+
+    def test_the_sender_is_not_the_importer_and_people_are_matched_only_when_asked():
+        ben = _user("ben")
+        mine = _person(ben, "Mum")
+        doc = _doc(timeline=[_item(**{"for": ["t1"]})])
+        c = _web(ben)
+        where = _upload(c, _zip(doc)).headers["location"]
+        page = c.get(where).text
+        assert "Kenji Sato (made the file)" in page and 'name="with-t2"' in page
+        assert 'name="with-t1"' not in page
+        assert not re.search(r'<option value="t\d" selected', page)
+        on = _on(_import(ben, _zip(doc), c))
+        assert set(on) == {"Kenji Sato", "Mum (2)"} and mine not in on.values()
+
+        doc["id"] = "t-2"
+        new = _import(ben, _zip(doc), c, me="t1", **{"with-t2": "mine"})
+        assert _on(new) == {"Tfx Ben": ben.traveler_id, "Mum": mine}
+        with SessionLocal() as s:
+            act = s.query(m.TripActivity).filter_by(trip_id=new).one()
+            assert [r.traveler_id for r in s.query(m.TripActivityTraveler)
+                    .filter_by(activity_id=act.id)] == [ben.traveler_id]
+
+    def test_a_name_never_reaches_someone_with_a_login():
+        """Being on the roster opens a trip to a login (D-199), so a file, even
+        with the box forged, can't put one there."""
+        ana, ben = _user("ana"), _user("ben")
+        with SessionLocal() as s:                          # Ben made Ana's person; she signed up
+            s.get(m.TravelerIdentity, ana.traveler_id).owner_id = ben.id
+            s.commit()
+        doc = _doc(travellers=[{"ref": "t1", "name": "Tfx Ana", "is_me": True}])
+        c = _web(ben)
+        assert 'name="with-t1"' not in c.get(_upload(c, _zip(doc)).headers["location"]).text
+        new = _import(ben, _zip(doc), c, **{"with-t1": "mine"})
+        assert _on(new).keys() == {"Tfx Ana (2)"}
+        assert _web(ana, sure=False).get(f"/trips/{new}").status_code == 404
+
+    def test_two_of_the_same_name_stay_two_people():
+        ben = _user("ben")
+        mum = _person(ben, "Mum")
+        doc = _doc(travellers=[{"ref": f"t{n}", "name": "Mum", "is_me": False} for n in (1, 2)])
+        on = _on(_import(ben, _zip(doc), **{"with-t1": "mine", "with-t2": "mine"}))
+        assert on.keys() == {"Mum", "Mum (2)"} and on["Mum"] == mum
+
+    # ------------------------------------------------------------------ the pages
+    def test_the_preview_shows_what_comes_and_what_doesnt():
+        ben = _user("ben")
+        doc = _doc(name="Tfx <script>alert(1)</script>", timeline=[
+            _item(), _item(id="a-2", cancelled_at="2027-01-01T00:00:00Z"),
+            _item(id="a-3", type="submarine"),
+            _item(id="a-4", type="flight", values={"when": "2027-05-01T08:00"})])
+        c = _web(ben)
+        page = c.get(_upload(c, _zip(doc, manifest={"made_by": "<b>Kenji</b>"})).headers["location"]).text
+        assert "<script>alert" not in page and "<b>Kenji" not in page and "&lt;b&gt;Kenji" in page
+        for line in ("Restaurant: 2", "Flight: 1", "1 of these is cancelled", "May 1, 2027",
+                     "1 timeline item of a kind", "Notes: the sender didn"):
+            assert line in page, line
+        assert _trips(ben) == 0                            # looking writes nothing
+
+    def test_importing_asks_who_you_are_and_needs_the_web():
+        ben = _user("ben")
+        c = _web(ben, sure=False)
+        for r in (c.get("/trips/import"), _upload(c, _zip())):
+            assert r.headers["location"] == "/account/confirm?next=%2Ftrips%2Fimport"
+        assert not list(Path(settings.export_dir).glob("*/*"))       # nothing was kept
+        assert 'href="/trips">Cancel' in c.get("/account/confirm?next=/trips/import").text
+        token = authn.issue_access_token(ben) if hasattr(authn, "issue_access_token") else "x"
+        bearer = TestClient(app, follow_redirects=False, headers={"authorization": f"Bearer {token}"})
+        assert bearer.get("/trips/import").status_code in (303, 403)
+        assert 'href="/trips/import"' in _web(ben).get("/trips").text
+
+    def test_an_upload_belongs_to_one_person():
+        ben, cy = _user("ben"), _user("cy", is_admin=True)
+        c, other = _web(ben), _web(cy)
+        where = _upload(c, _zip()).headers["location"]
+        assert other.get(where).status_code == 404
+        assert other.post(where).status_code == 404
+        other.post(where + "/cancel")
+        assert c.get(where).status_code == 200
+        for odd in ("x", "import-trip-", "*"):
+            assert c.get(f"/trips/import/{odd}").status_code in (404, 303), odd
+        newer = _upload(c, _zip()).headers["location"]     # one at a time
+        assert c.get(where).status_code == 404 and c.get(newer).status_code == 200
+        assert f'href="{newer}"' in c.get("/trips/import").text
+        c.post(newer + "/cancel")
+        assert c.post(newer).status_code == 404 and _trips(ben) == 0
+
+    def test_the_upload_is_removed_after_the_import_when_it_expires_and_with_the_account():
+        ben = _user("ben")
+        c = _web(ben)
+        folder = Path(settings.export_dir) / ben.id
+        _import(ben, _zip(), c)
+        assert list(folder.iterdir()) == []
+        where = _upload(c, _zip()).headers["location"]
+        (kept,) = folder.iterdir()
+        assert kept.stat().st_mode & 0o077 == 0
+        old = time.time() - import_store.TTL - 5
+        os.utime(kept, (old, old))
+        assert c.get(where).status_code == 404
+        retention.run(SessionLocal, mailbox=False)
+        assert not kept.exists()
+        _upload(c, _zip())
+        with SessionLocal() as s:
+            res = account_purge.purge(s, ben.id)
+            s.commit()
+        account_purge.remove_files(res)
+        assert not folder.exists()
+
+    def test_a_failed_import_leaves_nothing_behind(monkeypatch):
+        ben = _user("ben")
+        c = TestClient(app, follow_redirects=False, raise_server_exceptions=False)
+        c.cookies.update(_web(ben).cookies)
+        where = _upload(c, _zip()).headers["location"]
+        real = trip_file._remember
+        monkeypatch.setattr(trip_file, "_remember", lambda *a: 1 / 0)
+        assert c.post(where).status_code == 500
+        with SessionLocal() as s:
+            assert not s.query(m.Trip).filter_by(owner_id=ben.id).count()
+            assert not s.query(m.TravelerIdentity).filter_by(owner_id=ben.id).count()
+        monkeypatch.setattr(trip_file, "_remember", real)
+        assert c.post(where).status_code == 303 and _trips(ben) == 1        # it can be retried
+
+    def test_nothing_is_looked_up_or_sent(monkeypatch):
+        import socket
+        ben = _user("ben")
+        c = _web(ben)
+        monkeypatch.setattr(settings, "photon_url", "http://photon.test")
+
+        def no_network(*a, **k):
+            raise AssertionError("an import opened a connection")
+        doc = _doc(timeline=[_item(values={"when": "2027-05-02", "address": "Kelp Lane 4",
+                                           "mapLink": "https://maps.app.goo.gl/abc"})])
+        monkeypatch.setattr(socket, "getaddrinfo", no_network)
+        monkeypatch.setattr(socket, "create_connection", no_network)
+        _import(ben, _zip(doc), c)
+
+    def test_the_upload_has_its_own_size_limit(monkeypatch):
+        ben = _user("ben")
+        c = _web(ben)
+        monkeypatch.setattr(settings, "max_request_mb", 1)
+        monkeypatch.setattr(settings, "import_max_mb", 3)
+        big = b"x" * (2 * 1024 * 1024)
+        assert "isn't a file from" in _upload(c, big).text.replace("&#39;", "'")     # past the 1 MB
+        monkeypatch.setattr(settings, "import_max_mb", 1)
+        r = _upload(c, big[:-1024])                        # under the cap on the request
+        assert r.status_code == 413 and "larger than 1 MB" in r.text
+        assert _upload(c, big * 2).status_code == 413      # over it
+        assert not list(Path(settings.export_dir).glob("*/*"))
+
+    def test_a_demo_server_has_neither(monkeypatch):
+        ana = _user("ana")
+        tid = _trip(ana)
+        c = _web(ana)
+        monkeypatch.setattr(settings, "demo_mode", True)
+        assert demo.enabled()
+        assert c.get("/trips/import").status_code == 404
+        assert _upload(c, _zip()).status_code == 404
+        assert c.post(f"/trips/{tid}/trip-file").status_code == 403
+        assert "trip-file" not in c.get(f"/trips/{tid}").text
+        assert "/trips/import" not in c.get("/trips").text
+
+    # ------------------------------------------------------------------ hostile files (§7.7)
+    def _raw(depth):
+        return b'{"id": ' + b"[" * depth + b"]" * depth + b"}"
+
+    def _bad_files():
+        good = _doc()
+        poly = {"points": [], "complete": True, "route": {
+            "polyline": "~" * 50_000, "distance_km": 1, "duration_minutes": 1, "provider": "osrm"}}
+        pin = {"role": "place", "label": "x", "lat": 1, "lon": 1, "source": "link",
+               "address": None}
+        docs = {
+            "missing field": {k: v for k, v in good.items() if k != "start_date"},
+            "no such day": _doc(start_date="2027-02-30"),
+            "no such time": _doc(timeline=[_item(values={"when": "2027-05-02T25:00"})]),
+            "no such cancellation": _doc(cancelled_at="2027-13-01T00:00:00Z"),
+            "blank name": _doc(name="   "),
+            "long name": _doc(name="x" * 201),
+            "unknown person": _doc(timeline=[_item(**{"for": ["t9"]})]),
+            "one ref, two people": _doc(travellers=[good["travellers"][0]] * 2),
+            "two senders": _doc(travellers=[{**p, "is_me": True} for p in good["travellers"]]),
+            "one id, two items": _doc(timeline=[_item(), _item()]),
+            "script link": _doc(timeline=[_item(values={"mapLink": "javascript:alert(1)"})]),
+            "script source": _doc(timeline=[_item(values={"sourceLink": " JavaScript:alert(1)"})]),
+            "file source": _doc(timeline=[_item(values={"sourceLink": "file:///etc/passwd"})]),
+            "off the globe": _doc(timeline=[_item(geo={
+                "points": [{**pin, "lat": 91}], "route": None, "complete": True})]),
+            "endless road": _doc(timeline=[_item(geo=poly)]),
+            "half a road": _doc(timeline=[_item(geo={**poly, "route": {
+                **poly["route"], "polyline": "_izlhA"}})]),
+            "values not text": _doc(timeline=[_item(values={"name": {"a": 1}})]),
+            "NUL": _doc(name="a\x00b"),
+            "half a character": _doc(name="a\ud800b"),
+        }
+        out = {k: _zip(d) for k, d in docs.items()}
+        data = json.dumps(good).encode()
+        line = json.loads(zipfile.ZipFile(io.BytesIO(_zip())).read("manifest.json"))["files"][0]
+        out |= {
+            "not a zip": b"PK not really",
+            "empty": b"",
+            "wrong checksum": _zip(manifest={"files": [{**line, "sha256": "0" * 64}]}),
+            "wrong size": _zip(manifest={"files": [{**line, "bytes": len(data) + 1}]}),
+            "understated size": _zip(manifest={"files": [{**line, "bytes": 5}]}),
+            "listed twice": _zip(manifest={"files": [line, line]}),
+            "not listed": _zip(extra=[("trips/t-2.json", data)]),
+            "listed, not there": _zip(manifest={"files": [line, {**line, "path": "trips/t-2.json"}]}),
+            "no trip": _zip(manifest={"files": []}),
+            "another trip's path": _zip(path="trips/t-2.json"),
+            "climbing path": _zip(extra=[("../../evil.json", b"x")]),
+            "absolute path": _zip(extra=[("/etc/evil", b"x")]),
+            "windows path": _zip(extra=[("..\\evil", b"x")]),
+            "bzip2": _zip(method=zipfile.ZIP_BZIP2),
+            "deep": _zip(data=_raw(60)),
+            "very deep": _zip(data=_raw(200_000)),
+            "infinite": _zip(data=data.replace(b'"t-1"', b"1e999")),
+            "NaN": _zip(data=data.replace(b'"t-1"', b"NaN")),
+            "repeated key": _zip(data=data.replace(b'{"id": "t-1"', b'{"id": "t-0", "id": "t-1"')),
+            "not UTF-8": _zip(data=data.replace(b"Sent", b"\xff\xfe")),
+            "wrong format": _zip(manifest={"format": "something-else"}),
+            "older than the first": _zip(manifest={"format_version": 0}),
+            "made up server": _zip(manifest={"server_id": "x" * 65}),
+        }
+        return out
+
+    BAD = _bad_files()
+
+    @pytest.mark.parametrize("what", BAD)
+    def test_a_bad_file_is_refused_before_anything_is_written(what):
+        ben = _user("ben")
+        began = time.monotonic()
+        r = _upload(_web(ben), BAD[what])
+        assert r.status_code == 400 and 'role="alert"' in r.text
+        assert time.monotonic() - began < 5
+        assert _trips(ben) == 0
+        assert not list(Path(settings.export_dir).glob("*/*"))
+
+    def test_two_entries_of_one_name_are_refused(tmp_path):
+        with pytest.warns(UserWarning):
+            data = _zip(extra=[("trips/t-1.json", b"{}")])
+        with pytest.raises(BadArchive):
+            _read(data, tmp_path)
+        # zipfile hides what follows a NUL in a name, so these read as the same.
+        swapped = _zip(extra=[("trips/t-1.jsonX", b"{}")]).replace(
+            b"trips/t-1.jsonX", b"trips/t-1.json\x00")
+        with pytest.raises(BadArchive):
+            _read(swapped, tmp_path)
+
+    def test_an_encrypted_entry_is_refused(tmp_path):
+        data = bytearray(_zip())
+        at = data.find(b"PK\x01\x02")
+        while at >= 0:
+            data[at + 8] |= 1
+            at = data.find(b"PK\x01\x02", at + 1)
+        with pytest.raises(BadArchive):
+            _read(bytes(data), tmp_path)
+
+    def test_a_bomb_stops_at_the_limit(tmp_path):
+        """Counted as it unpacks: what the zip says about itself is not asked."""
+        bomb = _zip(data=b" " * (40 * 1024 * 1024))
+        assert len(bomb) < 100_000
+        # Say it is tiny, in the entry and the directory both.
+        real = (40 * 1024 * 1024).to_bytes(4, "little")
+        for data in (bomb, bomb.replace(real, (10).to_bytes(4, "little"))):
+            with pytest.raises(BadArchive):
+                _read(data, tmp_path)
+
+    def _reader(tmp_path, data, **limits):
+        p = tmp_path / "limits.zip"
+        p.write_bytes(data)
+        return archive_read.Reader(p, known=lambda n: n.startswith("trips/"), scope="trip",
+                                   manifest_schema="trip-manifest", limits=Limits(**limits))
+
+    def test_each_limit_of_the_reader(tmp_path):
+        """The shared reader (also for the account import), limit by limit."""
+        data = _zip(extra=[(f"other/{n}", b"x" * 50) for n in range(20)])
+        with _reader(tmp_path, data) as r:
+            assert r.unknown == 20 and list(r.files) == ["trips/t-1.json"]
+        for tight in ({"max_entries": 21}, {"max_unpacked": 700}, {"max_manifest": 100},
+                      {"max_ratio": 0, "ratio_floor": 700}):
+            with pytest.raises(BadArchive, match="more than"):
+                with _reader(tmp_path, data, **tight):
+                    pass
+        for tight in ({"max_json": 100}, {"max_values": 15}):
+            with pytest.raises(BadArchive, match="more than"):
+                with _reader(tmp_path, data, max_manifest=10**6, **tight) as r:
+                    r.json("trips/t-1.json", "trip-file")
+
+    def test_many_entries_are_refused_without_loading_them(tmp_path, monkeypatch):
+        data = _zip(extra=[(f"o/{n}", b"") for n in range(300)])
+        monkeypatch.setattr(archive_read.zipfile, "ZipFile",
+                            lambda *a, **k: pytest.fail("the directory was loaded"))
+        with pytest.raises(BadArchive):
+            with _reader(tmp_path, data, max_entries=200):
+                pass
+
+    def test_a_newer_format_names_the_release_to_update_to(tmp_path):
+        newer = {"format_version": 2, "server_version": "6.1.0", "surprise": True}
+        with pytest.raises(BadArchive, match="Update this server to 6.1.0 or later"):
+            _read(_zip(manifest=newer), tmp_path)
+        with pytest.raises(BadArchive, match="the latest release") as why:
+            _read(_zip(manifest={**newer, "server_version": "<b>visit evil.example</b>"}), tmp_path)
+        assert "evil" not in str(why.value)
+
+    def test_what_a_newer_server_added_is_ignored(tmp_path):
+        """§2.3: adding a field or a file keeps the version, so it isn't an error,
+        and it never reaches the database."""
+        doc = _doc(owner_id="someone", role="admin", timeline=[
+            _item(owner="x", values={"name": "Kelp House", "hologram": "1", "cabin": "9"})])
+        head = json.loads(zipfile.ZipFile(io.BytesIO(_zip(doc))).read("manifest.json"))
+        files = head["files"] + [{"path": "photos.json", "section": "photos", "sha256": "0" * 64,
+                                  "bytes": 2, "count": 1}]
+        tf = _read(_zip(copy.deepcopy(doc), manifest={"files": files},
+                        extra=[("photos.json", b"{}")]), tmp_path)
+        assert tf.trip["timeline"][0]["values"] == {"name": "Kelp House"}
+        assert not {"owner_id", "role"} & set(tf.trip)
+        assert tf.unknown == 6              # one file, four unknown fields, a cabin at dinner
+
+    def test_a_whole_accounts_archive_is_not_a_trip_file(tmp_path):
+        ana = _user("ana")
+        p = tmp_path / "whole.zip"
+        with SessionLocal() as s:
+            archive.build(s, s.get(m.User, ana.id), p)
+        with pytest.raises(BadArchive, match="whole account"):
+            trip_file.read(p)

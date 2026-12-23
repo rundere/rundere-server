@@ -1,0 +1,424 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "trips/<trip id>.json in a trip file",
+  "description": "Run·dere trip file, format 1 (SPEC-13 §7.6, D-276): the part of the archive's trip format one person may hand to another. Strict: adding a field means editing this schema in the same change (§2.3). An importer drops what it doesn't know before it checks.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "start_date",
+    "end_date",
+    "cancelled_at",
+    "cancel_reason",
+    "notes",
+    "travellers",
+    "timeline"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "start_date": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "end_date": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "cancelled_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+    },
+    "cancel_reason": {
+      "description": "Only when the sender included notes.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 300
+    },
+    "notes": {
+      "description": "Only when the sender included notes.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 20000
+    },
+    "travellers": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ref",
+          "name",
+          "is_me"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "pattern": "^t\\d{1,4}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "is_me": {
+            "type": "boolean",
+            "description": "The person who made the file."
+          }
+        }
+      }
+    },
+    "timeline": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "type",
+          "cancelled_at",
+          "cancel_reason",
+          "values",
+          "geo",
+          "for"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "type": {
+            "type": "string",
+            "pattern": "^[A-Za-z]{1,24}$"
+          },
+          "cancelled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+          },
+          "cancel_reason": {
+            "description": "Only when the sender included notes.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 300
+          },
+          "values": {
+            "description": "Every field any activity type has. Which of them a type may carry is app/trip_file.py's allow-list.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "when": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}(:\\d{2})?(Z|[+-]\\d{2}:\\d{2})?)?$"
+              },
+              "endWhen": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}(:\\d{2})?(Z|[+-]\\d{2}:\\d{2})?)?$"
+              },
+              "airline": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "flightNumber": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "from": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "to": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "confirmation": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "mapLink": {
+                "type": "string",
+                "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://",
+                "maxLength": 20000
+              },
+              "sourceLink": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "notes": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "operator": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "trainNumber": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "route": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "distance": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "company": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "pickupLocation": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "dropoffLocation": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "type": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "duration": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "provider": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "location": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "venue": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "seat": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "partySize": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "vessel": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "departurePort": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "arrivalPort": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "cabin": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              }
+            }
+          },
+          "geo": {
+            "description": "Where it is (app/trips/geo.py), without the bookkeeping.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "points",
+              "route",
+              "complete"
+            ],
+            "properties": {
+              "points": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "role",
+                    "label",
+                    "lat",
+                    "lon",
+                    "source",
+                    "address"
+                  ],
+                  "properties": {
+                    "role": {
+                      "enum": [
+                        "from",
+                        "to",
+                        "via",
+                        "place"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 1000
+                    },
+                    "lat": {
+                      "type": "number",
+                      "minimum": -90,
+                      "maximum": 90
+                    },
+                    "lon": {
+                      "type": "number",
+                      "minimum": -180,
+                      "maximum": 180
+                    },
+                    "source": {
+                      "type": "string",
+                      "pattern": "^[a-z]{1,16}$"
+                    },
+                    "address": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "maxLength": 1000
+                    }
+                  }
+                }
+              },
+              "route": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": false,
+                "required": [
+                  "polyline",
+                  "distance_km",
+                  "duration_minutes",
+                  "provider"
+                ],
+                "properties": {
+                  "polyline": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 1000000
+                  },
+                  "distance_km": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 100000
+                  },
+                  "duration_minutes": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 1000000
+                  },
+                  "provider": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[a-z]{1,16}$"
+                  }
+                }
+              },
+              "complete": {
+                "type": "boolean"
+              }
+            }
+          },
+          "for": {
+            "description": "Refs of the travellers it is for. Empty = everyone.",
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "string",
+              "pattern": "^t\\d{1,4}$"
+            }
+          }
+        }
+      }
+    }
+  }
+}
