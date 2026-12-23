@@ -63,7 +63,11 @@ cuisines to avoid, allergies, budget, interests, their own notes and what they
 hid as "not my thing", and how to apply them; if it's blank, ask them first.
 On a trip with others, plan for the group: get_trip's `trip_preferences` is
 everyone's constraints combined with nobody named (null when the user can only
-view the trip); honour every one of them, and never guess whose each is.
+view the trip); honour every one of them, and never guess whose each is. Its
+`not_included` names travellers whose preferences you don't have. Never assume
+they have no allergies or other needs: say they aren't included and suggest the
+user asks them. Only the person can agree to be included, in Run·dere itself;
+you can't do it for anyone, the user included, and never guess why.
 Use save_research to keep research on the user's Discover tab — in your own
 "research" section or updating a topic such as visa; it lands as a draft they
 review, and locked findings are theirs to keep. For Food & Drink or Events &
@@ -151,7 +155,8 @@ def get_trip(trip_id: TripId) -> dict[str, Any]:
     and Events findings (`discovery_items`, each tied to its finding by
     `finding_id`), the packing list, linked captures, and `trip_preferences`
     (everyone's constraints combined, nobody named; editors only, else null:
-    plan for the group with it). `trip.my_role` says
+    plan for the group with it; its `not_included` names who it leaves out,
+    so never assume they have no allergies or other needs). `trip.my_role` says
     what the user may do here (viewer = read-only); each traveller has
     `has_account` (true = has a Run·dere login, false = a guest on the roster).
     A finding with an `attribution` (Open-Meteo weather) must be credited with
@@ -233,8 +238,13 @@ def add_trip_traveler(trip_id: TripId,
                       ) -> dict[str, Any]:
     """Put someone on the trip: pass traveler_id OR name, not both. Safe to
     repeat. Someone added who has a Run·dere login can see and edit the trip,
-    so only add who the user asked for. Needs edit access. Returns the roster."""
-    return _run(api_v1.api_add_trip_traveler, trip_id=trip_id,
+    so only add who the user asked for. Anyone added who has a login, the user
+    included, is asked in Run·dere whether their preferences count on the trip;
+    until they say yes they are in `trip_preferences.not_included`. Needs edit
+    access. Returns the roster."""
+    # D-289: no `by`. A tool can't say yes for the user, or undo their no by
+    # taking them off and adding them again.
+    return _run(api_v1.roster_add, trip_id=trip_id,
                 body=api_v1.RosterAddIn(traveler_id=traveler_id, name=name))
 
 

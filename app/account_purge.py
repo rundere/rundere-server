@@ -419,6 +419,8 @@ def _traveller(session: Session, tid: int | None, doomed_guests: set[int],
             row.aliases = []
             row.airtrail_user_id = None
             row.nationality = row.base_currency = row.timezone = row.notes = None
+            from app.trips import who
+            who.forget_answers(session, tid)       # D-289: their answers were theirs
             res.traveller = "guest"
         elif row is not None:
             session.delete(row)

@@ -42,6 +42,7 @@ from app.config import settings
 from app.db import get_session
 from app.email import deliver, email_configured, send_email, smtp_summary
 from app.models import AccountEvent, TravelerIdentity, User
+from app.trips import who
 
 log = logging.getLogger("rundere.accounts")
 router = APIRouter()
@@ -910,12 +911,14 @@ def users_link_traveler(user_id: str, traveler_id: str = Form("none"),
     user = _u(session, user_id)
     if user is None:
         return RedirectResponse("/users?err=No+such+user", status_code=303)
+    before = user.traveler_id
     try:
         user.traveler_id = authn.resolve_traveler(session, traveler_id=traveler_id,
                                                   new_name=new_traveler,
                                                   reuse_existing=True)  # admin: as picking it
     except authn.PlaceholderGuest as e:                      # D-249: promote them first
         return RedirectResponse(f"/users?err={quote_plus(str(e))}", status_code=303)
+    who.relinked(session, before, user.traveler_id)                 # D-289
     user.requested_traveler_id = user.link_requested_at = None     # D-250: answered
     _audit(session, user, admin, "traveller_linked", str(user.traveler_id or ""))
     session.commit()
@@ -949,6 +952,7 @@ def users_approve_link(user_id: str, admin: User = Depends(authn.require_admin),
         traveller.generic = False
         _audit(session, user, admin, "traveller_promoted", str(traveller.id))
     user.traveler_id = traveller.id
+    who.relinked(session, None, traveller.id)      # D-289: now they are asked themself
     user.requested_traveler_id = user.link_requested_at = None
     _audit(session, user, admin, "traveller_linked", str(traveller.id))
     session.commit()

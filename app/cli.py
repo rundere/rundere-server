@@ -198,7 +198,9 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         if session.get(TravelerIdentity, tid) is None:
             print(f"no traveler with id {tid} (see /admin -> Travellers)")
             return 1
-        user.traveler_id = tid
+        before, user.traveler_id = user.traveler_id, tid
+        from app.trips import who
+        who.relinked(session, before, tid)        # D-289
         session.commit()
         print(f"linked {username!r} to traveler {tid}")
         return 0

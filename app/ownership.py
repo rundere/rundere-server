@@ -185,7 +185,10 @@ _ENTRIES: tuple[Entry, ...] = (
                         "without the link, until it expires: its owner must not learn that "
                         "there was an account"),
     Entry("trip_travelers", TRIP, EXPORT_NAMES, WITH_TRIP, _t("traveler_id"),
-          deletion_note="on a surviving trip the row stays, now a guest"),
+          export_note="and the person's own answer on whether their preferences count "
+                      "(D-289), never anyone else's",
+          deletion_note="on a surviving trip the row stays, now a guest, and their answer "
+                        "is cleared"),
     Entry("trip_activities", TRIP, EXPORT_TRIP, WITH_TRIP, parent="trips.id",
           export_note="owned: all; shared: only items logged from the person's own "
                       "captures (no author column)"),

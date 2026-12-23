@@ -680,19 +680,12 @@ def _traveler_view(t: TravelerIdentity, role: str, has_account: bool = False) ->
 
 
 def discovery_travelers(session: Session, trip_id: str) -> list[TravelerIdentity]:
-    """The trip's travellers that discovery/planning should CONSIDER (D-100):
-    every roster member except generic guests, which are roster placeholders
-    carrying no profile or nationality. Future resolvers read the roster through
-    this helper so a guest name never leaks into a recommendation."""
-    rows = (session.query(TripTraveler)
-            .filter(TripTraveler.trip_id == trip_id).all())
-    ids = [r.traveler_id for r in rows]
-    if not ids:
-        return []
-    return (session.query(TravelerIdentity)
-            .filter(TravelerIdentity.id.in_(ids),
-                    TravelerIdentity.generic.is_(False))
-            .order_by(TravelerIdentity.display_name).all())
+    """The trip's travellers that discovery/planning should CONSIDER: never a
+    generic guest, a roster placeholder carrying no profile or nationality
+    (D-100), and never someone with a login who hasn't said yes (D-289). Future
+    resolvers read the roster through this helper so neither ever shapes a
+    recommendation for someone else."""
+    return who.preference_split(session, trip_id)[0]
 
 
 def _viewer_uid(request) -> str | None:
@@ -725,14 +718,12 @@ def _self_identity(session: Session) -> TravelerIdentity | None:
 
 def _auto_link_self(session: Session, trip_id: str) -> None:
     """Link the `self` traveller to a trip on creation (§11.2). No-op when there
-    is no self identity yet, or the link already exists."""
+    is no self identity yet, or the link already exists. Only with auth off,
+    where nobody is signed in to be `by`: a `self` traveller with an account is
+    asked like anyone (D-289), one without counts anyway."""
     ident = _self_identity(session)
-    if ident is None:
-        return
-    if session.get(TripTraveler, {"trip_id": trip_id,
-                                  "traveler_id": ident.id}) is None:
-        session.add(TripTraveler(trip_id=trip_id, traveler_id=ident.id,
-                                 role="self"))
+    if ident is not None:
+        who.add_to_roster(session, trip_id, ident)
 
 
 def _link_creator(session: Session, trip_id: str, user) -> None:
@@ -749,7 +740,7 @@ def _link_creator(session: Session, trip_id: str, user) -> None:
     ident = (session.get(TravelerIdentity, user.traveler_id)
              if user.traveler_id is not None else None)
     if ident is not None:
-        who.add_to_roster(session, trip_id, ident)
+        who.add_to_roster(session, trip_id, ident, by=user)
 
 
 def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
@@ -771,8 +762,13 @@ def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
     if roles:
         avail_q = avail_q.filter(~TravelerIdentity.id.in_(roles))
     available = avail_q.order_by(TravelerIdentity.display_name).all()
+    from app.trips import trip_preferences
+    trip = session.get(Trip, trip_id)
     return {
         "trip_id": trip_id,
+        # D-289: names for the trip's editors, and the viewer's own answer.
+        "prefs_left_out": trip_preferences.left_out_names(session, trip, user),
+        "my_prefs": who.my_answer(session, trip_id, _traveler_of(session, user)),
         "travelers": travelers,
         "travelers_available": [{"id": t.id, "name": t.display_name}
                                 for t in available],
@@ -1570,7 +1566,8 @@ def run_discovery_route(trip_id: str, request: Request,
 
     Per person (4.1): the run uses the VIEWER's discovery profile, nationality,
     base currency, homes and excluded places, and its findings are theirs; the
-    profile carries the whole roster's constraints, combined (D-251)."""
+    profile carries the constraints of everyone who said yes, combined (D-251,
+    D-289)."""
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
         return HTMLResponse("", status_code=404)
@@ -1607,7 +1604,7 @@ def start_discovery(session: Session, trip: Trip, user, *, topic: str | None = N
                   det_resolvers=_resolvers(), llm_resolvers=_llm_resolvers(uid),
                   home_profiles=load_homes_for_user(session, uid),
                   excluded=_excluded_keys(session, trip.id, uid),
-                  # D-251: an editor's run plans for the whole roster's constraints
+                  # D-251: an editor's run plans for everyone who said yes (D-289)
                   discovery_profile=_trip_prefs.discover_profile(
                       session, trip, user, profile.values if profile else None),
                   nationality=(ident.nationality if ident else None),
@@ -2685,8 +2682,8 @@ def _discovery_profile_row(session: Session, traveler: TravelerIdentity | None,
     row on their traveller; for the `self` traveller, a pre-4.1 unassigned row
     counts too (it was the owner's). Nobody else ever sees another person's
     profile — no traveller, or no row yet, means a blank profile. (Trip editors
-    see the roster's constraints only combined and unattributed: D-251,
-    trip_preferences.py.) `owner` (auth
+    see only the constraints of the people who said yes, combined and
+    unattributed: D-251, D-289, trip_preferences.py.) `owner` (auth
     off, single-user): with no traveller at all, the unassigned row."""
     if traveler is None:
         if not owner:
@@ -3154,7 +3151,8 @@ def add_traveler(trip_id: str, request: Request, traveler_id: str = Form(""),
     visible = scope.visible_traveler_ids(session, scope.user_of(request))
     if ident is not None and visible is not None and ident.id not in visible:
         ident = None                       # someone else's person (D-265)
-    if ident is not None and who.add_to_roster(session, trip_id, ident):
+    if ident is not None and who.add_to_roster(session, trip_id, ident,
+                                               by=scope.user_of(request)):
         session.commit()
     return _travelers_section(request, session, trip_id)
 
@@ -3171,7 +3169,8 @@ def add_guest(trip_id: str, request: Request, name: str = Form(""),
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
         return HTMLResponse("", status_code=404)
-    if who.quick_add_guest(session, trip_id, name, scope.user_of(request)) is not None:
+    me = scope.user_of(request)
+    if who.quick_add_guest(session, trip_id, name, me, by=me) is not None:
         session.commit()
     return _travelers_section(request, session, trip_id)
 
@@ -3186,6 +3185,32 @@ def remove_traveler(trip_id: str, traveler_id: int, request: Request,
     if who.remove_from_roster(session, trip_id, traveler_id):
         session.commit()
     return _travelers_section(request, session, trip_id)
+
+
+@router.post("/{trip_id}/my-preferences", response_class=HTMLResponse)
+def answer_my_preferences(trip_id: str, request: Request, include: str = Form(""),
+                          next: str = Form(""), session: Session = Depends(get_session)):
+    """The person's own answer to "count my preferences on this trip?" (D-289).
+    It takes no traveller: an owner, a household manager or an admin can only
+    ever answer for themself. From Home, back to Home."""
+    trip = scope.trip_or_none(session, request, trip_id)
+    if trip is None or include not in ("yes", "no") or not who.answer(
+            session, trip_id, _viewer_traveler(session, request), include == "yes"):
+        return HTMLResponse("", status_code=404)
+    session.commit()
+    return RedirectResponse("/" if next == "/" else f"/trips/{trip_id}#travellers",
+                            status_code=303)
+
+
+def preference_questions(session: Session, user, trips: list[Trip]) -> list[dict]:
+    """Home's question (D-289), for each trip still ahead that this person
+    hasn't answered on. A trip that is over or cancelled asks only on its page."""
+    from discover.runner import trip_has_ended
+    waiting = who.unanswered_trips(session, _traveler_of(session, user))
+    return [{"trip_id": t.id, "trip_name": t.name,
+             "when": " – ".join(fmt_date(d) for d in (t.start_date, t.end_date) if d)}
+            for t in sorted(trips, key=lambda t: (t.start_date or "9999", t.name or ""))
+            if t.id in waiting and t.cancelled_at is None and not trip_has_ended(t)]
 
 
 _NOT_CONNECTED = ("Connect your AdventureLog first (Settings → Connections).")

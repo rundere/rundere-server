@@ -25,6 +25,7 @@
     "my_comments",
     "discover",
     "packing",
+    "my_preferences",
     "cancelled_at",
     "cancelled_by",
     "cancel_reason"
@@ -1080,6 +1081,35 @@
               }
             }
           }
+        }
+      }
+    },
+    "my_preferences": {
+      "description": "My own answer on whether my preferences count on this trip (D-289). null = I'm not travelling on it. Never anyone else's.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "answer",
+        "answered_at"
+      ],
+      "properties": {
+        "answer": {
+          "description": "null = not answered yet.",
+          "enum": [
+            "yes",
+            "no",
+            null
+          ]
+        },
+        "answered_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
         }
       }
     },

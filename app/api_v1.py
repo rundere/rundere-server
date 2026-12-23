@@ -314,7 +314,8 @@ class TripSnapshot(BaseModel):
     discovery: list[FindingOut] = []
     discovery_items: list[DiscoveryItemOut] = []
     discovery_profile: Any = None          # the caller's own preferences (4.5)
-    # D-251: everyone's constraints combined, unattributed; editors only (else None)
+    # D-251: everyone's constraints combined, unattributed; editors only (else None).
+    # D-289: only of those who said yes; `not_included` names the others.
     trip_preferences: Any = None
     packing: PackingOut | None = None
     captures: list[CaptureLite] = []
@@ -1748,7 +1749,14 @@ def api_add_trip_traveler(trip_id: str, body: RosterAddIn,
     """Put someone on the trip (YONDER-404), as the web's Who's traveling: an
     existing traveller, or a new guest by name (a D-100 placeholder).
     Idempotent. Needs edit access: a person with an account on the roster can
-    edit the trip (D-199)."""
+    edit the trip (D-199). Their preferences count only once they say so
+    themself; adding yourself says so (D-289)."""
+    return roster_add(session, user, trip_id, body, by=user)
+
+
+def roster_add(session: Session, user, trip_id: str, body: RosterAddIn, *, by=None) -> RosterOut:
+    """`by` is the account whose own hand this is, or None when an assistant is
+    adding people: it can't say yes for the user (D-289), so they're asked."""
     trip = scope.require_trip(session, user, trip_id, edit=True)
     from app.trips import who
     name = (body.name or "").strip()
@@ -1760,9 +1768,9 @@ def api_add_trip_traveler(trip_id: str, body: RosterAddIn,
         if ident is None or (visible is not None and ident.id not in visible):
             # Someone else's person is as missing as a wrong id (D-265).
             raise HTTPException(404, "traveller not found")
-        who.add_to_roster(session, trip.id, ident)
+        who.add_to_roster(session, trip.id, ident, by=by)
     else:
-        who.quick_add_guest(session, trip.id, name[:128], user)
+        who.quick_add_guest(session, trip.id, name[:128], user, by=by)
     session.commit()
     return _roster_out(session, trip, user)
 
@@ -1778,6 +1786,48 @@ def api_remove_trip_traveler(trip_id: str, traveler_id: int,
     if who.remove_from_roster(session, trip.id, traveler_id):
         session.commit()
     return Response(status_code=204)
+
+
+class MyTripPreferencesOut(BaseModel):
+    answer: str | None = Field(None, description='"yes", "no", or null: not answered yet, so ask.')
+    answered_at: Instant = None
+
+
+class MyTripPreferencesIn(BaseModel):
+    include: bool = Field(description="true = my preferences count on this trip.")
+
+
+def _my_answer(session: Session, user, trip_id: str) -> MyTripPreferencesOut:
+    from app.trips import who
+    from app.trips.routes import _traveler_of
+    mine = who.my_answer(session, trip_id, _traveler_of(session, user))
+    if mine is None:
+        raise HTTPException(404, "you aren't travelling on this trip")
+    return MyTripPreferencesOut(answer=mine["answer"], answered_at=mine["at"])
+
+
+@router.get("/trips/{trip_id}/my-preferences", response_model=MyTripPreferencesOut)
+def api_my_trip_preferences(trip_id: str, user=Depends(authn.current_user),
+                            session: Session = Depends(get_session)):
+    """Whether the caller agreed that their preferences count on this trip
+    (D-289). Only ever their own answer: to everyone else, a no and no answer
+    both read as `not_included`. 404 when they aren't travelling on it."""
+    trip = scope.require_trip(session, user, trip_id)
+    return _my_answer(session, user, trip.id)
+
+
+@router.put("/trips/{trip_id}/my-preferences", response_model=MyTripPreferencesOut)
+def api_answer_my_trip_preferences(trip_id: str, body: MyTripPreferencesIn,
+                                   user=Depends(authn.current_user),
+                                   session: Session = Depends(get_session)):
+    """The caller's own yes or no (D-289), which they can change at any time.
+    There is no way to answer for someone else, and no MCP tool for it."""
+    from app.trips import who
+    from app.trips.routes import _traveler_of
+    trip = scope.require_trip(session, user, trip_id)
+    who.answer(session, trip.id, _traveler_of(session, user), body.include)
+    session.commit()
+    return _my_answer(session, user, trip.id)
 
 
 # --------------------------------------------------------------------- trip delete, shares, owner (5.1)

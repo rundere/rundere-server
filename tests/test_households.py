@@ -568,8 +568,8 @@ def test_a_member_can_be_picked_for_a_trip_and_a_share(w):
     assert w.client.get(f"/trips/{trip_id}", headers=w.heads["ben"]).status_code == 200
 
 
-def test_a_trip_counts_the_preferences_of_a_member_put_on_it(w):
-    """D-251 as it stands, and what the invitation says: an open question in §4."""
+def test_a_trip_counts_a_members_preferences_only_after_their_yes(w):
+    """D-289, and what the invitation says about it (§4)."""
     with SessionLocal() as s:
         s.add(m.DiscoveryProfile(traveler_id=w.travellers["ben"],
                                  values={"food": {"allergies": "zz-invented-nut"}}))
@@ -580,7 +580,7 @@ def test_a_trip_counts_the_preferences_of_a_member_put_on_it(w):
         token = authn.issue_access_token(s.get(m.User, w.ids["ana"]))
     w.create()
     w.post("ana", "invite", who=w.name("ben"))
-    assert "allergies included" in w.page("ben")              # told before saying yes
+    assert "you are then asked" in w.page("ben")
     w.post("ben", f"invitations/{w.invitation('ben')[0]}/accept")
 
     def snapshot():
@@ -590,6 +590,9 @@ def test_a_trip_counts_the_preferences_of_a_member_put_on_it(w):
         assert "zz-invented-nut" not in snapshot()            # being in it shows nothing
         w.client.post(f"/trips/{trip_id}/travelers", headers=w.heads["ana"],
                       data={"traveler_id": w.travellers["ben"]})
+        assert "zz-invented-nut" not in snapshot()
+        w.client.post(f"/trips/{trip_id}/my-preferences", headers=w.heads["ben"],
+                      data={"include": "yes"})
         assert "zz-invented-nut" in snapshot()
     finally:
         with SessionLocal() as s:

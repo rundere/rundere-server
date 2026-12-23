@@ -15,6 +15,7 @@ Shared by the web routes, /api/v1 and the commit stage.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
@@ -127,22 +128,28 @@ def roster_role(ident) -> str:
     return "self" if ident.kind == "self" else "companion"
 
 
-def add_to_roster(session: Session, trip_id: str, ident) -> bool:
+def add_to_roster(session: Session, trip_id: str, ident, *, by=None) -> bool:
     """Put an existing traveller on the trip. Idempotent: False when they were
-    already on it."""
+    already on it, and then nothing about them changes.
+
+    `by` is the account doing it. Someone who puts themself on a trip agrees
+    that their preferences count there (D-289); anyone else is asked. A caller
+    that doesn't know who is acting leaves `by` out, so the person is asked."""
     if session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id}) is not None:
         return False
-    session.add(TripTraveler(trip_id=trip_id, traveler_id=ident.id, role=roster_role(ident)))
+    themself = by is not None and by.traveler_id is not None and by.traveler_id == ident.id
+    session.add(TripTraveler(trip_id=trip_id, traveler_id=ident.id, role=roster_role(ident),
+                             prefs_yes_at=datetime.now(timezone.utc) if themself else None))
     session.flush()
     return True
 
 
-def quick_add_guest(session: Session, trip_id: str, name: str, user=None):
+def quick_add_guest(session: Session, trip_id: str, name: str, user=None, *, by=None):
     """The trip's "+ Add new": a guest by name (§11.2). Mints a generic guest
     (D-100: a headcount placeholder, ignored by discovery and packing) unless
     someone of that name is among the people `user` can see (D-265), who is
     reused as they are; reusing never flips their `generic` flag. A new guest
-    belongs to `user`. Returns the traveller, or None for a blank name."""
+    belongs to `user`. `by` as in `add_to_roster`. Returns the traveller, or None for a blank name."""
     from app import scope
     from app.models import TravelerIdentity
     label = (name or "").strip()
@@ -157,7 +164,7 @@ def quick_add_guest(session: Session, trip_id: str, name: str, user=None):
                                  owner_id=getattr(user, "id", None))
         session.add(ident)
         session.flush()               # need ident.id for the link
-    add_to_roster(session, trip_id, ident)
+    add_to_roster(session, trip_id, ident, by=by)        # their own name typed: themself
     return ident
 
 
@@ -171,3 +178,106 @@ def remove_from_roster(session: Session, trip_id: str, traveler_id: int) -> bool
     remove_from_trip(session, trip_id, traveler_id)
     session.flush()
     return True
+
+
+# --------------------------------------------------------------------------- whose preferences count
+# D-289, amending D-251: being put on a trip by someone else isn't agreeing that
+# your diet, allergies, budget and mobility shape it.
+
+def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
+    """(who counts, who doesn't) on a trip, each by name. The one place that
+    decides whose preferences are read for anyone but themself.
+
+    - A placeholder guest (D-100) is in neither: they have none.
+    - With a login, whoever added them: counted only after their own yes. A
+      "no" and no answer are the same here, so nothing built on this can tell
+      them apart. A closed account still has its login, so closing one never
+      makes its preferences count.
+    - Without a login: counted, because whoever looks after them entered it.
+      The exception is a traveller whose account was unlinked before a yes
+      (`login_removed`)."""
+    from app.models import TravelerIdentity
+    rows = {r.traveler_id: r for r in
+            session.query(TripTraveler).filter(TripTraveler.trip_id == trip_id).all()}
+    if not rows:
+        return [], []
+    logins = with_login(session, rows)
+    counted, left_out = [], []
+    for ident in (session.query(TravelerIdentity)
+                  .filter(TravelerIdentity.id.in_(rows), TravelerIdentity.generic.is_(False))
+                  .order_by(TravelerIdentity.display_name).all()):
+        row = rows[ident.id]
+        yes = row.prefs_yes_at is not None
+        counts = yes if ident.id in logins else (yes or row.prefs_no_at is None)
+        (counted if counts else left_out).append(ident)
+    return counted, left_out
+
+
+def _own_row(session: Session, trip_id: str, ident) -> TripTraveler | None:
+    """The roster row of someone who can be asked: on the trip, with a login."""
+    if ident is None or ident.generic or not with_login(session, [ident.id]):
+        return None
+    return session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id})
+
+
+def my_answer(session: Session, trip_id: str, ident) -> dict | None:
+    """What this person answered on this trip: "yes", "no" or None for not yet,
+    and when. None when there is nothing to ask them. For the person alone:
+    never build it for someone else."""
+    row = _own_row(session, trip_id, ident)
+    if row is None:
+        return None
+    at = row.prefs_yes_at or row.prefs_no_at
+    return {"answer": None if at is None else "yes" if row.prefs_yes_at else "no", "at": at}
+
+
+def answer(session: Session, trip_id: str, ident, include: bool) -> bool:
+    """Store this person's own answer. `ident` is the signed-in person's
+    traveller, never one named in a request. False when they aren't on the trip.
+    Caller commits."""
+    row = _own_row(session, trip_id, ident)
+    if row is None:
+        return False
+    current = row.prefs_yes_at if include else row.prefs_no_at
+    if current is None:                       # the same answer again keeps its time
+        now = datetime.now(timezone.utc)
+        row.prefs_yes_at, row.prefs_no_at = (now, None) if include else (None, now)
+        session.flush()
+    return True
+
+
+def unanswered_trips(session: Session, ident) -> set[str]:
+    """The trips this person hasn't answered on, for Home's question."""
+    if ident is None or ident.generic or not with_login(session, [ident.id]):
+        return set()
+    return {t for (t,) in session.query(TripTraveler.trip_id)
+            .filter(TripTraveler.traveler_id == ident.id, TripTraveler.prefs_yes_at.is_(None),
+                    TripTraveler.prefs_no_at.is_(None))}
+
+
+def forget_answers(session: Session, traveler_id: int | None) -> None:
+    """An account is linked to this traveller, or the one it had is deleted: any
+    earlier answer was someone else's, or is gone with them. Caller commits."""
+    if traveler_id is not None:
+        session.query(TripTraveler).filter(TripTraveler.traveler_id == traveler_id).update(
+            {"prefs_yes_at": None, "prefs_no_at": None}, synchronize_session="fetch")
+
+
+def login_removed(session: Session, traveler_id: int | None) -> None:
+    """An admin unlinked this traveller's account, which leaves the profile the
+    person wrote. Without this it would start to count on every trip where they
+    hadn't said yes, as a guest's does. Caller commits."""
+    session.flush()
+    if traveler_id is None or with_login(session, [traveler_id]):
+        return
+    session.query(TripTraveler).filter(
+        TripTraveler.traveler_id == traveler_id, TripTraveler.prefs_yes_at.is_(None),
+        TripTraveler.prefs_no_at.is_(None)).update(
+        {"prefs_no_at": datetime.now(timezone.utc)}, synchronize_session="fetch")
+
+
+def relinked(session: Session, old: int | None, new: int | None) -> None:
+    """An existing account's traveller changed from `old` to `new`."""
+    if old != new:
+        login_removed(session, old)
+        forget_answers(session, new)

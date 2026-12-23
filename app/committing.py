@@ -958,7 +958,7 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
                 session.flush()
                 act_id = act.id
             if payload.get("item_type") == "flight":
-                _join_roster(session, tid, _booked_passengers(payload, identities))
+                _join_roster(session, tid, _booked_passengers(payload, identities), item)
             _tag_booked_travelers(session, act_id, tid, payload, identities,
                                   keep_existing=existing is not None, item=item)
             _record(target, op, {"trip_id": tid, "type": atype, "values": values},
@@ -1227,7 +1227,7 @@ def _resolve_or_mint_yonder_trip(session: Session, item: TravelItem,
                owner_id=item.owner_id)
     session.add(trip)
     session.flush()
-    _join_roster(session, trip.id, [_capturer_traveler(session, item)])
+    _join_roster(session, trip.id, [_capturer_traveler(session, item)], item)
     item.trip_id = trip.id
     item.resolution = {**(item.resolution or {}), "yonder_trip_id": trip.id}
     flag_modified(item, "resolution")
@@ -1259,14 +1259,18 @@ def _booked_passengers(payload: dict, identities) -> list:
     return found
 
 
-def _join_roster(session: Session, trip_id: str | None, travelers) -> None:
+def _join_roster(session: Session, trip_id: str | None, travelers, item: TravelItem) -> None:
     """Put travellers on a trip's roster (YONDER-340): a trip the pipeline mints
     starts with the person who captured it, and a flight's named passengers join
     the trip it files under, as a hand-added traveller would. Already on it is
-    a no-op; nobody is ever removed here."""
-    from app.models import TravelerIdentity, TripTraveler
+    a no-op; nobody is ever removed here. The capture's owner is the one acting:
+    their own booking is their yes to counting on the trip, and any other
+    passenger with a login is asked (D-289)."""
+    from app.models import TravelerIdentity, User
+    from app.trips import who
     if not trip_id:
         return
+    owner = session.get(User, item.owner_id) if item.owner_id else None
     for who_ in travelers:
         if who_ is None:
             continue
@@ -1278,9 +1282,7 @@ def _join_roster(session: Session, trip_id: str | None, travelers) -> None:
             continue
         if ident is None or ident.generic:
             continue
-        if session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id}) is None:
-            session.add(TripTraveler(trip_id=trip_id, traveler_id=ident.id,
-                                     role="self" if ident.kind == "self" else "companion"))
+        who.add_to_roster(session, trip_id, ident, by=owner)
     session.flush()
 
 

@@ -188,6 +188,7 @@
 {# D-199: none of these panels are rendered for a viewer (see the tabs above). #}
 {% if not view_only %}
 <div class="yn-tabpanel" role="tabpanel" data-tab="discovery">
+{% include "_prefs_left_out.html" %}
 {% include "_discovery_section.html" %}
 </div>
 

@@ -597,9 +597,14 @@ def _seed_trip(session, user, people, spec, today):
              external_ref=TAG + spec["key"], expense_currency=spec["currency"])
     session.add(t)
     session.flush()
-    session.add(TripTraveler(trip_id=t.id, traveler_id=people["jane"], role="self"))
+    # D-289: Jane has the demo login and nobody can answer on a read-only demo,
+    # so the seed says yes for these invented people.
+    yes = datetime.now(timezone.utc)
+    session.add(TripTraveler(trip_id=t.id, traveler_id=people["jane"], role="self",
+                             prefs_yes_at=yes))
     if spec["companion"]:
-        session.add(TripTraveler(trip_id=t.id, traveler_id=people["sam"], role="companion"))
+        session.add(TripTraveler(trip_id=t.id, traveler_id=people["sam"], role="companion",
+                                 prefs_yes_at=yes))
     for atype, (sd, st), end, values, points in spec["activities"]:
         v = dict(values, when=f"{_d(today, sd)}T{st}")
         if end:

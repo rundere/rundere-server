@@ -39,7 +39,9 @@ Call `get_trip` with the trip id.
     constraints ("Sam lands late on the 3rd").
 - `trip_preferences`: everyone's constraints combined, with nobody named.
   **Plan for the group** and honour every one of them (diet, mobility, pace,
-  budget). Never guess whose each is.
+  budget). Never guess whose each is. `not_included` names travellers whose
+  needs you don't know: never assume they have no allergies or other needs, and
+  say so in the plan.
 - `discovery_profile`: the user's own budget, interests, dietary needs, notes
   and what they hid as "not my thing". If it's blank and `trip_preferences` is
   too, **ask** what kind of days they want (pace, budget, must-dos) before

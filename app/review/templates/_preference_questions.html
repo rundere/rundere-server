@@ -1,0 +1,22 @@
+{# D-289: someone else put this person on a trip. Only they see the question, and
+   only they can answer it. Saying no looks the same to others as not answering. #}
+{% if preference_questions and not demo_mode() %}
+<section aria-label="Your preferences on trips" style="margin:0 0 16px">
+  {% for q in preference_questions %}
+  <div style="border:1px solid var(--line);border-radius:14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 14px;margin-bottom:8px">
+    <span style="flex:1 1 220px;overflow-wrap:anywhere">You're on <strong>{{ q.trip_name }}</strong>{% if q.when %} ({{ q.when }}){% endif %}.
+      Should its plans count your food, allergy, budget, interest and mobility preferences?
+      People who can edit the trip see everyone's combined, without names. On a small trip
+      they may work out which are yours. Until you say yes, they only see that you aren't included.</span>
+    <div style="display:flex;gap:8px">
+    <form method="post" action="/trips/{{ q.trip_id }}/my-preferences" style="margin:0">
+      <input type="hidden" name="next" value="/"><input type="hidden" name="include" value="yes">
+      <button class="btn btn-primary act primary" type="submit">Yes, count them</button></form>
+    <form method="post" action="/trips/{{ q.trip_id }}/my-preferences" style="margin:0">
+      <input type="hidden" name="next" value="/"><input type="hidden" name="include" value="no">
+      <button class="btn act" type="submit">No thanks</button></form>
+    </div>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}

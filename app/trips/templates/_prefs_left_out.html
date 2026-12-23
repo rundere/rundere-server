@@ -1,0 +1,7 @@
+{# D-289: for the trip's editors. The same words whether someone said no, hasn't
+   answered or has saved nothing. #}
+{% if prefs_left_out %}
+<p class="yn-traveler-hint" role="note" style="overflow-wrap:anywhere"><strong>Not included: {{ prefs_left_out | join(", ") }}.</strong>
+  Discovery and planning don't know their preferences. Don't assume they have no allergies or
+  other needs: ask them.</p>
+{% endif %}
