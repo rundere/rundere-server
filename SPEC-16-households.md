@@ -70,17 +70,20 @@ another server uses a linked trip (SPEC-14).
   can create accounts" on or off. It is **off** by default, because otherwise anyone with an account
   could make more on a server whose sign-up is closed. A household can have 10. A manager
   who is also an admin can always create one, and so can use this on day one.
-- **Only where Run·dere itself signs people in** (owner, 2026-12-23). Where an identity
-  provider decides who signs in, that authority isn't a manager's to use or to go around:
-  - An account can be created only on a server whose sign-in is its own: not one that
-    trusts a proxy's sign-in header, nor one with an address that requires SSO
-    (`TX_OIDC_FORCE_HOSTS`). SSO offered beside passwords is fine. This holds for a
-    manager who is an admin too. The page says why the button isn't there.
-  - A sign-in link can be made only for an account that signs in with a Run·dere password
-    (`auth_source = local`), and only on such a server. For any other account the
-    password belongs to the provider.
-  - If the server or the account moves to SSO later, the account stays managed: the rest
-    of this section still works, without sign-in links.
+- **Passwords only where Run·dere handles them** (owner, 2026-12-23). Where an identity
+  provider decides who signs in, a manager can neither use that authority nor go around it.
+  Each account is marked local, OIDC or proxy, and one server can have all three, so the
+  rule goes by the account and by the address the manager is on:
+  - **A sign-in link** is only for a local account. The password of an OIDC or proxy
+    account belongs to the provider.
+  - **On an address that requires SSO** (`TX_OIDC_FORCE_HOSTS`), a manager can neither make a
+    sign-in link nor create an account, as registration and resets are refused there now.
+    On an address of the same server that allows passwords, they can.
+  - **On a server that trusts a proxy's sign-in header**, no manager can create an account.
+  - All of this holds for a manager who is an admin too, and the page says why.
+  - Turning an account off and on, ending its sessions, deleting and releasing it work for
+    every kind, because Run·dere keeps its own sessions. If a managed account moves to SSO
+    it stays managed, without sign-in links.
 - **What a manager can do to it:** make a new sign-in link, which ends its sessions; turn
   it off and on; delete it, through D-242's confirmation and 7 days; release it.
 - **What a manager can see:** the trips it **owns**, view-only. That is what a viewer
@@ -95,8 +98,8 @@ another server uses a linked trip (SPEC-14).
   managed, by whom and what that allows. Each thing a manager does is in their account
   log. A trip's Sharing panel lists the managers who can see it, for everyone on it.
 - **Releasing** makes it an ordinary member, for good. A manager or a server admin can do
-  it. Giving it admin rights releases it. Closing the household releases them all. A managed account is released or
-  deleted before it can leave the household or be removed.
+  it. Giving it admin rights releases it. Closing the household releases them all. A
+  managed account is released or deleted before it can leave the household or be removed.
 - **An existing account can't be made managed.** It joins as a member, whoever invites it.
 
 ### 4.2 Everyone who can see a trip
@@ -202,9 +205,9 @@ nothing they use changes shape.
   nothing. After release, a manager sees nothing either.
 - A manager can't make a sign-in link for, turn off or delete an account that isn't
   managed, or make anyone an admin. With the server setting off, they can't create one.
-- With SSO required on any address, or a trusted proxy header: no account can be created
-  and no sign-in link made, by a manager or a manager who is an admin, on any address. The
-  same for a managed account that has moved to SSO, on any server.
+- On an address that requires SSO: no account can be created and no sign-in link made, also
+  by a manager who is an admin. On another address of that server, both work for a local
+  account. An OIDC or proxy account never gets a link. A trusted proxy header stops creation.
 - For every row of §4.2: the role on the web, the API and MCP is the same.
 - A removed or deactivated account sees nothing through the household.
 
