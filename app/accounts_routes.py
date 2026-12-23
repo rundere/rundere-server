@@ -105,6 +105,7 @@ def _claim_traveler(session: Session, user: User, traveler_id: str,
     if (taken := _named_traveler(session, new_name)) is not None:
         return "", taken.display_name
     user.traveler_id = authn.resolve_traveler(session, traveler_id=None, new_name=new_name)
+    who.relinked(session, None, user.traveler_id)                   # D-289
     session.commit()
     return "", None
 

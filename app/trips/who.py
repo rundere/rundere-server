@@ -194,21 +194,22 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
       them apart. A closed account still has its login, so closing one never
       makes its preferences count.
     - Without a login: counted, because whoever looks after them entered it.
-      The exception is a traveller whose account was unlinked before a yes
-      (`login_removed`)."""
+      The exception is a profile that someone with a login used as their own
+      (`profile_by_login`): with the account unlinked, it still counts only
+      where that person said yes, whichever trips the traveller joins later."""
     from app.models import TravelerIdentity
     rows = {r.traveler_id: r for r in
             session.query(TripTraveler).filter(TripTraveler.trip_id == trip_id).all()}
     if not rows:
         return [], []
-    logins = with_login(session, rows)
+    logins = with_login(session, rows)        # never reads prefs_no_at
     counted, left_out = [], []
     for ident in (session.query(TravelerIdentity)
                   .filter(TravelerIdentity.id.in_(rows), TravelerIdentity.generic.is_(False))
                   .order_by(TravelerIdentity.display_name).all()):
         row = rows[ident.id]
-        yes = row.prefs_yes_at is not None
-        counts = yes if ident.id in logins else (yes or row.prefs_no_at is None)
+        needs_yes = ident.id in logins or ident.profile_by_login
+        counts = row.prefs_yes_at is not None or not needs_yes
         (counted if counts else left_out).append(ident)
     return counted, left_out
 
@@ -255,29 +256,47 @@ def unanswered_trips(session: Session, ident) -> set[str]:
                     TripTraveler.prefs_no_at.is_(None))}
 
 
-def forget_answers(session: Session, traveler_id: int | None) -> None:
-    """An account is linked to this traveller, or the one it had is deleted: any
-    earlier answer was someone else's, or is gone with them. Caller commits."""
+def forget_answers(session: Session, traveler_id: int) -> None:
+    """Any earlier answer was someone else's, or is gone with the account that
+    gave it. Caller commits."""
+    session.query(TripTraveler).filter(TripTraveler.traveler_id == traveler_id).update(
+        {"prefs_yes_at": None, "prefs_no_at": None}, synchronize_session="fetch")
+
+
+def _profile_by_login(session: Session, traveler_id: int, value: bool) -> None:
+    from app.models import TravelerIdentity
+    ident = session.get(TravelerIdentity, traveler_id)
+    if ident is not None:
+        ident.profile_by_login = value
+
+
+def login_added(session: Session, traveler_id: int | None) -> None:
+    """An account is linked to this traveller: they are asked on every trip
+    they are on, and the profile is theirs from here. Caller commits."""
     if traveler_id is not None:
-        session.query(TripTraveler).filter(TripTraveler.traveler_id == traveler_id).update(
-            {"prefs_yes_at": None, "prefs_no_at": None}, synchronize_session="fetch")
+        forget_answers(session, traveler_id)
+        _profile_by_login(session, traveler_id, True)
 
 
-def login_removed(session: Session, traveler_id: int | None) -> None:
-    """An admin unlinked this traveller's account, which leaves the profile the
-    person wrote. Without this it would start to count on every trip where they
-    hadn't said yes, as a guest's does. Caller commits."""
-    session.flush()
-    if traveler_id is None or with_login(session, [traveler_id]):
-        return
-    session.query(TripTraveler).filter(
-        TripTraveler.traveler_id == traveler_id, TripTraveler.prefs_yes_at.is_(None),
-        TripTraveler.prefs_no_at.is_(None)).update(
-        {"prefs_no_at": datetime.now(timezone.utc)}, synchronize_session="fetch")
+def profile_saved(session: Session, traveler_id: int | None) -> None:
+    """The discovery profile was saved. With no account linked, whoever looks
+    after the traveller has now entered it, so it counts as any guest's does.
+    Caller commits."""
+    session.flush()                           # sessions run with autoflush off
+    if traveler_id is not None and not with_login(session, [traveler_id]):
+        _profile_by_login(session, traveler_id, False)
+
+
+def account_deleted(session: Session, traveler_id: int) -> None:
+    """The person's account and profile are gone and only their name stays: an
+    ordinary guest. Caller commits."""
+    forget_answers(session, traveler_id)
+    _profile_by_login(session, traveler_id, False)
 
 
 def relinked(session: Session, old: int | None, new: int | None) -> None:
     """An existing account's traveller changed from `old` to `new`."""
     if old != new:
-        login_removed(session, old)
-        forget_answers(session, new)
+        if old is not None:
+            _profile_by_login(session, old, True)      # however it came to be linked
+        login_added(session, new)

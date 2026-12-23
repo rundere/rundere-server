@@ -2799,6 +2799,9 @@ def _discovery_form_ctx(request: Request, session: Session,
     return {
         "request": request, "saved": saved, "acting": acting,
         "no_traveller": trav is None and not owner,
+        # D-289: the person who used it has no login any more; saving takes it on.
+        "was_by_login": bool(trav and trav.profile_by_login
+                             and not who.with_login(session, [trav.id])),
         "dietary": [{"value": k, "label": t, "checked": k in diet}
                     for k, t in DISCOVERY_DIETARY],
         "cuisine_groups": cuisine_groups,
@@ -2914,6 +2917,7 @@ def save_discovery_values(session: Session, traveler: TravelerIdentity | None,
     else:
         row.traveler_id = tid        # claims a pre-4.1 unassigned row for self
         row.values = values
+    who.profile_saved(session, tid)          # D-289: whose words these are now
     return row
 
 

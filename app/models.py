@@ -527,6 +527,11 @@ class TravelerIdentity(Base):
     generic: Mapped[bool] = mapped_column(Boolean, default=False,
                                           server_default="0")
     notes: Mapped[str | None] = mapped_column(String(512))
+    # D-289: someone with a login has used this discovery profile as their own.
+    # Once their account is unlinked it counts only on trips where they had said
+    # yes, until whoever looks after the traveller saves it again.
+    profile_by_login: Mapped[bool] = mapped_column(Boolean, default=False,
+                                                   server_default="0")
 
 
 class Trip(Base):

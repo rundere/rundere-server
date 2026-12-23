@@ -545,7 +545,7 @@ def create_user(session, username: str, password: str | None = None, *,
     if traveler_id is not None:
         # D-289: a traveller who gets a login is asked on the trips they're on.
         from app.trips import who
-        who.forget_answers(session, traveler_id)
+        who.login_added(session, traveler_id)
     session.commit()
     session.refresh(user)
     return user

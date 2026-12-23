@@ -866,10 +866,16 @@ The existing Administer → Travellers page gains:
   - **A traveller without a login counts at once,** as before: whoever looks after
     them entered it. If they get a login, they are asked.
   - **When an account and a traveller part.** Linking an account to a traveller
-    clears any earlier answer. Unlinking one leaves the profile the person wrote,
-    so on the trips they are on it goes on counting only where they had said yes.
-    Deleting the account clears the answers with the profile. Closing an account
-    changes nothing: it still has a login.
+    clears any earlier answer, and marks the traveller's profile as used by someone
+    with a login. Unlinking leaves that profile and the mark: while nobody is
+    linked, it counts only on trips where the person had said yes, and the traveller
+    is "Not included" on every other, new ones too. The mark ends when whoever
+    looks after the traveller saves the discovery profile again, because then they
+    entered it; the page tells them so first. Someone else linked later is asked
+    afresh, and the mark holds again. Deleting the account clears the answers and
+    the mark with the profile. Closing an account changes nothing: it still has a
+    login. The upgrade marks every traveller linked at the time; it can't know
+    about accounts unlinked earlier.
   - **On the upgrade,** everyone with a login who is already on a trip stays counted.
   - **The question** is on Home and on the trip page, for that person only. Home
     asks about trips still ahead; one that is over or cancelled asks on its own page.
@@ -886,7 +892,7 @@ The existing Administer → Travellers page gains:
   - **With sign-in off** nobody is asked. When it is turned on, the traveller who
     gets the first account is asked, as anyone who gets a login is.
   - **Where:** `trip_travelers.prefs_yes_at` and `prefs_no_at`, both empty until
-    answered. `who.preference_split` decides who counts, for every reader.
+    answered, and `traveler_identities.profile_by_login` for the mark. `who.preference_split` decides who counts, for every reader.
     `trip_preferences` gains `not_included`; `GET`/`PUT
     /api/v1/trips/{id}/my-preferences` is the caller's own answer (capability
     `my_trip_preferences`). The archive holds the person's own answers. A trip
