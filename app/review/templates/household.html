@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}Household{% endblock %}
+{# SPEC-16. A household groups people; it never shares a trip by itself (D-280). #}
+{% block content %}
+<div class="app" id="household">
+  <div class="ops"><div class="ops-row">
+    <span class="pagetitle">Household</span>
+  </div></div>
+
+  {% if msg %}<div class="saved-note" role="status">{{ msg }}</div>{% endif %}
+  {% if err %}<div class="violations" role="alert">{{ err }}</div>{% endif %}
+
+  <div style="padding:16px;max-width:640px">
+  {% if home and household_invites %}
+    <p class="why" style="margin-bottom:8px">You can be in one household at a time. To join another one, leave this one first.</p>
+  {% endif %}
+  {% include "_household_invites.html" %}
+
+  {% if not home %}
+    <p>A household is a group of people who plan trips together, such as a family. Members find
+      each other by name when they choose who is on a trip or who can see it.</p>
+    <p class="why">It shares nothing by itself. Trips, journals, files and costs stay with the
+      person who owns them.</p>
+    {% if read_only %}
+    <p class="why">Households can't be changed on the demo server.</p>
+    {% else %}
+    <h3 style="margin-top:20px">Start a household</h3>
+    <form method="post" action="/settings/household/create">
+      <div class="field"><label for="hh-name">Name</label>
+        <input id="hh-name" name="name" maxlength="{{ max_name }}" placeholder="e.g. The Testers" required></div>
+      <button class="act primary" type="submit" style="margin-top:12px">Create household</button>
+    </form>
+    <p class="why" style="margin-top:12px">You will be its manager. To join someone else's, ask
+      them to invite you.</p>
+    {% endif %}
+  {% else %}
+    <h3 style="overflow-wrap:anywhere">{{ home.name }}</h3>
+    <p class="why">Members see each other's name and username. Nobody sees your trips, inbox,
+      journal, documents or packing by being in the household, and managers don't either.</p>
+
+    <ul aria-label="Members" style="list-style:none;margin:12px 0 0;padding:0">
+      {% for p in members %}
+      <li style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 0;border-bottom:1px solid var(--line)">
+        <span style="flex:1 1 200px;overflow-wrap:anywhere"><strong>{{ p.name or p.username }}</strong>{% if p.name %}
+          <span class="why">{{ p.username }}</span>{% endif %}{% if p.user_id == me_id %} (you){% endif %}
+          <span class="why">· {{ "manager" if p.manager else "member" }}</span></span>
+        {% if manager and not p.manager and not read_only %}
+        <form method="post" action="/settings/household/members/{{ p.user_id }}/manager" style="margin:0"
+              data-confirm="Make {{ p.username }} a manager? They could then invite and remove people, and close the household. Only they could undo it.">
+          <button class="act tiny" type="submit">Make manager</button></form>
+        <form method="post" action="/settings/household/members/{{ p.user_id }}/remove" style="margin:0"
+              data-confirm="Remove {{ p.username }} from the household? Trips you are both on stay as they are.">
+          <button class="act tiny danger" type="submit">Remove</button></form>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+
+    {% if manager and not read_only %}
+    <h3 style="margin-top:28px" id="invite">Invite someone</h3>
+    <form method="post" action="/settings/household/invite">
+      <div class="field"><label for="hh-who">Username or email</label>
+        <input id="hh-who" name="who" maxlength="255" autocomplete="off" autocapitalize="none" required></div>
+      <button class="act" type="submit" style="margin-top:12px">Invite</button>
+    </form>
+    <p class="why" style="margin-top:8px">If someone here has exactly that username or email, they
+      see your invitation on their Home page. No email is sent. You aren't told whether the account
+      exists, or if they say no.</p>
+    <form method="post" action="/settings/household/link" style="margin-top:16px">
+      <button class="act" type="submit">Make a one-time link</button>
+    </form>
+    <p class="why" style="margin-top:8px">For someone with no account yet. Send it only to them:
+      anyone who has it can use it to join, once. It doesn't let anyone make an account where sign-up is closed.</p>
+    {% if link %}
+    <div class="saved-note" style="margin:12px 0 0">Copy this link now. It won't be shown again, and it
+      ends after {{ days }} days.<br>
+      <code style="user-select:all;word-break:break-all">{{ link }}</code></div>
+    {% endif %}
+
+    {% if waiting %}
+    <h3 style="margin-top:28px">Waiting for an answer</h3>
+    <ul style="list-style:none;margin:0;padding:0">
+      {% for r in waiting %}
+      <li style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 0;border-bottom:1px solid var(--line)">
+        <span style="flex:1 1 200px;overflow-wrap:anywhere">{{ r.typed or "One-time link" }}
+          <span class="why">· made {{ r.created_at.strftime("%-d %b") }}, ends {{ r.expires_at.strftime("%-d %b") }}</span></span>
+        <form method="post" action="/settings/household/invites/{{ r.id }}/cancel" style="margin:0">
+          <button class="act tiny" type="submit">Cancel</button></form>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+
+    <h3 style="margin-top:28px">Name</h3>
+    <form method="post" action="/settings/household/rename">
+      <div class="field"><label for="hh-name">Name</label>
+        <input id="hh-name" name="name" maxlength="{{ max_name }}" value="{{ home.name }}" required></div>
+      <button class="act" type="submit" style="margin-top:12px">Save name</button>
+    </form>
+    {% endif %}
+
+    {% if not read_only %}
+    <h3 style="margin-top:28px">Leave</h3>
+    <p class="why">Trips you are on, and shares made by hand, stay as they are. Nothing of yours is deleted.
+      {% if manager %}The only manager has to name another one first, or close the household.{% endif %}</p>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px">
+      <form method="post" action="/settings/household/leave" style="margin:0"
+            data-confirm="Leave the household? You would need a new invitation to come back.">
+        <button class="act" type="submit">Leave household</button></form>
+      {% if manager %}
+      <form method="post" action="/settings/household/step-down" style="margin:0"
+            data-confirm="Stop being a manager? You stay in the household as a member.">
+        <button class="act" type="submit">Stop being a manager</button></form>
+      <form method="post" action="/settings/household/close" style="margin:0"
+            data-confirm="Close the household for everyone? This can't be undone. No trips or accounts are deleted.">
+        <button class="act danger" type="submit">Close household</button></form>
+      {% endif %}
+    </div>
+    {% endif %}
+  {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -167,16 +167,19 @@ def _capturer_identity(session: Session, item: TravelItem,
 
 
 def load_identities(session: Session, owner_id: str | None = None,
-                    *, scoped: bool = False) -> list[Identity]:
+                    *, scoped: bool = False, household: bool = False) -> list[Identity]:
     """The travellers names are matched against (RULE-10). `scoped`: only
     those the capture's owner can see (D-265), so a ticket never matches
     someone else's guest. An ownerless capture (admins only) still sees all.
+    `household`: also the accounts in the owner's household, for a list to pick
+    from, never for matching (SPEC-16 §4).
     Never log an owned capture with the unscoped list: a name on it would put a
     stranger's account on the trip (D-270)."""
     from app.models import TravelerIdentity, User
     q = session.query(TravelerIdentity)
     if scoped and owner_id:
-        q = q.filter(scope.traveler_filter(session, session.get(User, owner_id)))
+        q = q.filter(scope.traveler_filter(session, session.get(User, owner_id),
+                                           household=household))
     return [Identity(id=str(t.id), display_name=t.display_name, kind=t.kind,
                      aliases=tuple(t.aliases or []),
                      airtrail_user_id=t.airtrail_user_id)
@@ -188,6 +191,17 @@ def identities_for_owner(session: Session, cache: dict, owner_id: str | None) ->
     if owner_id not in cache:
         cache[owner_id] = load_identities(session, owner_id, scoped=True)
     return cache[owner_id]
+
+
+def with_picked(session: Session, item: TravelItem, identities: list[Identity]) -> list[Identity]:
+    """`identities`, and the household members a reviewer ticked on this booking
+    (`review.picked_passengers`, SPEC-16 §4) who are still in the household."""
+    picked = (item.review or {}).get("picked_passengers") or []
+    if not picked or not item.owner_id:
+        return identities
+    known = {i.id for i in identities}
+    return [i for i in load_identities(session, item.owner_id, scoped=True, household=True)
+            if i.id in picked and i.id not in known] + identities
 
 
 def load_enablement(session: Session) -> dict[str, str]:
@@ -1027,8 +1041,8 @@ def resolve_pending(session: Session, adventurelog: AdventureLogClient | None = 
                                  collections, enablement,
                                  airports=airports, geocoder=geocoder,
                                  country_names=country_names,
-                                 identities=identities_for_owner(
-                                     session, people_by_owner, item.owner_id),
+                                 identities=with_picked(session, item, identities_for_owner(
+                                     session, people_by_owner, item.owner_id)),
                                  external=c.external)
             session.commit()
         except Exception as ex:                       # never poison the whole run

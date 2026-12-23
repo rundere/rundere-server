@@ -1,0 +1,21 @@
+{# SPEC-16 §6: invitations to a household, on Home and Settings › Household. Only
+   who asks and the household's name, until this person joins. #}
+{% if household_invites %}
+<section aria-label="Household invitations" style="margin:0 0 16px">
+  {% for r in household_invites %}
+  <div style="border:1px solid var(--line);border-radius:14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 14px;margin-bottom:8px">
+    <span style="flex:1 1 220px;overflow-wrap:anywhere"><strong>{{ r.from_username }}</strong> invites you to join
+      the household <strong>{{ r.household }}</strong>. Its members will see your name and username.
+      Your trips stay yours: joining shares none of them.</span>
+    <div style="display:flex;gap:8px">
+    {% if not home %}
+    <form method="post" action="/settings/household/invitations/{{ r.id }}/accept" style="margin:0">
+      <button class="btn btn-primary act primary" type="submit">Join</button></form>
+    {% endif %}
+    <form method="post" action="/settings/household/invitations/{{ r.id }}/decline" style="margin:0">
+      <button class="btn act" type="submit">No thanks</button></form>
+    </div>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}

@@ -40,11 +40,6 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _usable():
-    """Accounts that can be shared with: open, and not waiting to be deleted."""
-    return User.is_active.is_(True) & User.deletion_due_at.is_(None)
-
-
 def on_trip_ids(session: Session, trip) -> set[str]:
     """Accounts that already see the trip: its owner, travellers and viewers."""
     roster = session.query(TripTraveler.traveler_id).filter(TripTraveler.trip_id == trip.id)
@@ -55,7 +50,7 @@ def on_trip_ids(session: Session, trip) -> set[str]:
 
 
 def _offered(session: Session, user, trip):
-    q = session.query(User).filter(_usable())
+    q = session.query(User).filter(scope.usable_account())
     # An admin gives an ownerless trip its people from the whole server, which
     # they administer; the apps pick its owner from the same list (YONDER-409).
     if trip.owner_id is None and scope.is_admin(user):
@@ -91,13 +86,14 @@ def _add_member(session: Session, trip_id: str, user_id: str) -> None:
         pass
 
 
-def _match(session: Session, typed: str) -> User | None:
+def match_account(session: Session, typed: str) -> User | None:
     """The account this text names exactly. An email wins over a username that
     looks like one, so nobody can take another person's requests by registering
     their address as a username."""
-    by_email = (session.query(User).filter(_usable(), func.lower(User.email) == typed.lower())
+    by_email = (session.query(User)
+                .filter(scope.usable_account(), func.lower(User.email) == typed.lower())
                 .order_by(User.id).first())
-    by_name = session.query(User).filter(_usable(), User.username == typed).first()
+    by_name = session.query(User).filter(scope.usable_account(), User.username == typed).first()
     return by_email or by_name
 
 
@@ -112,7 +108,7 @@ def request(session: Session, user, trip, typed: str) -> None:
         TripShareRequest.expires_at <= now,
         or_(TripShareRequest.requested_by == user.id, TripShareRequest.trip_id == trip.id)
     ).delete(synchronize_session=False)
-    target = _match(session, typed)
+    target = match_account(session, typed)
     target_id = target.id if target else None
     if target_id in on_trip_ids(session, trip) or target_id == user.id:
         target_id = None                  # nothing to ask; the owner sees no difference
@@ -176,7 +172,7 @@ def _open(session: Session, user, request_id: str | None = None):
          .join(User, User.id == TripShareRequest.requested_by)
          .filter(TripShareRequest.user_id == user.id, TripShareRequest.answer.is_(None),
                  TripShareRequest.cancelled_at.is_(None),
-                 TripShareRequest.expires_at > _now(), _usable())
+                 TripShareRequest.expires_at > _now(), scope.usable_account())
          .order_by(TripShareRequest.created_at, TripShareRequest.id))
     if request_id is not None:
         q = q.filter(TripShareRequest.id == request_id).with_for_update(of=TripShareRequest)

@@ -304,3 +304,45 @@ def test_companions_booking_on_their_shared_trip_is_there_once(s):
     assert second.trip_id == ana.trip.id
     assert len(rows(TripActivity)) == len(rows(TripBudgetItem)) == len(rows(TripExpense)) == 1
     assert rows(TripExpense)[0].payer_id == payer == ana.traveler_id
+
+
+def test_a_household_member_joins_a_trip_only_when_picked(s):
+    """SPEC-16 §4: being in a household opens nothing. Their name on a booking
+    puts them on no trip until a reviewer ticks them on it."""
+    from app.models import Household, HouseholdMember
+    from app.review import service
+    from app.review.routes import _passenger_context
+
+    ana, ben = Person(s, "ana", trip=("2031-03-01", "2031-03-20")), Person(s, "ben")
+    home = Household(name="Testers")
+    s.add(home)
+    s.flush()
+    members = [HouseholdMember(user_id=p.user.id, household_id=home.id) for p in (ana, ben)]
+    s.add_all(members)
+    s.commit()
+    try:
+        named, = ana.log(_flight("ANA9", "301", "YYZ", "LIS", "2031-03-03T21:00",
+                                 "2031-03-04T09:30", ben.name))
+        assert not scope.can_view_trip(s, ben.user, ana.trip)
+
+        def offered(item):
+            pax = _passenger_context(s, item.extraction["payload"], None, item.owner_id, item)
+            return next(i["selected"] for i in pax["identities"]
+                        if i["id"] == str(ben.traveler_id))
+        assert offered(named) is False                       # listed, not ticked
+
+        item = ana.capture(_flight("ANB8", "302", "LIS", "YYZ", "2031-03-10T11:00",
+                                   "2031-03-10T14:00", ben.name))
+        service.apply_edits(s, item, passenger_ids=[str(ben.traveler_id)], strict=True)
+        assert offered(item) is True
+        mine = scope.capture_edit_filter(ana.user)
+        resolve_pending(s, item_filter=mine, clients_for=integrations.ClientCache(s))
+        item.review = {**(item.review or {}), "required": False, "action_taken": "approved"}
+        s.commit()
+        commit_pending(s, dry_run=False, item_filter=mine, clients_for=integrations.ClientCache(s))
+        assert item.trip_id == ana.trip.id and scope.can_edit_trip(s, ben.user, ana.trip)
+    finally:
+        s.rollback()
+        for row in (*members, home):
+            s.delete(row)
+        s.commit()

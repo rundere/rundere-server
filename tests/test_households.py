@@ -1,0 +1,616 @@
+"""SPEC-16: households. Who is in one and who manages it; invitations that tell
+the inviter nothing about accounts; one account, one household; and what being
+in one shows: names and usernames, never a trip. All data is invented."""
+import logging
+import re
+import sys
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("fastapi")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import account_purge, archive, authn, demo, households, oauth, scope, trip_sharing  # noqa: E402
+from app import models as m  # noqa: E402
+from app.config import settings  # noqa: E402
+from app.db import SessionLocal, engine  # noqa: E402
+from app.main import app  # noqa: E402
+
+m.Base.metadata.create_all(engine)
+PAGE = "/settings/household"
+NAMES = ("ana", "ben", "cam", "sam", "gone", "leaving", "ada")
+
+
+class World:
+    """Ana, Ben and Cam have travellers; Sam has none; Gone is closed, Leaving is
+    waiting to be deleted, and Ada is a server admin. Nobody shares a trip."""
+
+    def __init__(self):
+        self.tag = uuid.uuid4().hex[:6]
+        self.ids, self.heads, self.travellers = {}, {}, {}
+        with SessionLocal() as s:
+            for i, n in enumerate(NAMES):
+                u = m.User(username=self.name(n), email=self.mail(n), auth_source="local",
+                           is_admin=n == "ada", is_active=n != "gone")
+                if n == "leaving":
+                    u.deletion_due_at = datetime.now(timezone.utc) + timedelta(days=3)
+                s.add(u)
+                s.flush()
+                if n in ("ana", "ben", "cam"):
+                    t = m.TravelerIdentity(display_name=f"Hh {n.title()} {self.tag}",
+                                           kind="guest", owner_id=u.id)
+                    s.add(t)
+                    s.flush()
+                    u.traveler_id = self.travellers[n] = t.id
+                self.ids[n] = u.id
+                self.heads[n] = {"Cookie": f"{settings.auth_cookie_name}="
+                                           f"{authn.issue_web_token(u)}"}
+            s.commit()
+        self.client = TestClient(app, follow_redirects=False)
+
+    def name(self, who):
+        return f"hh-{who}-{self.tag}"
+
+    def mail(self, who):
+        return f"hh-{who}-{self.tag}@example.test"
+
+    def post(self, who, path, /, **data):
+        return self.client.post(f"{PAGE}/{path}", headers=self.heads[who], data=data)
+
+    def page(self, who):
+        r = self.client.get(PAGE, headers=self.heads[who])
+        assert r.status_code == 200
+        return r.text
+
+    def create(self, who="ana", name="Tester family"):
+        r = self.post(who, "create", name=name)
+        assert r.status_code == 303, r.text
+        return r
+
+    def invitation(self, who):
+        with SessionLocal() as s:
+            return [r["id"] for r in households.incoming(s, s.get(m.User, self.ids[who]))]
+
+    def join(self, *people, by="ana"):
+        for who in people:
+            self.post(by, "invite", who=self.name(who))
+            assert self.post(who, f"invitations/{self.invitation(who)[-1]}/accept"
+                             ).status_code == 303
+            assert self.role(who) == "member"
+
+    def member(self, who):
+        with SessionLocal() as s:
+            return s.get(m.HouseholdMember, self.ids[who])
+
+    def role(self, who):
+        row = self.member(who)
+        return row and row.role
+
+    def log(self, who):
+        with SessionLocal() as s:
+            return [(e.action, e.actor_id) for e in s.query(m.AccountEvent)
+                    .filter_by(user_id=self.ids[who]).order_by(m.AccountEvent.at)]
+
+    def asks(self, what, *args, who):
+        with SessionLocal() as s:
+            return what(s, s.get(m.User, self.ids[who]), *args)
+
+
+@pytest.fixture
+def w(monkeypatch):
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "auth_cookie_secure", False)
+    monkeypatch.setattr(settings, "public_base_url", "")
+    world = World()
+    yield world
+    ids = list(world.ids.values())
+    with SessionLocal() as s:
+        s.query(m.HouseholdInvite).delete()
+        s.query(m.HouseholdMember).delete()
+        s.query(m.Household).delete()
+        for M, col in ((m.AccountEvent, "user_id"), (m.Trip, "owner_id"),
+                       (m.TravelerIdentity, "owner_id"), (m.PersonalApiToken, "user_id"),
+                       (m.User, "id")):
+            s.query(M).filter(getattr(M, col).in_(ids)).delete(synchronize_session=False)
+        s.query(m.TripTraveler).filter(m.TripTraveler.traveler_id.in_(
+            world.travellers.values())).delete(synchronize_session=False)
+        s.commit()
+
+
+def _err(r):
+    assert r.status_code == 303
+    return "err=" in r.headers["location"]
+
+
+# ------------------------------------------------------------------ joining
+def test_create_invite_and_join(w):
+    w.create()
+    assert w.role("ana") == "manager"
+    w.post("ana", "invite", who=w.name("ben"))
+    home = w.client.get("/", headers=w.heads["ben"]).text
+    assert "Tester family" in home and w.name("ana") in home
+    assert w.role("ben") is None                              # nothing until he says yes
+    invite = w.invitation("ben")[0]
+    for _ in range(2):                                        # twice is safe
+        assert not _err(w.post("ben", f"invitations/{invite}/accept"))
+    assert w.role("ben") == "member"
+    assert w.name("ben") in w.page("ana") and w.name("ana") in w.page("ben")
+    assert ("household_joined", w.ids["ben"]) in w.log("ben")
+
+
+@pytest.mark.parametrize("name", ["", "   ", "x" * 81, "two\nlines"])
+def test_a_household_needs_a_plain_name(w, name):
+    assert _err(w.post("ana", "create", name=name))
+    assert w.role("ana") is None
+
+
+def test_text_people_type_is_never_markup(w):
+    w.create(name="<script>alert(1)</script>")
+    w.post("ana", "invite", who="<img src=x>")
+    page = w.page("ana")
+    assert "<script>alert" not in page and "<img src=x>" not in page
+
+
+def _waiting_rows(w, who="ana"):
+    """What the manager's page shows for each invitation, by the text typed."""
+    part = w.page(who).split("Waiting for an answer</h3>", 1)[-1].split("</ul>", 1)[0]
+    rows = {}
+    for li in re.findall(r"<li.*?</li>", part, re.S):
+        typed = re.search(r"overflow-wrap:anywhere\">(.*?)\s*<span", li, re.S)[1]
+        rows[typed] = re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27}", "ID", li).replace(typed, "TYPED")
+    return rows
+
+
+@pytest.mark.parametrize("target", ["ben", "cam", "gone", "leaving", "ana", "sam"])
+def test_the_manager_learns_nothing_about_the_account(w, target):
+    """Ben is free, Cam manages another household, Sam is already a member here."""
+    w.create()
+    w.join("sam")
+    w.create("cam", "Another family")
+    nobody = w.post("ana", "invite", who="made-up")
+    for typed in (w.name(target), w.mail(target)):
+        r = w.post("ana", "invite", who=typed)
+        assert r.headers["location"] == nobody.headers["location"]
+        rows = _waiting_rows(w)
+        assert rows[typed] == rows["made-up"]
+    if target == "ben":                                       # nor when they say no
+        w.post("ben", f"invitations/{w.invitation('ben')[0]}/decline")
+        assert _waiting_rows(w) == rows and not w.invitation("ben")
+
+
+def test_a_no_outlasts_asking_again_and_starting_over(w):
+    w.create()
+    w.post("ana", "invite", who=w.name("ben"))
+    w.post("ben", f"invitations/{w.invitation('ben')[0]}/decline")
+    with SessionLocal() as s:
+        row = s.query(m.HouseholdInvite).filter_by(typed=w.name("ben")).one().id
+    w.post("ana", f"invites/{row}/cancel")
+    for typed in (w.name("ben"), w.mail("ben")):
+        w.post("ana", "invite", who=typed)
+        assert w.invitation("ben") == []
+    w.post("ana", "close")
+    w.create(name="Second try")
+    w.post("ana", "invite", who=w.name("ben"))
+    assert w.invitation("ben") == []
+
+
+def test_an_invitation_ends(w):
+    w.create()
+    w.join("cam")
+    w.post("ana", f"members/{w.ids['cam']}/manager")
+
+    def asked(by="ana"):
+        w.post(by, "invite", who=w.name("ben"))
+        return w.invitation("ben")[0]
+
+    def refused(invite):
+        assert w.invitation("ben") == [] and _err(w.post("ben", f"invitations/{invite}/accept"))
+        assert w.role("ben") is None
+
+    invite = asked()
+    w.post("ana", f"invites/{invite}/cancel")
+    refused(invite)
+    invite = asked()
+    with SessionLocal() as s:
+        s.get(m.HouseholdInvite, invite).expires_at = datetime.now(timezone.utc)
+        s.commit()
+    refused(invite)
+    with SessionLocal() as s:
+        households.expire_due(s)
+        assert s.get(m.HouseholdInvite, invite) is None
+    invite = asked("cam")                                     # its sender steps down
+    w.post("cam", "step-down")
+    refused(invite)
+    invite = asked()                                          # the household closes
+    w.post("ana", "close")
+    assert w.invitation("ben") == []
+    assert _err(w.post("ben", f"invitations/{invite}/accept"))
+
+
+def test_another_manager_can_revive_an_invitation_whose_sender_is_closed(w):
+    w.create()
+    w.join("cam")
+    w.post("ana", f"members/{w.ids['cam']}/manager")
+    w.post("cam", "invite", who=w.name("ben"))
+    with SessionLocal() as s:
+        s.get(m.User, w.ids["cam"]).is_active = False
+        s.commit()
+    assert w.invitation("ben") == []
+    w.post("ana", "invite", who=w.name("ben"))
+    assert len(w.invitation("ben")) == 1
+
+
+def test_there_is_a_limit_that_cancelling_and_closing_dont_reset(w):
+    w.create()
+    for i in range(households.MAX_LIVE):
+        assert not _err(w.post("ana", "invite", who=f"made-up-{i}"))
+    with SessionLocal() as s:
+        row = s.query(m.HouseholdInvite).filter_by(typed="made-up-0").one().id
+    w.post("ana", f"invites/{row}/cancel")
+    assert _err(w.post("ana", "invite", who="one-more")) and _err(w.post("ana", "link"))
+    w.post("ana", "close")
+    w.create()
+    assert _err(w.post("ana", "invite", who="one-more"))
+
+
+# ------------------------------------------------------------------ one-time links
+def _link(w, who="ana"):
+    r = w.post(who, "link")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    return re.search(r"/household/join#([\w-]+)", r.text)[1]
+
+
+def test_a_link_is_used_once_and_kept_only_as_a_hash(w, caplog):
+    caplog.set_level(logging.DEBUG)
+    w.create()
+    code = _link(w)
+    assert code not in w.page("ana")
+    with SessionLocal() as s:
+        row = s.query(m.HouseholdInvite).filter(m.HouseholdInvite.code_hash.isnot(None)).one()
+        assert code not in str(vars(row))
+        assert not [e for e in s.query(m.AccountEvent) if code in (e.detail or "")]
+    for path in ("/household/join", "/household/join"):       # a mail scanner opens it
+        assert w.client.get(path).status_code == 200
+    # Opened on the wrong account first: nothing is lost.
+    assert not _err(w.post("cam", "claim", code=code))
+    r = w.post("sam", "claim", code=code)
+    assert not _err(r) and code not in r.headers["location"]
+    assert w.invitation("cam") == [] and w.role("sam") is None
+    w.post("sam", f"invitations/{w.invitation('sam')[0]}/accept")
+    assert w.role("sam") == "member"
+    assert _err(w.post("cam", "claim", code=code))
+    assert code not in caplog.text
+
+
+@pytest.mark.parametrize("code", ["", "yhh_wrong", "x" * 5000, "é\x00"])
+def test_a_wrong_code_says_the_same_as_a_dead_one(w, code):
+    w.create()
+    dead = _link(w)
+    with SessionLocal() as s:
+        row = s.query(m.HouseholdInvite).filter(m.HouseholdInvite.code_hash.isnot(None)).one().id
+    w.post("ana", f"invites/{row}/cancel")
+    a, b = w.post("ben", "claim", code=dead), w.post("ben", "claim", code=code)
+    assert _err(a) and a.headers["location"] == b.headers["location"]
+
+
+def test_a_link_opens_no_registration(w, monkeypatch):
+    monkeypatch.setattr(settings, "auth_registration_open", False)
+    w.create()
+    code = _link(w)
+    assert "/register" not in w.client.get("/household/join").text
+    r = w.client.post(f"{PAGE}/claim", data={"code": code})
+    assert r.status_code == 303 and r.headers["location"].startswith("/login")
+    r = w.client.post("/register", data={"username": "hh-new", "password": "pw-invented",
+                                         "email": "hh-new@example.test"})
+    assert r.headers["location"] == "/login"
+    monkeypatch.setattr(settings, "auth_registration_open", True)
+    assert "/register" in w.client.get("/household/join").text
+
+
+# ------------------------------------------------------------------ one household each
+def test_an_account_is_in_one_household(w):
+    w.create()
+    w.create("cam", "Another family")
+    w.join("ben")
+    code = _link(w, "cam")
+    w.post("cam", "invite", who=w.name("ben"))
+    assert _err(w.post("ben", f"invitations/{w.invitation('ben')[0]}/accept"))
+    assert _err(w.post("ben", "claim", code=code)) and _err(w.post("ben", "create", name="Mine"))
+    assert "Another family" not in w.client.get("/", headers=w.heads["ben"]).text
+    w.post("ben", "leave")
+    assert not _err(w.post("ben", f"invitations/{w.invitation('ben')[0]}/accept"))
+    assert w.member("ben").household_id == w.member("cam").household_id
+
+
+def _at_once(*calls):
+    """Each call in its own thread and session, together. What each raised."""
+    gate, out = threading.Barrier(len(calls)), [None] * len(calls)
+
+    def run(i, call):
+        with SessionLocal() as s:
+            gate.wait()
+            try:
+                call(s)
+            except Exception as ex:
+                out[i] = ex
+    threads = [threading.Thread(target=run, args=x) for x in enumerate(calls)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    return out
+
+
+def test_two_yeses_at_once_join_one_household(w):
+    w.create()
+    w.create("cam", "Another family")
+    for by in ("ana", "cam"):
+        w.post(by, "invite", who=w.name("ben"))
+    first, second = w.invitation("ben")
+    ben = SimpleNamespace(id=w.ids["ben"])
+    out = _at_once(lambda s: households.accept(s, ben, first),
+                   lambda s: households.accept(s, ben, second))
+    assert sorted(type(x).__name__ for x in out) == ["NoneType", "Refused"]
+    assert w.role("ben") == "member"
+
+
+def test_the_database_refuses_a_second_household(w, monkeypatch):
+    """Even when the check before it saw nothing."""
+    w.create()
+    w.join("ben")
+    monkeypatch.setattr(households, "_member", lambda s, uid: None)
+    with SessionLocal() as s, pytest.raises(households.Refused):
+        households.create(s, s.get(m.User, w.ids["ben"]), "Second")
+    with SessionLocal() as s:
+        assert s.query(m.Household).filter_by(name="Second").count() == 0
+
+
+def test_two_managers_stepping_down_at_once_leave_one(w):
+    w.create()
+    w.join("ben")
+    w.post("ana", f"members/{w.ids['ben']}/manager")
+    people = [SimpleNamespace(id=w.ids[n]) for n in ("ana", "ben")]
+    out = _at_once(*(lambda s, u=u: households.step_down(s, u) for u in people))
+    assert sorted(type(x).__name__ for x in out) == ["NoneType", "Refused"]
+    assert sorted([w.role("ana"), w.role("ben")]) == ["manager", "member"]
+
+
+# ------------------------------------------------------------------ managing and leaving
+def test_the_last_manager_stays_until_there_is_another(w):
+    w.create()
+    w.join("ben", "cam")
+    for path in ("leave", "step-down"):
+        assert _err(w.post("ana", path)) and w.role("ana") == "manager"
+    w.post("ana", f"members/{w.ids['ben']}/manager")
+    assert ("household_manager_on", w.ids["ana"]) in w.log("ben")
+    with SessionLocal() as s:                                 # one who can't act doesn't count
+        s.get(m.User, w.ids["ben"]).is_active = False
+        s.commit()
+    assert _err(w.post("ana", "leave"))
+    with SessionLocal() as s:
+        s.get(m.User, w.ids["ben"]).is_active = True
+        s.commit()
+    assert not _err(w.post("ana", "leave")) and w.role("ana") is None
+    assert w.role("ben") == "manager"
+
+
+def test_a_manager_removes_members_but_not_managers(w):
+    w.create()
+    w.join("ben", "cam")
+    w.post("ana", f"members/{w.ids['ben']}/manager")
+    assert _err(w.post("ana", f"members/{w.ids['ben']}/remove")) and w.role("ben") == "manager"
+    w.post("ana", "invite", who=w.mail("cam"))
+    w.post("ana", f"members/{w.ids['cam']}/remove")
+    assert w.role("cam") is None and ("household_removed", w.ids["ana"]) in w.log("cam")
+    w.join("cam")                                             # out and in again is clean
+    w.post("cam", "leave")
+    w.join("cam")
+
+
+def test_an_older_invitation_doesnt_let_a_removed_member_back_in(w):
+    w.create()
+    w.post("ana", "invite", who=w.mail("ben"))
+    w.join("ben")
+    assert w.invitation("ben")
+    w.post("ana", f"members/{w.ids['ben']}/remove")
+    assert w.invitation("ben") == []
+    assert set(_waiting_rows(w)) == {w.name("ben")}           # it still looks unanswered
+
+
+def test_closing_ends_it_for_everyone(w):
+    w.create()
+    w.join("ben")
+    w.post("ana", "close")
+    assert w.role("ana") is None and w.role("ben") is None
+    assert ("household_closed", w.ids["ana"]) in w.log("ben")
+    with SessionLocal() as s:
+        assert s.query(m.Household).count() == 0
+
+
+# ------------------------------------------------------------------ who may do what
+CHANGES = ("rename", "invite", "link", "close", "step-down", "members/{member}/manager",
+           "members/{member}/remove", "invites/{invite}/cancel")
+
+
+@pytest.mark.parametrize("path", CHANGES)
+def test_only_a_manager_changes_it(w, path):
+    """A member gets 403; an admin or another household's manager, 404 for ids in it."""
+    w.create()
+    w.join("ben")
+    w.post("ana", "invite", who="made-up")
+    w.create("cam", "Another family")
+    with SessionLocal() as s:
+        invite = s.query(m.HouseholdInvite).filter_by(typed="made-up").one().id
+    url = path.format(member=w.ids["ben"], invite=invite)
+    data = {"name": "Changed", "who": w.name("sam")}
+    assert w.post("ben", url, **data).status_code == 403
+    assert w.post("ada", url, **data).status_code == 404
+    if "{" in path:
+        assert w.post("cam", url, **data).status_code == 404
+    assert w.role("ana") == "manager" and w.role("ben") == "member"
+    with SessionLocal() as s:
+        assert s.get(m.Household, w.member("ana").household_id).name == "Tester family"
+        assert s.get(m.HouseholdInvite, invite).cancelled_at is None
+
+
+def test_someone_elses_invitation_is_a_404(w):
+    w.create()
+    w.post("ana", "invite", who=w.name("ben"))
+    invite = w.invitation("ben")[0]
+    for who in ("cam", "ada", "ana"):
+        for what in ("accept", "decline"):
+            assert w.post(who, f"invitations/{invite}/{what}").status_code == 404
+    assert w.invitation("ben") == [invite]
+
+
+def test_admin_and_manager_give_each_other_nothing(w):
+    w.create()
+    w.join("ada")
+    assert not w.asks(scope.is_household_manager, who="ada")
+    assert w.client.get("/users", headers=w.heads["ana"]).status_code == 403
+    w.post("ana", "invite", who="someone@example.test")
+    assert "someone@example.test" not in w.page("ada")        # a member doesn't see what's typed
+    assert "Tester family" not in w.client.get("/users", headers=w.heads["ada"]).text
+
+
+def test_only_the_web_reaches_it(w):
+    with SessionLocal() as s:
+        user = s.get(m.User, w.ids["ana"])
+        token = oauth.create_pat(s, user, "hh")[1]
+        app_token = authn.issue_access_token(user)
+    for t in (token, app_token):
+        r = w.client.post(f"{PAGE}/create", data={"name": "X"},
+                          headers={"Authorization": f"Bearer {t}"})
+        assert r.status_code == 403
+    assert w.role("ana") is None
+
+
+def test_closed_on_a_demo_server_and_absent_without_sign_in(w, monkeypatch):
+    monkeypatch.setattr(settings, "demo_mode", True)
+    assert demo.enabled() and w.post("ana", "create", name="X").status_code == 403
+    assert "/settings/household/create" not in w.page("ana") and w.role("ana") is None
+    monkeypatch.setattr(settings, "demo_mode", False)
+    monkeypatch.setattr(settings, "auth_required", False)
+    assert w.client.get(PAGE).status_code == w.client.get("/household/join").status_code == 404
+
+
+# ------------------------------------------------------------------ what it shows
+def test_members_know_each_other_and_nobody_elses_people(w):
+    with SessionLocal() as s:
+        guest = m.TravelerIdentity(display_name=f"Hh Guest {w.tag}", owner_id=w.ids["ben"])
+        trip = m.Trip(name="Hh private", owner_id=w.ids["ben"])
+        s.add_all([guest, trip])
+        s.flush()
+        s.add_all([m.TripTraveler(trip_id=trip.id, traveler_id=t)
+                   for t in (guest.id, w.travellers["ben"], w.travellers["cam"])])
+        s.commit()
+        trip_id = trip.id
+
+    def seen(who):
+        return w.asks(scope.visible_traveler_ids, who=who)
+
+    def known(who):
+        with SessionLocal() as s:
+            user = s.get(m.User, w.ids[who])
+            return {u.id for u in s.query(m.User).filter(scope.known_account_filter(s, user))}
+
+    w.create()
+    w.post("ana", "invite", who=w.name("ben"))
+    before = seen("ana"), known("ana")
+    assert w.travellers["ben"] not in before[0]               # asking makes nobody known
+    w.join("ben", "sam", "ada")
+    assert seen("ana") == before[0] | {w.travellers["ben"]}   # not his guest, not Cam
+    assert known("ana") == before[1] | {w.ids[n] for n in ("ben", "sam", "ada")}
+    assert w.travellers["ana"] in seen("ada")                 # as for any member
+    # It opens no trip, to a manager or an admin.
+    for who in ("ana", "sam", "ada"):
+        assert w.client.get(f"/trips/{trip_id}", headers=w.heads[who]).status_code == 404
+    # A closed account drops out, and sees nothing itself.
+    with SessionLocal() as s:
+        s.get(m.User, w.ids["ben"]).is_active = False
+        s.commit()
+    assert seen("ana") == before[0] and w.travellers["ana"] not in seen("ben")
+    w.post("ana", f"members/{w.ids['sam']}/remove")
+    assert w.ids["sam"] not in known("ana") and w.ids["ana"] not in known("sam")
+
+
+def test_a_member_can_be_picked_for_a_trip_and_a_share(w):
+    w.create()
+    w.join("ben", "sam")
+    with SessionLocal() as s:
+        trip = m.Trip(name="Hh trip", owner_id=w.ids["ana"])
+        s.add(trip)
+        s.commit()
+        ana = s.get(m.User, w.ids["ana"])
+        assert {u.id for u in trip_sharing.choices(s, ana, trip)} == {w.ids["ben"], w.ids["sam"]}
+        # A guest typed by name is a new guest, whoever in the household has that name.
+        from app.trips import who
+        typed = who.quick_add_guest(s, trip.id, f"Hh Ben {w.tag}", ana)
+        assert typed.id != w.travellers["ben"] and not scope.can_view_trip(
+            s, s.get(m.User, w.ids["ben"]), trip)
+        s.rollback()
+        trip_id = trip.id
+    w.client.post(f"/trips/{trip_id}/travelers", headers=w.heads["ana"],
+                  data={"traveler_id": w.travellers["ben"]})
+    assert w.client.get(f"/trips/{trip_id}", headers=w.heads["ben"]).status_code == 200
+
+
+# ------------------------------------------------------------------ deleting an account, and the archive
+def _purge(w, who):
+    with SessionLocal() as s:
+        account_purge.purge(s, w.ids[who])
+        s.commit()
+
+
+def test_the_longest_standing_member_takes_over(w):
+    w.create()
+    w.join("cam", "ben", "sam")
+    with SessionLocal() as s:
+        now = datetime.now(timezone.utc)
+        for i, n in enumerate(("cam", "sam", "ben")):
+            s.get(m.HouseholdMember, w.ids[n]).joined_at = now + timedelta(seconds=i)
+        s.get(m.HouseholdMember, w.ids["cam"]).managed = True     # never one of these (D-286)
+        s.commit()
+    w.post("ana", "invite", who="made-up")
+    _purge(w, "ana")
+    assert (w.role("cam"), w.role("sam"), w.role("ben")) == ("member", "manager", "member")
+    assert w.log("sam")[-1] == ("household_manager_on", None)
+    with SessionLocal() as s:
+        assert s.query(m.HouseholdInvite).filter_by(created_by=w.ids["ana"]).count() == 0
+    _purge(w, "ben")                                          # a member just goes
+    assert w.role("sam") == "manager"
+    _purge(w, "sam")                                          # only the managed one is left
+    assert w.role("cam") is None
+    with SessionLocal() as s:
+        assert s.query(m.Household).count() == 0
+
+
+def test_deleting_an_invited_account_isnt_told(w):
+    w.create()
+    w.post("ana", "invite", who=w.name("ben"))
+    before = w.page("ana")
+    _purge(w, "ben")
+    assert w.page("ana") == before
+    with SessionLocal() as s:
+        assert s.query(m.HouseholdInvite).filter_by(user_id=w.ids["ben"]).count() == 0
+
+
+def test_the_archive_holds_the_name_and_role_and_nobody_else(w):
+    w.create()
+    w.join("ben")
+    assert w.asks(archive.account_section, who="ana")["household"] == {
+        "name": "Tester family", "role": "manager"}
+    w.post("ana", f"members/{w.ids['ben']}/manager")
+    section = w.asks(archive.account_section, who="ben")
+    assert section["household"]["role"] == "manager"
+    by = {e["action"]: e["by"] for e in section["account_log"]}
+    assert by["household_manager_on"] == "a household manager"
+    assert by["household_joined"] == "you"
+    assert w.name("ana") not in str(section) and w.ids["ana"] not in str(section)
+    assert w.asks(archive.account_section, who="cam")["household"] is None

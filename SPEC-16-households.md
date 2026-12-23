@@ -1,7 +1,9 @@
 # SPEC-16 — Households
 
 Status: **agreed 2026-12-22; managed accounts (D-286) and what they change about sharing
-settled with the owner 2026-12-23. Nothing here is built.** Release: **5.3**, with
+settled with the owner 2026-12-23.** Built so far: households, their managers and members,
+and invitations (§3, §6). Not yet: people without a login, managed accounts (§4.1),
+automatic sharing (§4), the order of the pickers, and the API (§9). Release: **5.3**, with
 linked trips and import (SPEC-14, SPEC-13 §7).
 
 ## 1. Why
@@ -50,6 +52,14 @@ another server uses a linked trip (SPEC-14).
 
 - **Pickers** put household members first when choosing travellers and shares. They count
   as people you know (D-265, D-285).
+  - **What that shows:** a member's name and username, both ways. Not who they travel with,
+    the travellers they made, or anything on their travel profile. An invitation makes
+    nobody known. An account that is closed or waiting to be deleted drops out.
+  - **A member is only ever picked, never matched.** Someone on a trip can edit it (D-199),
+    so a name alone must not put a member on one: not a passenger's name on a booking
+    (which adds people you already travel with, D-270), and not a guest typed by name. In
+    review a member is listed under Who flew, unticked, and joins the trip when ticked. Once
+    you are on a trip together, D-270 applies as for anyone.
 - **Acting for someone.** A manager can open the home, travel, packing and discovery
   profiles of a person without a login, the pages an admin uses today (`?for=`). An
   admin of the server gets no new access.
@@ -135,12 +145,32 @@ shown to anyone outside it.
 - **Joining** takes an invitation from a manager and a yes from the person. By username
   or email on this server, or a one-time link for someone who has no account yet. It
   creates an account only where the server allows that.
+  - **The manager never learns whether an account exists**, or that someone is in another
+    household. As for a trip's share request (D-285): the same row and answer for any text,
+    a "no" keeps showing as waiting and outlasts asking again, and nothing is emailed.
+    The person sees who asks and the household's name, not who is in it. All managers see
+    what was typed. Members don't.
+  - **7 days, and 20 at a time** per household, counting cancelled and answered ones. Closing
+    a household and starting another resets neither the count nor a "no".
+  - **An invitation ends** when its sender stops being a manager, or their account is closed.
+  - **The link** is `https://<server>/household/join#<code>`: 256 random bits after the `#`,
+    shown once and stored as a hash. Opening it uses nothing up. Someone signed in brings the
+    code, sees who invites them, and answers. It works for whoever holds it until someone
+    joins or says no.
+  - **Someone already in a household** has to leave it before they can say yes.
 - **Leaving, or being removed**, ends the household's automatic shares in both directions.
   Trips they travel on, and shares made by hand, stay. Nothing of theirs is deleted.
 - **The last manager** must name another manager or close the household before leaving.
   Closing it removes the group and its automatic shares only. If the last manager's
   account is deleted (D-242), the longest-standing member becomes manager, or the
   household closes if there is none. A managed account never becomes manager this way.
+  - A manager whose account is closed or waiting to be deleted doesn't count as another
+    manager, and takes over only when nobody else can.
+  - **A manager can't remove another manager**, or take the role away. Each steps down or
+    leaves themself, so neither parent can put the other out. Any manager can close the
+    household.
+  - If an admin closes the only manager's account, nobody can manage the household until the
+    account is opened again or deleted. Members can still leave.
 - **People without a login stay with the household** when the manager who added them
   leaves, so the other parent keeps them. The one leaving is offered a copy of each. When
   a household closes, each goes to the manager who added them.
@@ -169,13 +199,13 @@ settles it per region before opening one.
 |---|---|
 | `households` | `id`, `name`, `created_at` |
 | `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `joined_at` |
-| `household_invites` | `household_id`, `user_id` or `email`, `code_hash`, `expires_at`, `created_by` |
+| `household_invites` | `household_id`, `created_by`, `typed` (or `code_hash` for a link), `user_id` (the account it matched), `answer`, `cancelled_at`, `created_at`, `expires_at` |
 | `traveler_identities` | adds `household_id`: a person without a login who belongs to one |
 | `users` | adds `share_with_household`, off by default |
 | `trip_members` | adds `via_household`: shares to remove when someone leaves |
 
-- **Scope:** new predicates in `app/scope.py`: `household_of`, `can_act_for`,
-  `managed_owner_ids`. An automatic share is an ordinary share row, so it changes no
+- **Scope:** new predicates in `app/scope.py`: `household_of`, `is_household_manager`,
+  `can_act_for`, `managed_owner_ids`. An automatic share is an ordinary share row, so it changes no
   predicate. A manager's view of a managed account's trips does: `trip_filter`,
   `can_view_trip` and `trip_role` gain §4.2's row.
 - **Export (SPEC-13 §7.2):** a member's archive holds the household's name and their role.

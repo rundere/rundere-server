@@ -116,6 +116,19 @@ _ENTRIES: tuple[Entry, ...] = (
     Entry("origins", ACCOUNT, EXPORT_NO, DELETE, _u("user_id"),
           export_note="which rows came from another server (SPEC-14 §6.1); means nothing "
                       "on a third one"),
+    Entry("households", ACCOUNT, EXPORT_OWN, CONDITIONAL,
+          parent="household_members.household_id",
+          export_note="the name of the person's own household (D-280)",
+          deletion_note="stays for the others; closed when nobody is left who can manage it "
+                        "(SPEC-16 §6)"),
+    Entry("household_members", ACCOUNT, EXPORT_OWN, DELETE, _u("user_id"),
+          export_note="the person's own role; never who else is in it",
+          deletion_note="when they were the last manager, the longest-standing member "
+                        "becomes one (SPEC-16 §6)"),
+    Entry("household_invites", ACCOUNT, EXPORT_NO, CONDITIONAL, _u("created_by", "user_id"),
+          export_note="names other accounts, and ends within 7 days",
+          deletion_note="the ones they sent are deleted; one sent to them stays, without "
+                        "the link, until it expires, as trip_share_requests do (D-285)"),
     Entry("account_deletions", ACCOUNT, EXPORT_NO, KEEP_ANONYMISED,
           _u("user_id", "requested_by"),
           export_note="the request to delete the account; the person sees it on the "

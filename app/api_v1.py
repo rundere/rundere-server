@@ -1175,7 +1175,8 @@ def _review_detail(session: Session, item: TravelItem, user) -> ReviewItemDetail
                                                           load_enablement(session))]
                   if item.extraction else [])
     from app.review.routes import default_traveler
-    pax = _passenger_context(session, payload, default_traveler(session, item), item.owner_id)
+    pax = _passenger_context(session, payload, default_traveler(session, item), item.owner_id,
+                             item)
     who_ctx = _who_context(session, item, payload)
     start, end = (item_date_span(payload) or (None, None))
     trip_opts = []
