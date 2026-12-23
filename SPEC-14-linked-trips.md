@@ -1,7 +1,9 @@
 # SPEC-14 — Linked trips: sharing a trip between two servers
 
 Status: **proposed 2026-12-22; agreed by merging. Built so far: D-285, D-284 and `origins` (§12).**
-Releases: **5.3** (viewing, §1 to §8) and **5.4** (editing, §9). Both are
+Release: **5.3**, viewing (§1 to §8) and editing (§9) together, with import and households
+(owner, 2026-12-23). Where this spec says 5.4, it means the second step of the build. So a
+released traveller's link can edit from the start. Both steps are
 security-sensitive: each PR that adds an endpoint or a credential needs review
 against §7 before it merges.
 

@@ -827,8 +827,8 @@ Migrations: 8b added `archive_exports` (0054); 9b added the deletion record
 
 ## 7. Import, moving and the trip file (proposed)
 
-Status: **proposed 2026-12-22, YONDER-274; agreed by merging. Not built.** Release 5.5,
-except the trip file and §7.2's first row, which 5.3 needs (SPEC-14).
+Status: **proposed 2026-12-22, YONDER-274; agreed by merging. Not built.** Release **5.3**, with
+linked trips and households (owner, 2026-12-23).
 
 ### 7.1 Decisions
 
