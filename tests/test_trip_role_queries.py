@@ -95,8 +95,9 @@ def _queries(path, user):
         r = client.get(path, headers={"Authorization": f"Bearer {authn.issue_access_token(user)}"})
     finally:
         event.remove(engine, "before_cursor_execute", count)
-    assert r.status_code == 200
-    return len(n), r
+    # Not a sign-in step it was sent to instead.
+    assert r.status_code == 200 and r.url.path == path, r.url
+    return len(n)
 
 
 @pytest.mark.parametrize("path", ["/api/v1/trips", "/trips", "/", "/api/v1/dashboard",
@@ -116,7 +117,7 @@ def test_more_trips_or_shares_take_no_more_queries(made, path):
             add(TripMember(trip_id=t.id, user_id=viewer.id))
             add(TripMember(trip_id=mine.id, user_id=_user(add, "extra").id))
         s.commit()
-        return _queries(path.replace("{trip}", mine.id), who)[0]
+        return _queries(path.replace("{trip}", mine.id), who)
 
     few = more(5)
     assert more(15) == few
