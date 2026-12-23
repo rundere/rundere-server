@@ -113,6 +113,7 @@ hands on. "With the trip" below means the row follows its trip either way.
 |---|---|---|---|---|
 | `trips` | The trip | `owner_id` | Owned: in full. Shared: a header only | Owned: deleted or handed over (§3.4). Others': untouched |
 | `trip_members` | View-only shares | `user_id` (who it's shared with) | No | The person's own shares deleted. Shares of a deleted trip go with the trip |
+| `trip_share_requests` | Requests to share a trip, waiting up to 30 days (D-285) | `requested_by`, `user_id` (the account it matched) | No | The person's own requests deleted. One sent to them loses its `user_id` but stays until it expires, with the username or email its sender typed: removing it would tell the sender there was an account |
 | `trip_travelers` | The roster | `traveler_id` | As names. Owned: the whole roster. Shared: only the people their exported rows name | With the trip. On a surviving trip the row stays, now a guest |
 | `trip_activities` | Timeline items | Its trip. No author column | Owned: all. Shared: only items logged from the person's own captures | With the trip |
 | `trip_activity_travelers` | Who an item is for | `traveler_id` | As names | With the trip |

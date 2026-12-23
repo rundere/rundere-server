@@ -1,0 +1,18 @@
+{# D-285: trips others ask to share, on Home and Trips. Only who asks, the
+   trip's name and its dates, until this person accepts. #}
+{% if share_requests %}
+<section aria-label="Trips people want to share with you" style="margin:0 0 16px">
+  {% for r in share_requests %}
+  <div style="border:1px solid var(--line);border-radius:14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 14px;margin-bottom:8px">
+    <span style="flex:1 1 220px;overflow-wrap:anywhere"><strong>{{ r.from_username }}</strong> wants to share a trip
+      with you, to view: <strong>{{ r.trip_name }}</strong>{% if r.when %} ({{ r.when }}){% endif %}</span>
+    <div style="display:flex;gap:8px">
+    <form method="post" action="/trips/share-requests/{{ r.id }}/accept" style="margin:0">
+      <button class="btn btn-primary act primary" type="submit">Accept</button></form>
+    <form method="post" action="/trips/share-requests/{{ r.id }}/decline" style="margin:0">
+      <button class="btn act" type="submit">No thanks</button></form>
+    </div>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}

@@ -163,6 +163,11 @@ _ENTRIES: tuple[Entry, ...] = (
     Entry("trip_members", TRIP, EXPORT_NO, DELETE, _u("user_id"),
           export_note="sharing lists name other accounts (SPEC-13 §2.6)",
           deletion_note="the person's own shares; shares of a deleted trip go with the trip"),
+    Entry("trip_share_requests", TRIP, EXPORT_NO, CONDITIONAL, _u("requested_by", "user_id"),
+          export_note="names other accounts, and ends within 30 days (D-285)",
+          deletion_note="the person's own requests are deleted; one sent to them stays, "
+                        "without the link, until it expires: its owner must not learn that "
+                        "there was an account"),
     Entry("trip_travelers", TRIP, EXPORT_NAMES, WITH_TRIP, _t("traveler_id"),
           deletion_note="on a surviving trip the row stays, now a guest"),
     Entry("trip_activities", TRIP, EXPORT_TRIP, WITH_TRIP, parent="trips.id",

@@ -93,6 +93,8 @@ class Person:
         # Shared with a second account of their own, so shares have a row too.
         friend = add(m.User, username=f"{name}-friend", auth_source="local")
         add(m.TripMember, trip_id=tid, user_id=friend.id)
+        asked = add(m.TripShareRequest, trip_id=tid, requested_by=uid, user_id=friend.id,
+                    typed=f"{k}@example.test", expires_at=NOW + timedelta(days=9))
 
         act = add(m.TripActivity, trip_id=tid, type="note", starts_at="2031-03-04T09:00",
                   values={"title": f"{k} walk", "when": "2031-03-04T09:00"},
@@ -178,7 +180,7 @@ class Person:
             "item_ids": items, "traveler_id": guest.id, "traveler_ids": [guest.id],
             "payer_id": guest.id, "from_traveler_id": guest.id, "to_traveler_id": t.id,
             "user_id": uid, "grant_id": grant.id, "token_id": token.id, "export_id": export.id,
-            "job_id": run.id, "integration_id": link.id}
+            "job_id": run.id, "integration_id": link.id, "request_id": asked.id}
 
     def _pipeline(self, s, batch_id):
         """Their bookings, through every stage as their own buttons run it."""
@@ -390,13 +392,6 @@ def _leaks(r, person, allowed=()):
 
 
 # ------------------------------------------------------------------ the rules
-def _in_the_share_picker(person):
-    """The one thing of another account's that still shows, on one's own trip:
-    the picker offers every active account by name. D-285 (SPEC-14) replaces it,
-    and takes this exception with it."""
-    return {person.user.username, person.user.id}
-
-
 # Pages an admin runs the accounts from: they name the accounts, and the travellers
 # an account can be linked to (D-124), nothing more.
 ADMIN_PAGES = {"/users", "/settings/integrations"}
@@ -411,9 +406,8 @@ NOTHING_THERE = {"/account/export/{export_id}/download", "/api/v1/jobs/{job_id}"
                  "/review/item/{item_id}/manual"}
 # Doing these to one's own trip is meant to reach another account, or ends the
 # trip the other requests need. Their rules have tests of their own.
-OWN_TRIP_ONLY = {"/trips/{trip_id}/delete", "/trips/{trip_id}/cancel", "/trips/{trip_id}/share",
-                 "/trips/{trip_id}/owner", "/api/v1/trips/{trip_id}/owner",
-                 "/api/v1/trips/{trip_id}/shares"}
+OWN_TRIP_ONLY = {"/trips/{trip_id}/delete", "/trips/{trip_id}/cancel", "/trips/{trip_id}/owner",
+                 "/api/v1/trips/{trip_id}/owner"}
 
 
 def _takes_an_id(path, person):
@@ -500,7 +494,7 @@ def test_nor_through_a_trip_of_their_own(world, who):
         before, changed = _changed(engine, ana, before)
         if changed:
             bad.append(f"{method} {path} ({r.status_code}) changed Ana's {changed}")
-        if leaks := _leaks(r, ana, _in_the_share_picker(ana)):
+        if leaks := _leaks(r, ana):
             bad.append(f"{method} {path} ({r.status_code}) shows {leaks}")
         if inside and method == "get" and r.status_code not in (403, 404):
             bad.append(f"get {path} answered {r.status_code}")
@@ -526,7 +520,7 @@ def test_their_own_pages_and_lists_hold_nothing_of_anas(world, who):
             bad.append(f"{method} {path} ({r.status_code}) changed Ana's {changed}")
         if r.status_code >= 500:
             bad.append(f"{method} {path}: {r.status_code}")
-        allowed = _in_the_share_picker(ana) if mine else set()
+        allowed = set()
         if who == "root" and path in ADMIN_PAGES:
             allowed = {ana.user.username, ana.user.id, ana.user.email, ana.companion}
         if leaks := _leaks(r, ana, allowed):

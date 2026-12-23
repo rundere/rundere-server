@@ -117,10 +117,18 @@ if DEPS:
             # a different user can't see it (404, not 403)
             assert client.get(f"/trips/{tid}", headers=_bearer(other),
                               follow_redirects=False).status_code == 404
-            # owner shares it → now visible
-            assert client.post(f"/trips/{tid}/share", headers=_bearer(owner),
-                               data={"user_id": other.id},
-                               follow_redirects=False).status_code in (200, 303)
+            # sharing with someone they don't know does nothing (D-285) ...
+            client.post(f"/trips/{tid}/share", headers=_bearer(owner),
+                        data={"user_id": other.id}, follow_redirects=False)
+            assert client.get(f"/trips/{tid}", headers=_bearer(other),
+                              follow_redirects=False).status_code == 404
+            # ... asking them, and their yes, makes it visible
+            client.post(f"/trips/{tid}/share-request", headers=_bearer(owner),
+                        data={"who": other.username}, follow_redirects=False)
+            asked = client.get("/api/v1/share-requests", headers=_bearer(other)).json()
+            assert client.post(f"/trips/share-requests/{asked[0]['id']}/accept",
+                               headers=_bearer(other),
+                               follow_redirects=False).headers["location"] == f"/trips/{tid}"
             assert client.get(f"/trips/{tid}", headers=_bearer(other),
                               follow_redirects=False).status_code == 200
             # a non-owner cannot share

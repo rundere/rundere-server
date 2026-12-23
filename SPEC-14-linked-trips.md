@@ -67,6 +67,30 @@ port. The host must be reachable from it.
   already see (`scope.visible_traveler_ids`). For anyone else the owner types an exact
   username or email. That makes a request the other person accepts, and the owner gets the
   same answer whether or not the account exists.
+  - **Who is offered:** an account whose traveller the owner can see, or one that owns or
+    views a trip with them (its username is already in that trip's Sharing panel; an
+    account with no traveller is only known this way). Sharing with any other id is
+    refused, the same whether or not it is an account's.
+  - **An ownerless trip keeps the whole list, for admins only.** They run the accounts,
+    and the apps choose a trip's owner from the same `choices`.
+  - **What the owner sees never depends on the account.** Every request waits under the
+    text they typed, for 30 days: for a real account, a made-up one, a closed one, or
+    someone already on the trip. A "no" isn't shown, and it outlasts asking again
+    while that request lives. Someone can have 25 requests at a time.
+  - **The account is matched once, when the owner asks,** by email first and then by
+    exact username, so a request can't reach someone who takes the name later.
+  - **What the other person sees:** on Home and Trips, and at `GET /api/v1/share-requests`,
+    who asks and the trip's name and dates. Accepting gives view access (D-122). Until
+    then the request gives them nothing, and it makes neither person known to the other.
+  - **No email and no notification.** An email would send the owner's words to any address
+    with an account here, and take longer for a real account than for a made-up one.
+  - **It ends** when it is cancelled, when it expires, or when the person who asked no
+    longer decides who sees the trip. No MCP tools, as for all sharing.
+  - **Known limits.** Email addresses aren't verified here, so a request by email reaches
+    the account that gives that address. A person who said no by mistake can't take it
+    back until the request expires, and cancelling and asking again renews it. Anyone with
+    an account can put a request, with their username and a trip's name, on another
+    person's Home, and a "no" covers one trip.
 
 ## 3. Invitations
 
@@ -295,5 +319,5 @@ A relay would put someone else in the path of private data, so there is none.
 6. Release 5.3 after a real test between two servers, one with no open port.
 7. 5.4: proposals, edits, Discover and packing, filing captures, costs to read.
 
-Migrations: 0065 (`trip_links`, `linked_trips`, `origins`, `traveler_identities.link_id`),
-0066 for 5.4. Re-check the numbers after merging `main`.
+Migrations: 0065 (`trip_share_requests`, D-285), 0066 (`trip_links`, `linked_trips`,
+`origins`, `traveler_identities.link_id`), 0067 for 5.4. Re-check the numbers after merging `main`.
