@@ -100,9 +100,7 @@ _HTTP = re.compile(r"https?://", re.I)
 # client could take for a link that isn't to a web page.
 _OTHER_LINK = re.compile(r"\s*(?!https?:)([a-z][a-z0-9+.-]*://|(javascript|vbscript):|"
                          r"data:[a-z]+/)", re.I)
-# polyline6 (resolve/routing.py): each number is up to six continuing characters
-# and one that ends it. Checked first: decoding an endless number is quadratic.
-_POLYLINE = re.compile(r"(?:[_-~]{0,6}[?-^])*")
+_DIGITS = 6                              # most continuing characters in one polyline number
 
 
 def _day(value) -> str | None:
@@ -125,9 +123,26 @@ def _when(value) -> str | None:
     return text
 
 
+def _whole_numbers(polyline: str) -> bool:
+    """polyline6 (resolve/routing.py): a number is some characters that continue
+    it (codes 95 to 126) and one that ends it (63 to 94). Checked before
+    decoding, because decoding an endless number is quadratic."""
+    run = 0
+    for code in map(ord, polyline):
+        if 95 <= code <= 126:
+            run += 1
+        elif 63 <= code <= 94:
+            run = 0
+        else:
+            return False
+        if run > _DIGITS:
+            return False
+    return run == 0
+
+
 def _road_ok(polyline: str) -> bool:
     from resolve.routing import decode_polyline
-    if not _POLYLINE.fullmatch(polyline):
+    if not _whole_numbers(polyline):
         return False
     try:
         points = decode_polyline(polyline)

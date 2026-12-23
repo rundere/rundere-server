@@ -170,9 +170,14 @@ async def confirm_import(token: str, request: Request, user: User = Depends(conf
                                       reuse=reuse, again=form.get("again") == "1")
     if trip_id is None:
         return _gone(request, user)
-    # Already here, or deleted since and not asked for: the preview says which.
-    return RedirectResponse(f"/trips/{trip_id}" if trip_id else f"{IMPORT}/{token}",
-                            status_code=303)
+    if trip_id:
+        return RedirectResponse(f"/trips/{trip_id}", status_code=303)
+    # Already here, or deleted since and not asked for: the preview says which. It
+    # is found by the store's own token, so nothing from the request is in the URL.
+    waiting = await run_in_threadpool(import_store.waiting, user.id, KIND)
+    if waiting is None:
+        return _gone(request, user)
+    return RedirectResponse(f"{IMPORT}/{waiting}", status_code=303)
 
 
 def _import(user_id: str, token: str, *, me: str, reuse: set[str], again: bool) -> str | None:
