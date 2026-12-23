@@ -126,6 +126,10 @@ def w(monkeypatch):
                        (m.TravelerIdentity, "owner_id"), (m.PersonalApiToken, "user_id"),
                        (m.User, "id")):
             s.query(M).filter(getattr(M, col).in_(ids)).delete(synchronize_session=False)
+        # By id too: a purged account's traveller stays, ownerless, and a lone
+        # traveller changes how other files' bookings resolve.
+        s.query(m.TravelerIdentity).filter(m.TravelerIdentity.id.in_(
+            world.travellers.values())).delete(synchronize_session=False)
         s.query(m.TripTraveler).filter(m.TripTraveler.traveler_id.in_(
             world.travellers.values())).delete(synchronize_session=False)
         s.commit()
