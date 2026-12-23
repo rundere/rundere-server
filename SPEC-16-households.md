@@ -102,6 +102,8 @@ another server uses a linked trip (SPEC-14).
   - Turning an account off and on, ending its sessions, deleting and releasing it work for
     every kind, because Run·dere keeps its own sessions. If a managed account moves to SSO
     it stays managed, without sign-in links.
+- **A second step** (SPEC-17, D-287), where the server requires one, applies to managed
+  accounts like any other. A manager can clear a lost one for an account they manage.
 - **What a manager can do to it:** make a new sign-in link, which ends its sessions; turn
   it off and on; delete it, through D-242's confirmation and 7 days; release it.
 - **What a manager can see:** the trips it **owns**, view-only. That is what a viewer
