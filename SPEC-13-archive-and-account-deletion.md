@@ -14,7 +14,7 @@ removes its credentials and files, but nothing deletes an account.
 
 This spec has three parts, in the order the work depends on them:
 
-1. **The table-ownership map** (§1): what each of the 61 tables holds, how a
+1. **The table-ownership map** (§1): what each of the 64 tables holds, how a
    row is tied to a person, and what export and deletion do with it.
 2. **D-241, the Run·dere archive** (§2): a versioned export of a person's own
    data.
@@ -54,7 +54,7 @@ server, are left for 5.x (owner, 2026-11-13). **§7 proposes import and the trip
 The "Export" and "On deletion" columns are summaries. §2.4 and §3.5 are the
 rules.
 
-### 1.2 Account and sign-in (14 tables)
+### 1.2 Account and sign-in (17 tables)
 
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
@@ -71,6 +71,9 @@ rules.
 | `ai_calls` | One row per AI call: feature, model, duration, outcome | `user_id` (nullable) | No. It holds no content, and it's gone after 90 days | Kept: `user_id` cleared. The row still ages out at 90 days |
 | `archive_exports` | One row per build of the person's archive (§2.5). The zip is at `<TX_EXPORT_DIR>/<user_id>/<id>.zip` | `user_id`, and the folder | No: bookkeeping for the archive itself | Deleted, with the person's export folder |
 | `origins` | Which row of another server a local row came from (SPEC-14 §6.1) | `user_id` | No: it means nothing on a third server | Deleted |
+| `households` | A household: its name (SPEC-16, D-280) | Through `household_members` | The name of the person's own household | Stays for the others. Closed when nobody is left who can manage it (SPEC-16 §6) |
+| `household_members` | Which household an account is in, and its role | `user_id` (primary key) | Their own role, never who else is in it | Deleted. If they were the last manager, the longest-standing member becomes one |
+| `household_invites` | Invitations, waiting up to 7 days | `created_by`, `user_id` (the account it matched) | No | The ones they sent are cancelled and pass to another manager of that household without the text typed, so a "no" still counts, or are deleted when it has none. One sent to them loses its `user_id` but stays until it expires, as `trip_share_requests` do |
 | `account_deletions` | A request to delete an account: who asked, the due date, the per-trip choices (§3.3) | `user_id` (whose account), `requested_by` (who asked) | No. The person sees it on the locked page and in their account log | Kept without the person: `user_id` and the choices cleared, so the mailbox step can be retried (§3.5). In other people's records, an admin who asked or an heir who was named is cleared |
 
 ### 1.3 The traveller and their profiles (4 tables)
@@ -285,9 +288,10 @@ lists in §2.4 and checked against real output there.
 proxy), when the account was made, whether it is an admin, the support-access
 setting (D-211), the theme and scenery choice (D-237, D-239) and how often
 Surprise me changes (D-257) and Match my next trip's fallback (D-259), the trip-map
-kinds they turned off (D-256), and the
-person's own account log (action, time, and "you", "an admin" or "the
-server"). The log's `detail` column is left out, because it can name other
+kinds they turned off (D-256), their household's name and their role in it
+(SPEC-16, or null; missing before 5.3), and the
+person's own account log (action, time, and "you", "an admin", "a household manager"
+or "the server"). The log's `detail` column is left out, because it can name other
 rows.
 
 **`profile/traveller.json`**: the person's traveller (name, aliases,
@@ -572,7 +576,7 @@ for admins. It is driven by the registry of §1.1, and these rules hold:
   rows.
 - **Order.** Trips first (§3.4), each through the existing `purge_trip`. Then
   per-person trip data, own-only content, the capture pipeline, the profiles
-  and traveller, the sign-in rows, the unlinking of §1.2 and §1.8, and the
+  and traveller, the household (SPEC-16 §6), the sign-in rows, the unlinking of §1.2 and §1.8, and the
   `users` row last.
 - **No reliance on cascades.** A few tables have database foreign keys
   (`refresh_tokens`, `password_reset_tokens`, `item_keys`, `commit_attempts`,

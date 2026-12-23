@@ -46,7 +46,8 @@ from sqlalchemy.orm import Session
 from app import scope, server_identity
 from app.config import settings
 from app.models import (AccountEvent, Bag, DiscoveryExclusion, DiscoveryFinding,
-                        DiscoveryItem, DiscoveryProfile, Document, HomeProfile,
+                        DiscoveryItem, DiscoveryProfile, Document, HomeProfile, Household,
+                        HouseholdMember,
                         InventoryItem, JournalEntry, PackingItem, PackingPlan,
                         PackingProfile, PackingTemplate, PackingTemplateItem, PlaceList,
                         PlaceListMember, SavedPlace, SavedPlaceFiling, TravelItem,
@@ -67,6 +68,7 @@ NOT_INCLUDED = (
     "The AI call log and Discovery run history.",
     "Server-wide data: the packing catalogue, the phrasebook, rules and settings.",
     "Who your trips are shared with.",
+    "Who else is in your household.",
     "Other people's data. On a trip shared with you, only what you added; other "
     "travellers appear as names.",
     "Anything kept in AirTrail or AdventureLog. Those services have their own exports.",
@@ -113,10 +115,16 @@ def account_section(session: Session, user: User) -> dict:
     events = (session.query(AccountEvent).filter(AccountEvent.user_id == user.id)
               .order_by(AccountEvent.at, AccountEvent.id).all())
 
-    def by(actor_id) -> str:
-        if actor_id is None:
+    def by(e) -> str:
+        if e.actor_id is None:
             return "the server"
-        return "you" if actor_id == user.id else "an admin"
+        if e.actor_id == user.id:
+            return "you"
+        # Being a household's manager is no admin right, nor the other way (D-280).
+        return "a household manager" if e.action.startswith("household_") else "an admin"
+
+    member = session.get(HouseholdMember, user.id)
+    household = session.get(Household, member.household_id) if member else None
 
     return {
         "username": user.username,
@@ -136,8 +144,11 @@ def account_section(session: Session, user: User) -> dict:
         "theme_fallback": _s(user.theme_fallback),
         # The trip-map kinds they turned off (D-256).
         "trip_map_hidden": list(user.trip_map_hidden or []),
+        # Its name and their own role, never who else is in it (SPEC-16 §8).
+        "household": None if household is None else {"name": household.name,
+                                                     "role": member.role},
         # Action and time only: `detail` can name other rows, so it stays out.
-        "account_log": [{"action": e.action, "at": _z(e.at), "by": by(e.actor_id)}
+        "account_log": [{"action": e.action, "at": _z(e.at), "by": by(e)}
                         for e in events],
     }
 

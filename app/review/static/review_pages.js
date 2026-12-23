@@ -196,6 +196,23 @@
     el.textContent = "Good " + part + (name ? ", " + name : "");
   });
 
+  // household_join.html: the one-time code sits after the "#", so it never
+  // reaches the server in an address or a log (SPEC-16 §6). Keep it for this tab
+  // while the person signs in, and take it out of the address bar.
+  R.onLoad("#hh-join", function (el) {
+    var code = (location.hash || "").slice(1);
+    try {
+      if (code) sessionStorage.setItem("rd-household-code", code);
+      else code = sessionStorage.getItem("rd-household-code") || "";
+    } catch (err) { /* storage is off: the field still takes a pasted code */ }
+    if (location.hash) history.replaceState(null, "", location.pathname);
+    var field = el.querySelector("input[name=code]");
+    if (field && code) field.value = code;
+  });
+  R.onLoad("#household", function () {
+    try { sessionStorage.removeItem("rd-household-code"); } catch (err) { /* nothing kept */ }
+  });
+
   // places/_place_sheet.html: Escape closes the place sheet; focus it on open.
   R.onLoad("#pl-sheet-backdrop", function () {
     var host = document.getElementById("pl-sheet");

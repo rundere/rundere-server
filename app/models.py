@@ -1630,6 +1630,52 @@ class Origin(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class Household(Base):
+    """A group of people (SPEC-16, D-280). It never owns data and by itself opens
+    no trip: it says who is in it and who manages it, nothing more."""
+    __tablename__ = "households"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class HouseholdMember(Base):
+    """An account in a household. The account is the primary key, so the database
+    itself keeps one account in one household (SPEC-16 §3)."""
+    __tablename__ = "household_members"
+
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    household_id: Mapped[str] = mapped_column(String(36), index=True)
+    role: Mapped[str] = mapped_column(String(16), default="member")     # manager | member
+    # D-286: an account a manager made and looks after. Such an account never
+    # becomes a manager by succession (§6).
+    managed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class HouseholdInvite(Base):
+    """An invitation to a household (SPEC-16 §6): to the username or email a
+    manager typed, or a one-time link (`code_hash`, and no `typed`). `user_id` is
+    the account it is for, or NULL; the managers are never told which, as for
+    TripShareRequest (app/households.py). One row per manager who asked. `answer`
+    is NULL, "accepted" or "declined"."""
+    __tablename__ = "household_invites"
+    __table_args__ = (UniqueConstraint("household_id", "typed", "created_by",
+                                       name="uq_household_invite"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    household_id: Mapped[str] = mapped_column(String(36), index=True)
+    created_by: Mapped[str] = mapped_column(String(36), index=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    typed: Mapped[str | None] = mapped_column(String(255))
+    code_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    answer: Mapped[str | None] = mapped_column(String(16))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class ArchiveExport(Base):
     """One build of a person's Run·dere archive (SPEC-13 §2.5, D-241). A
     durable row, like a DiscoveryRun: the build runs in the background and a

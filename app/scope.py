@@ -251,13 +251,57 @@ def _trip_people(session, trips) -> set[str]:
     return people
 
 
-def visible_traveler_ids(session, user) -> set[int] | None:
+# A household (SPEC-16, D-280) opens nothing by itself. All it does here is make
+# its members people each other know, by name and username.
+def usable_account():
+    """Accounts that count, for query(User): open, and not waiting to be deleted."""
+    return User.is_active.is_(True) & User.deletion_due_at.is_(None)
+
+
+def household_of(session, user):
+    """This person's membership (HouseholdMember: household and role), or None.
+    A closed account, or one waiting to be deleted, has none."""
+    from app.models import HouseholdMember
+    if user is None:
+        return None
+    return (session.query(HouseholdMember).join(User, User.id == HouseholdMember.user_id)
+            .filter(User.id == user.id, usable_account()).one_or_none())
+
+
+def is_household_manager(session, user) -> bool:
+    """Do they manage their household? Never a server right, and never given by
+    one: an admin's answer is the same as anyone's."""
+    me = household_of(session, user)
+    return me is not None and me.role == "manager"
+
+
+def household_people(session, user) -> list[tuple[str, int | None]]:
+    """(account id, its traveller's id) for the others in this person's household.
+    The members themselves only: nobody they travel with, and no traveller they
+    made."""
+    from app.models import HouseholdMember
+    me = household_of(session, user)
+    if me is None:
+        return []
+    return [(uid, tid) for uid, tid in
+            session.query(User.id, User.traveler_id)
+            .join(HouseholdMember, HouseholdMember.user_id == User.id)
+            .filter(HouseholdMember.household_id == me.household_id,
+                    User.id != user.id, usable_account())]
+
+
+def visible_traveler_ids(session, user, *, household: bool = True) -> set[int] | None:
     """The travellers this person may see and pick (D-265), or None meaning
     "all" (auth off). Yourself; the travellers on trips you own, are shared
     or travel on (the guests on them, and through them the users you travel
-    with); the owners and sharers of those trips; and the travellers you
-    created. Admins get the same rule here: their pickers don't list
-    everyone's people. The admin Travellers page lists all (D-124)."""
+    with); the owners and sharers of those trips; the travellers you created;
+    and the accounts in your household (SPEC-16 §4). Admins get the same rule here: their pickers don't list
+    everyone's people. The admin Travellers page lists all (D-124).
+
+    `household=False` is for matching a name nobody picked (a booking's
+    passenger, a guest typed by name). Being matched puts someone on a trip, and
+    a person on it can edit it (D-199), so a household member is only ever added
+    by being picked."""
     if unrestricted(user):
         return None
     if user is None:
@@ -276,13 +320,15 @@ def visible_traveler_ids(session, user) -> set[int] | None:
                     .filter(User.id.in_(people), User.traveler_id.isnot(None))}
     ids |= {row[0] for row in session.query(TravelerIdentity.id)
             .filter(TravelerIdentity.owner_id == user.id)}
+    if household:
+        ids |= {tid for _, tid in household_people(session, user) if tid is not None}
     return ids
 
 
-def traveler_filter(session, user):
+def traveler_filter(session, user, *, household: bool = True):
     """`visible_traveler_ids` as a predicate for query(TravelerIdentity)."""
     from app.models import TravelerIdentity
-    ids = visible_traveler_ids(session, user)
+    ids = visible_traveler_ids(session, user, household=household)
     if ids is None:
         return true()
     return TravelerIdentity.id.in_(ids) if ids else false()
@@ -290,14 +336,16 @@ def traveler_filter(session, user):
 
 def known_account_filter(session, user):
     """The accounts this person may be offered (D-285), for query(User): those
-    whose traveller they can see (D-265), and those that own or view a trip with
-    them, whose usernames its Sharing panel already shows. An account with no
-    traveller is only ever known the second way. Not for auth off, where
+    whose traveller they can see (D-265), those that own or view a trip with
+    them, whose usernames its Sharing panel already shows, and the others in their
+    household (SPEC-16 §4). An account with no traveller is only ever known the
+    last two ways. Not for auth off, where
     nothing is shared."""
     if user is None:
         return false()
     trips = _own_trip_ids(session, user)
     people = _trip_people(session, trips) if trips else set()
+    people |= {uid for uid, _ in household_people(session, user)}
     seen = visible_traveler_ids(session, user) or set()
     return or_(User.id.in_(people), User.traveler_id.in_(seen))
 

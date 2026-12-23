@@ -47,10 +47,12 @@ from app.authn_routes import router as authn_router  # noqa: E402
 from app.oauth_routes import router as oauth_router  # noqa: E402
 from app.oidc_routes import router as oidc_router  # noqa: E402
 from app.settings_routes import router as settings_router  # noqa: E402
+from app.household_routes import router as household_router  # noqa: E402
 
 app.include_router(authn_router)
 app.include_router(accounts_router)
 app.include_router(settings_router)
+app.include_router(household_router)            # SPEC-16
 app.include_router(oidc_router)
 app.include_router(oauth_router)
 app.include_router(server_identity.router)      # D-284: /.well-known/rundere
@@ -103,8 +105,11 @@ async def _packing_profile_required(request, exc: PackingProfileRequired):
 # "sign in to make your key" links). The rest used to be open as a prefix, which
 # left every capture route one forgotten check from serving a stranger; the routes
 # still check for themselves.
+# SPEC-16 §6: /household/join is where a one-time household link lands, before the
+# person has signed in or has an account. It shows no one's data and changes nothing.
 _PUBLIC_EXACT = {"/health", "/login", "/logout", "/favicon.ico",
-                 "/setup", "/register", "/forgot", "/mcp", "/about", "/capture/setup"}
+                 "/setup", "/register", "/forgot", "/mcp", "/about", "/capture/setup",
+                 "/household/join"}
 _PUBLIC_PREFIX = ("/ingest", "/review/static", "/trips/static", "/brand/",
                   "/api/v1/auth/", "/reset/", "/oidc/", "/oauth/", "/.well-known/")
 _ADMIN_PREFIX = ("/admin", "/users")

@@ -225,7 +225,8 @@ reserved).
   - **Who you see.** Yourself; the Run·dere users you share a trip with; the guests on
     trips you can see; and the guests you created. This applies to every picker:
     review (Who flew, Who is this for, Paid by), the add-traveller lists (web, API,
-    MCP), Costs, and the "acting for" list. Admins see every traveller on the admin
+    MCP), Costs, and the "acting for" list. The accounts in your household count too, to
+    pick from and never to match a name against (SPEC-16 §4). Admins see every traveller on the admin
     Travellers page (D-124), but their pickers follow the same rule as everyone else's
     ("open government, not gaping", D-220).
   - **An owner per traveller.** `traveler_identities.owner_id` is a soft link to the
