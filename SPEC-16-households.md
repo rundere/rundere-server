@@ -1,8 +1,8 @@
 # SPEC-16 — Households
 
-Status: **proposed 2026-12-22 (the owner agreed the outline that day); agreed by
-merging. Nothing here is built.** Release: **5.6**. It can move earlier: it depends
-only on 5.3's invitations.
+Status: **agreed 2026-12-22; managed accounts (D-286) and what they change about sharing
+settled with the owner 2026-12-23. Nothing here is built.** Release: **5.3**, with
+linked trips and import (SPEC-14, SPEC-13 §7).
 
 ## 1. Why
 
@@ -23,6 +23,14 @@ Families already plan together by being on the same trips. Two things are missin
   decides who sees it (D-122, D-199). Amends D-250 (who approves a child's link) and
   extends D-211's acting-for rule to managers.
 
+- **D-286 — A household can have managed accounts.** A manager can create an account for
+  someone in the household, such as a child. The household's managers can send it a new
+  sign-in link, turn it off and on, and delete it, and can view the trips it owns. They
+  can do none of that to an account that joined by invitation, whoever its owner is.
+  Being a manager gives no server admin rights, and being an admin gives no household
+  rights. Amends D-122, D-199 and D-211: a manager is one more way to view a trip. §4.1
+  has the rules.
+
 This replaces the idea of a workspace that owns its members' data, which would have
 rewritten ownership on every personal table.
 
@@ -30,8 +38,9 @@ rewritten ownership on every personal table.
 
 | | Who | Can |
 |---|---|---|
-| **Manager** | An account. At least one | Invite and remove members. Add people without a login and set up their homes, preferences and packing. Rename or close the household |
+| **Manager** (head of household) | An account. At least one | Invite and remove members. Create and look after managed accounts (§4.1). Add people without a login and set up their homes, preferences and packing. Name another member a manager. Rename or close the household |
 | **Member** | An account | See who is in it. Choose whether to share new trips with it. Leave |
+| **Managed member** | An account a manager created | Use Run·dere like anyone else. See that the account is managed, by whom, and what that allows. Not leave alone, manage, or be a server admin |
 | **Person without a login** | A traveller, not an account | Nothing: they don't sign in |
 
 An account is in at most one household. A household is on one server. A relative on
@@ -51,7 +60,70 @@ another server uses a linked trip (SPEC-14).
 - Accounts that travel are still added as travellers. View-only sharing doesn't make
   anyone a traveller.
 
+### 4.1 Managed accounts (D-286)
+
+- **Creating one** takes a username, the person's name and, if they have one, an email. It
+  can be for a person without a login who is already in the household: their traveller
+  becomes the account's. The manager gets a one-time link where the person chooses a
+  password. No manager ever sees or types a password.
+- **The server decides.** Where Run·dere signs people in, an admin turns "Household managers
+  can create accounts" on or off. It is **off** by default, because otherwise anyone with an account
+  could make more on a server whose sign-up is closed. A household can have 10. A manager
+  who is also an admin can always create one, and so can use this on day one.
+- **Passwords only where Run·dere handles them** (owner, 2026-12-23). Where an identity
+  provider decides who signs in, a manager can neither use that authority nor go around it.
+  Each account is marked local, OIDC or proxy, and one server can have all three, so the
+  rule goes by the account and by the address the manager is on:
+  - **A sign-in link** is only for a local account. The password of an OIDC or proxy
+    account belongs to the provider.
+  - **On an address that requires SSO** (`TX_OIDC_FORCE_HOSTS`), a manager can neither make a
+    sign-in link nor create an account, as registration and resets are refused there now.
+    On an address of the same server that allows passwords, they can.
+  - **On a server that trusts a proxy's sign-in header**, no manager can create an account.
+  - All of this holds for a manager who is an admin too, and the page says why.
+  - Turning an account off and on, ending its sessions, deleting and releasing it work for
+    every kind, because Run·dere keeps its own sessions. If a managed account moves to SSO
+    it stays managed, without sign-in links.
+- **What a manager can do to it:** make a new sign-in link, which ends its sessions; turn
+  it off and on; delete it, through D-242's confirmation and 7 days; release it.
+- **What a manager can see:** the trips it **owns**, view-only. That is what a viewer
+  sees: no proposals (D-252) and no costs (D-183). Not trips it only travels on or was
+  shown, which belong to other people, and not a linked copy (D-273). These trips are
+  marked with the person's name and stay out of the manager's own lists, Home and Next up
+  unless they ask for them, as support access does (D-267).
+- **Never, even here:** its inbox, documents, journal, packing or preferences. A sign-in
+  link would let a manager in as that person, so the page that makes one says so, the
+  account is signed out everywhere, and it is written to the person's own account log.
+- **Nothing is hidden from the person.** Their account page says that the account is
+  managed, by whom and what that allows. Each thing a manager does is in their account
+  log. A trip's Sharing panel lists the managers who can see it, for everyone on it.
+- **Releasing** makes it an ordinary member, for good. A manager or a server admin can do
+  it. Giving it admin rights releases it. Closing the household releases them all. A
+  managed account is released or deleted before it can leave the household or be removed.
+- **An existing account can't be made managed.** It joins as a member, whoever invites it.
+
+### 4.2 Everyone who can see a trip
+
+One rule decides, in `app/scope.py`, for the web, the API and MCP. The first row that fits
+is the person's role. The trip's Sharing panel names everyone in it.
+
+| Why | Role | Ends when |
+|---|---|---|
+| The trip is a linked copy of yours (D-273) | As the host gave it, never owner | The host removes you, or you leave |
+| You own it | Owner | You hand it over |
+| You are on its roster (D-122) | Traveller: views and edits | You are taken off it |
+| It is ownerless and you are an admin (D-211) | Admin | It gets an owner |
+| It was shared with you, by hand or after a request (D-285) | Viewer | The owner removes the share |
+| Its owner shares new trips with your household | Viewer: an ordinary share, marked | The owner removes it, or either of you leaves |
+| Its owner's account is managed and you are a manager | Viewer | The account is released, or you stop being a manager |
+| Its owner gave admins support access (D-211) | Viewer | They end it, or it runs out |
+
+Someone on another server is never in this table on the host: they hold a link (D-272).
+A household is never a way to edit a trip.
+
 ## 5. What it never does
+
+This is about members whose accounts aren't managed. §4.1 covers the rest.
 
 A manager can't see a member's inbox, documents, journal (D-134), packing, preferences or
 costs they aren't part of (D-183). They can't open a member's trips that weren't shared,
@@ -68,7 +140,7 @@ shown to anyone outside it.
 - **The last manager** must name another manager or close the household before leaving.
   Closing it removes the group and its automatic shares only. If the last manager's
   account is deleted (D-242), the longest-standing member becomes manager, or the
-  household closes if there is none.
+  household closes if there is none. A managed account never becomes manager this way.
 - **People without a login stay with the household** when the manager who added them
   leaves, so the other parent keeps them. The one leaving is offered a copy of each. When
   a household closes, each goes to the manager who added them.
@@ -83,6 +155,8 @@ shown to anyone outside it.
 ## 7. Children
 
 A person without a login is the simplest way to plan for a child: no account, no email.
+A managed account is the next step, when they want to use Run·dere themselves (D-286).
+Releasing it is the last.
 Their data is a name, homes, nationality, preferences and packing, entered by a parent.
 AI features that use preferences include it only as the trip's combined constraints, as
 for anyone (D-251). Whether a child may have an account, from what age and with whose
@@ -94,14 +168,16 @@ settles it per region before opening one.
 | Table | Columns |
 |---|---|
 | `households` | `id`, `name`, `created_at` |
-| `household_members` | `user_id` (unique), `household_id`, `role`, `joined_at` |
+| `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `joined_at` |
 | `household_invites` | `household_id`, `user_id` or `email`, `code_hash`, `expires_at`, `created_by` |
 | `traveler_identities` | adds `household_id`: a person without a login who belongs to one |
 | `users` | adds `share_with_household`, off by default |
 | `trip_members` | adds `via_household`: shares to remove when someone leaves |
 
-- **Scope:** new predicates in `app/scope.py`: `household_of`, `can_act_for`. Existing trip
-  predicates don't change, because an automatic share is an ordinary share row.
+- **Scope:** new predicates in `app/scope.py`: `household_of`, `can_act_for`,
+  `managed_owner_ids`. An automatic share is an ordinary share row, so it changes no
+  predicate. A manager's view of a managed account's trips does: `trip_filter`,
+  `can_view_trip` and `trip_role` gain §4.2's row.
 - **Export (SPEC-13 §7.2):** a member's archive holds the household's name and their role.
   A manager's also holds the people without a login, in full.
 - **Limits (SPEC-15 §3):** a limit can be set on a household and shared by its accounts.
@@ -124,10 +200,19 @@ nothing they use changes shape.
 - A child who gets a login can't open a trip owned outside the household until its owner
   confirms.
 - A manager can't bring in a traveller they don't own.
+- A managed account: a manager views the trips it owns and nothing else, can't edit them,
+  and can't see one it only travels on. Another household's manager and an admin see
+  nothing. After release, a manager sees nothing either.
+- A manager can't make a sign-in link for, turn off or delete an account that isn't
+  managed, or make anyone an admin. With the server setting off, they can't create one.
+- On an address that requires SSO: no account can be created and no sign-in link made, also
+  by a manager who is an admin. On another address of that server, both work for a local
+  account. An OIDC or proxy account never gets a link. A trusted proxy header stops creation.
+- For every row of §4.2: the role on the web, the API and MCP is the same.
 - A removed or deactivated account sees nothing through the household.
 
-## 11. To settle while building
+## 11. Settled
 
-1. Can a manager see which members have the sharing setting on? Proposed: no.
-2. When parents separate, may both keep the children's profiles? Proposed: yes, by the
-   copy in §6.
+1. A manager can't see which members have the sharing setting on.
+2. When parents separate, both may keep the children's profiles, by the copy in §6. A
+   managed account stays in the household, with whoever still manages it.
