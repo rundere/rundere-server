@@ -17,7 +17,7 @@ How to write a section (the release PR does this; RELEASING.md):
 Run·dere was called Yonder until 4.4.0, so older notes use that name.
 -->
 
-## 5.2.1
+## 5.2.1 — 2026-12-22
 
 ### For everyone
 - **Security fix: your bookings and trips stay separate from other people's on the same server.** In some cases a booking could be filed on another person's trip, or a passenger's name could give someone else access to a trip. Neither can happen now. Check **Who's traveling** on your trips and remove anyone who shouldn't be there.
