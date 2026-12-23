@@ -490,6 +490,19 @@ def test_signing_in_with_a_code_or_a_recovery_code_each_once(mail):
     assert r.status_code == 401 and not _inside(c)
 
 
+@pytest.mark.parametrize("off_site", ["https://evil.example/x", "//evil.example",
+                                      "/\\evil.example", "/ok\r\nX: 1"])
+def test_the_second_step_never_leads_off_the_site(off_site):
+    uid = _user("st-ana")
+    key, _ = _enrol(uid)
+    c = _browser()
+    first = _password(c, "st-ana", nxt=off_site).headers["location"]
+    assert first == "/second-step?next=%2F"
+    assert "evil" not in c.get("/second-step", params={"next": off_site}).text
+    r = c.post("/second-step", data={"code": _code(key), "next": off_site})
+    assert r.headers["location"] == "/" and _inside(c)
+
+
 @pytest.mark.parametrize("kind", ["code", "recovery"])
 def test_two_requests_with_one_code_let_one_in(kind, monkeypatch):
     uid = _user("st-ana")
