@@ -253,6 +253,10 @@ class Settings(BaseSettings):
     # Absolute base (e.g. https://rundere.example.com) for links in emails. Empty
     # => derive from the request that triggered the reset.
     public_base_url: str = ""
+    # SPEC-14 §8 (D-272): let people here share a trip with someone on another
+    # Run·dere server. Needs public_base_url and sign-in; never on a demo server.
+    # Off: no invitations, and existing links stop answering until it is on again.
+    links_host: bool = False
 
     # OIDC / external SSO (Phase 1b, D-118). Yonder is an OAuth2/OIDC *client*
     # (Authorization Code + PKCE) against Authentik/Keycloak/etc. First login

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Invitation{% endblock %}
+{# SPEC-14 §3: the link is on this page once, and nowhere else. #}
+{% block content %}
+<a class="bp-back" href="/trips/{{ trip.id }}#sharing">← Back to the trip</a>
+{% if error %}
+<div class="bp-error" role="alert">{{ error }}</div>
+{% else %}
+<section class="card blueprint bp-trip-header">
+  <h1 class="bp-h1">Send this link to {{ link.name }}</h1>
+  <p class="bp-trip-notes">Copy it now: it isn't shown again. It works once, for {{ days }} days. Whoever opens it
+    first can join, so send it only to {{ link.name }}.</p>
+  <p><code id="invite-link" class="yn-link-once">{{ url }}</code></p>
+  <div><button class="btn btn-primary" type="button" data-copy="invite-link">Copy the link</button></div>
+  {% if sent %}<p class="bp-trip-notes" role="status">Also emailed to {{ to }}.</p>
+  {% elif to %}<p class="bp-trip-notes" role="alert">The email to {{ to }} couldn't be sent. Send the link yourself.</p>{% endif %}
+  <h2 class="bp-group-label">What {{ link.name }} will get</h2>
+  <ul class="yn-link-gets">
+    <li>The trip's name and dates, who is on it, and the timeline with its places</li>
+    {% if link.details %}<li>Notes on timeline items, and booking references</li>{% endif %}
+    <li>Never costs, documents, Discover, packing, journals or anyone's preferences</li>
+  </ul>
+  <p class="bp-trip-notes">The copy lives on their server. You can remove them at any time, but what already reached
+    their server can't be called back.</p>
+</section>
+{% endif %}
+{% endblock %}

@@ -171,6 +171,14 @@ _ENTRIES: tuple[Entry, ...] = (
           deletion_note="the person's own requests are deleted; one sent to them stays, "
                         "without the link, until it expires: its owner must not learn that "
                         "there was an account"),
+    Entry("trip_links", TRIP, EXPORT_NEVER, CONDITIONAL,
+          _u("created_by") + _t("traveler_id"),
+          export_note="hashes of codes and credentials, and who a trip is shared with "
+                      "(SPEC-14 §5.1)",
+          deletion_note="with a deleted trip: ended, leaving a hash and a date that name "
+                        "nobody, so the other server learns to delete its copy. On a trip "
+                        "handed over: a link stays, for the new owner to keep or remove, "
+                        "with created_by cleared, and unused invitations are deleted"),
     Entry("trip_travelers", TRIP, EXPORT_NAMES, WITH_TRIP, _t("traveler_id"),
           deletion_note="on a surviving trip the row stays, now a guest"),
     Entry("trip_activities", TRIP, EXPORT_TRIP, WITH_TRIP, parent="trips.id",

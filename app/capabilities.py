@@ -18,7 +18,7 @@ from app.config import settings
 
 
 def current() -> list[str]:
-    from app import account_deletion, demo
+    from app import account_deletion, demo, trip_links
     names = [
         "trip_pdf_flags",      # timeline.pdf honours times, addresses, maps, details (D-233)
         "release_notes",       # GET /release-notes and /release-notes/seen (D-234)
@@ -53,4 +53,6 @@ def current() -> list[str]:
         names.append("account_delete")     # the web Delete page exists (D-242)
     if bool(settings.auth_required) and not demo.enabled():
         names.append("data_export")        # the web Export page exists (D-241)
+    if trip_links.hosting():
+        names.append("trip_invites")       # /trips/{id}/links: invite people on other servers (SPEC-14 §8)
     return names

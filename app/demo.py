@@ -40,14 +40,16 @@ READ_ONLY_MESSAGE = "Demo is read-only: the sample trips can be viewed but not c
 _WRITE_ALLOWED = {"/login", "/logout", "/api/v1/auth/login", "/api/v1/auth/refresh",
                   "/api/v1/auth/logout"}
 # Gone entirely on a demo server, whatever the method (404).
-_CLOSED_EXACT = {"/mcp", "/setup", "/register", "/forgot"}
+_CLOSED_EXACT = {"/mcp", "/setup", "/register", "/forgot", "/join"}
 _CLOSED_PREFIX = ("/oauth/", "/oidc/", "/.well-known/oauth", "/ingest", "/reset/",
                   "/admin", "/users", "/settings/integrations", "/settings/mail",
                   "/settings/notifications", "/account/tokens", "/account/connected-apps",
                   # D-241: no export on a demo server, nor the confirmation it needs.
                   "/account/export", "/account/confirm",
                   # D-242: nor account deletion.
-                  "/account/delete")
+                  "/account/delete",
+                  # SPEC-14 §8: nor links to other servers.
+                  "/link/")
 _READ_METHODS = ("GET", "HEAD", "OPTIONS")
 
 

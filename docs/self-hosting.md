@@ -81,6 +81,7 @@ Everything works without them (D-146). Each is a setting in the example:
 - **Email-forward capture:** a mailbox read over IMAP. See [email-forward.md](email-forward.md).
 - **File capture and attachment scanning:** a `clamav-rest` container (`TX_CLAMAV_URL`).
 - **AI** (Ollama or any OpenAI-compatible API; off by default, SPEC-12), **geocoding** (Photon), **search** (SearXNG), **road routing** (Valhalla, openrouteservice or OSRM).
+- **Sharing trips with other Run·dere servers:** off by default (`TX_LINKS_HOST`, SPEC-14). The other server must be able to reach this one over https. If a proxy asks for a login first, let `/join`, `/link/v1/` and `/.well-known/rundere` through without one, with `/brand/` and `/review/static/` for the page's styles and script.
 - **AirTrail / AdventureLog:** optional per-person connections, under Settings → Connections.
 
 ## 6. Backups

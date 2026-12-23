@@ -1,6 +1,6 @@
 # SPEC-14 — Linked trips: sharing a trip between two servers
 
-Status: **proposed 2026-12-22; agreed by merging. Built so far: D-285, D-284 and `origins` (§12).**
+Status: **proposed 2026-12-22; agreed by merging. Built so far: D-285, D-284, `origins` and the host side, §3 to §5 (§12).**
 Release: **5.3**, viewing (§1 to §8) and editing (§9) together, with import and households
 (owner, 2026-12-23). Where this spec says 5.4, it means the second step of the build. So a
 released traveller's link can edit from the start. Both steps are
@@ -66,8 +66,7 @@ port. The host must be reachable from it.
   - **A restored backup keeps its id:** it is the same server. A copy that runs beside the
     original, such as a test server filled from the real one's database, is a second
     server. Give it its own id with `python -m app.cli server-id --new`.
-  - **`link.versions` is empty** until the host side (§5) is built, and wherever
-    `TX_LINKS_HOST` is off.
+  - **`link.versions` is empty** wherever hosting is off (§8).
 - **D-285 — The share picker offers only people you know.** Amends D-122's picker and
   extends D-265 to accounts. Today the web panel and `GET /trips/{id}/shares` list
   every active account. They will offer accounts whose traveller the owner can
@@ -110,19 +109,28 @@ port. The host must be reachable from it.
 - **Joining is safe to retry.** The guest server makes the credential (256 random
   bits) and sends it with the code. The host stores its hash and marks the code used
   in one step. If the answer is lost, sending the same code and the same credential
-  again succeeds. A different credential fails.
+  again succeeds, until the invitation would have run out. A different credential fails.
+- **Nothing is sent while nobody could take it back.** An invitation can't be used while
+  the trip's owner is deactivated or waiting to be deleted (§5.4). Nor can a traveller's
+  once that traveller has an account on the host: they sign in there.
+- **The page hands over in the same way.** It asks for the guest server's address and goes
+  to `https://<guest server>/trips/join#<the whole invitation link, percent-encoded>`,
+  over `https` only, so the code isn't in a request there either.
 - **The person confirms on their own server**, signed in, with a form post. A link
   alone never adds a trip to someone's account.
 - The owner may send the invitation by email from the host when mail is configured, or
-  copy it. The email holds the link, the owner's name and the trip's name.
+  copy it. The email holds the link, the owner's name and the trip's name. The address
+  isn't kept, and a person can send 20 a day.
+- The owner sees the link once, on the page that answers the form. It isn't in a redirect,
+  a cookie or the database.
 
 ## 4. What crosses
 
-| | Viewer | Traveller, 5.3 | Traveller, 5.4 |
+| | Viewer | Traveller, first step | Traveller, with editing (§9) |
 |---|---|---|---|
 | Trip name, dates, cancelled or not | Yes | Yes | Yes |
 | Timeline items with their places | Yes | Yes | Yes |
-| Item notes and booking references | If the owner ticks it | If the owner ticks it | Yes |
+| Item notes and booking references, with why an item was cancelled | If the owner ticks it | Yes | Yes |
 | Who is on the trip, as names | Yes | Yes | Yes |
 | Proposed times (D-252) | No | No | Yes |
 | Costs they are part of (D-183) | No | No | Yes, read-only |
@@ -135,12 +143,34 @@ today.
 
 A viewer on the same server sees booking references and item notes. A linked copy goes to
 a server someone else runs and can't be called back, so here the owner chooses, per
-invitation, and it is **off by default**. The owner can change it later. A 5.4 traveller
-edits the items, so they see them; the invitation screen says so.
+invitation, and it is **off by default**. The owner can change it later. **A traveller's
+link always includes them:** viewing and editing are released together, and a traveller
+edits the items. The invitation screen says so, and that a copy can't be called back.
+
+**What counts as a note or a booking reference** is decided by the trip file's rules
+(SPEC-13 §7.6), in one place for both, `app/trip_outgoing.py`. Without them:
+
+- a **Note** item isn't sent at all;
+- a source link isn't sent, nor a map link that leads anywhere but to a map;
+- a pin, label or address that came from a withheld link isn't sent, nor its copy on
+  another item. An item can therefore arrive with no place.
+
+The trip's own cancellation reason crosses with the trip's notes, not before. An item that
+is only a proposal (D-252) doesn't cross while proposed times don't.
 
 The payload is one JSON document, `schemas/link/v1/trip.schema.json`
-(`additionalProperties: false`). Every row carries a **reference**: the host's own
-row id. The guest server treats it as an opaque string.
+(`additionalProperties: false`). It is checked against the schema before it is sent, and
+one that doesn't fit isn't sent. Every row carries a **reference**, which the guest server
+treats as an opaque string:
+
+- a trip's and an item's are the host's own row ids: random, and no use without a credential
+  for that trip or an account on the host;
+- a person's is a keyed digest made for the link. The host's traveller id is a small number
+  that is the same on all its trips, so two guests could compare them. The digest stays the
+  same for one link, and differs between links.
+
+A trip has at most 2,000 timeline items, 200 people and 5 MB. Over that the answer is `413`,
+and a trip with too many items can't be shared in the first place.
 
 ## 5. The host side
 
@@ -154,15 +184,23 @@ row id. The guest server treats it as an opaque string.
 | `details` | Whether notes and booking references are included (§4) |
 | `name` | What the owner called the person |
 | `traveler_id` | For a traveller: who they are on the roster (a traveller without a login) |
-| `code_hash`, `code_expires_at` | The invitation. Cleared when used |
-| `credential_hash` | Set when joined |
-| `guest_server_id`, `guest_server` | From the guest server, for display only |
+| `code_hash`, `code_expires_at` | The invitation. Kept after Join until it would have run out, so that Join can be retried (§3) |
+| `credential_hash` | Set when joined. Unique |
+| `guest_name`, `guest_server_id`, `guest_server` | From the guest server, for display only: length-limited plain text, never fetched |
 | `joined_at`, `last_seen_at`, `ended_at` | |
-| `created_by` | The owner who made it |
+| `created_by`, `created_at` | Who made it. Cleared when the trip passes to someone else |
 
-A row goes when its trip is deleted. It goes with the trip when an account deletion
-hands the trip over (D-242). `app/ownership.py` must declare it: never exported, like
-other credentials and sharing lists (SPEC-13 §2.6).
+**An invitation nobody used is deleted** when it is cancelled, runs out, or its trip goes.
+
+**A link that ends leaves a mark:** its credential's hash and the date, with everything
+else cleared, the trip and the names included. It is what lets the host answer `410`, so
+that the guest server deletes its copy, also when the trip itself is gone. The mark is kept
+for 365 days and then deleted. After that the credential is unknown, a `401`: the guest
+server stops asking, keeps the copy and tells the person.
+
+One traveller has at most one link per trip, and a trip at most 50 links and invitations.
+`app/ownership.py` declares the table: never exported, like other credentials and sharing
+lists (SPEC-13 §2.6).
 
 ### 5.2 Endpoints
 
@@ -173,17 +211,20 @@ a link credential works nowhere else.
 |---|---|
 | `GET /.well-known/rundere` | `{server_id, link: {versions: [1]}}`, or `[]` when hosting is off (D-284). No version number of the app and no names |
 | `GET /join` | The page a person sees. Reads the code in the browser |
-| `POST /link/v1/preview` | Code in, invitation details out: the owner's display name, trip name and dates, role, what will be shared |
-| `POST /link/v1/join` | Code, credential, guest name and server id in. Marks the code used |
+| `POST /link/v1/preview` | Code in, invitation details out: the display name of whoever invites (null when they have no traveller, never a username), trip name and dates, role, what will be shared |
+| `POST /link/v1/join` | `code`, `credential`, `server_id`, and optionally `name` and `server` (a host name) in. Marks the code used |
 | `GET /link/v1/trip` | The document in §4, with an `ETag`. `304` when nothing changed |
 | `DELETE /link/v1/trip` | The guest leaves |
 
 - A wrong, used, expired or cancelled code gets the same `404`.
 - A credential that was removed, or whose trip is gone, gets `410`, so the guest
   server knows to delete its copy. An unknown credential gets `401`.
-- Each has its own rate limit: by address for `preview` and `join`, by link for the
-  rest.
+- `410` means it ended for good. While the owner is away (§5.4) or hosting is off (§8)
+  the answer is a plain `404`: the guest server keeps its copy and tries again later.
+- Each has its own rate limit: by address for `preview`, `join` and unknown credentials,
+  by link for the rest. The answer is `429` with `Retry-After`.
 - `last_seen_at` is written at most once an hour.
+- No answer may be stored by a proxy or browser, and none repeats what was sent.
 
 ### 5.3 The owner's controls
 
@@ -191,6 +232,26 @@ The Sharing tab lists links beside shares: name, server, role, last seen, **Remo
 Only the owner (or an admin for an ownerless trip, D-211) can invite or remove, the
 rule sharing has now. The API gets the same (`/trips/{id}/links`). There are no MCP
 tools for it, as for sharing (owner, 2026-11-25).
+
+Nobody else is shown the links, unlike shares: not the trip's travellers or viewers, nor an
+admin under support access. A link names a person and their server.
+
+**A traveller's link belongs to a traveller without a login on the roster.** The owner picks
+one, or types a new name, which adds a new traveller to the roster. It never belongs to
+someone with an account: being on the roster opens the trip to an account (D-199), and they
+can sign in.
+
+### 5.4 When people and trips change
+
+| What happens | The links |
+|---|---|
+| The owner removes one, or the guest leaves | Ends. The traveller stays on the roster |
+| A traveller is taken off the roster | Their link ends |
+| The trip is deleted, also with its owner's account | All end |
+| The trip gets another owner (an admin assigns one, or an account deletion hands it over, D-242) | Go on, for the new owner to keep or remove. Unused invitations are deleted: they were the last owner's to give |
+| The owner is deactivated, or their account is waiting to be deleted | Pause: `404`, because nobody could take the trip back. They go on if the owner returns. The guest can still leave |
+| The trip has no owner | Go on. The admins control them (D-211) |
+| Hosting is turned off | Pause. They can still be seen and removed |
 
 ## 6. The guest side
 
@@ -268,6 +329,9 @@ leaving, inviting and removing are recorded there without them.
 - **Off by default.** `TX_LINKS_HOST` lets this server's trips be shared out, and needs
   `TX_PUBLIC_BASE_URL`. `TX_LINKS_JOIN` lets its people join trips elsewhere, and needs
   `TX_SECRETS_KEYS` or `TX_SECRETS_KEY`. A demo server has neither (D-198).
+- **Hosting needs an `https://` address and sign-in** (`TX_AUTH_REQUIRED`). Without them it
+  stays off, and start-up says why. While it is off, `/join` and `/link/v1` answer like any
+  address that isn't there. Existing links aren't deleted: they work again when it is on.
 - **Protocol versions.** The version is in the path. A server supports the current one
   and the one before, because self-hosters update when they like. Both sides ignore
   fields they don't know in answers they read, and send only what the schema names.

@@ -1,0 +1,28 @@
+{% extends "authcard.html" %}
+{% block title %}Join a trip{% endblock %}
+{# SPEC-14 §3: the invitation's code is after the # in the address, where only this
+   page's script (static/join.js) can read it. Opening the page never uses it up. #}
+{% block body %}
+<main class="card" id="join">
+  <div class="brand"><h1>Join a trip</h1></div>
+  <p class="sub" id="join-status" role="status">Looking up the invitation…</p>
+  <noscript><p class="sub">Copy this page's whole address. On your own Run·dere server, open
+    <b>Trips → Join a trip</b> and paste it there.</p></noscript>
+
+  <div id="join-found" hidden>
+    <p class="sub"><b id="join-by"></b> invites you to <b id="join-trip"></b><span id="join-dates"></span>.</p>
+    <p class="sub" id="join-what"></p>
+    <form id="join-form">
+      <label for="join-server">Your Run·dere server's address</label>
+      <input id="join-server" autocomplete="url" autocapitalize="none" spellcheck="false" inputmode="url"
+             placeholder="rundere.example.com" required>
+      <p class="err" id="join-bad" role="alert" hidden>That doesn't look like a server's address.</p>
+      <button type="submit">Continue on my server</button>
+    </form>
+    <p class="hint">You'll sign in there and see the invitation again before anything is added. Or copy this page's
+      address and paste it on your server, under Trips → Join a trip.</p>
+  </div>
+</main>
+<style>#join .sub{overflow-wrap:anywhere}</style>
+<script src="{{ asset('/review/static/join.js') }}" defer></script>
+{% endblock %}

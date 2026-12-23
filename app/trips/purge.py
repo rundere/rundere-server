@@ -8,6 +8,8 @@ sweep each one explicitly. Two kinds of child:
   the traveller roster, sharing, Discover (runs, findings, items, excluded
   places), packing (plans and items), expenses with their shares (SPEC-10) and
   the files filed to it (documents, SPEC-8 D-196 — what was extracted stays).
+- **Links to other servers — ended** (SPEC-14 §5.1): what is left names neither
+  the trip nor the person, and tells their server to delete its copy.
 - **The person's own content — kept, unlinked:** captured booking emails and
   journal entries exist on their own, so they lose the trip link and stay in
   Review / the Journal, where they can be filed again.
@@ -22,14 +24,16 @@ def purge_trip(session: Session, trip) -> None:
     entries. The caller commits."""
     from app.models import (DiscoveryExclusion, DiscoveryFinding, DiscoveryItem,
                             DiscoveryRun, JournalEntry, PackingItem, PackingPlan,
-                            SavedPlaceFiling, TravelItem, TripActivity, TripMember,
-                            TripShareRequest, TripTraveler)
+                            SavedPlaceFiling, TravelItem, TripActivity, TripLink,
+                            TripMember, TripShareRequest, TripTraveler)
     from app.trips import who
 
     tid = trip.id
     from app import documents, expenses as expenses_svc
     expenses_svc.purge_trip(session, tid)
     documents.purge_trip(session, tid)          # its files go at once (D-196)
+    from app import trip_links
+    trip_links.end(session, TripLink.trip_id == tid)
     who.clear_activities(session, [a.id for a in session.query(TripActivity.id)
                                    .filter(TripActivity.trip_id == tid).all()])
     for model in (TripActivity, TripTraveler, TripMember, TripShareRequest,
@@ -50,8 +54,8 @@ def purge_orphans(session: Session, *, execute: bool = False) -> dict[str, int]:
     from app.models import (DiscoveryExclusion, DiscoveryFinding, DiscoveryItem,
                             DiscoveryRun, JournalEntry, PackingItem, PackingPlan,
                             SavedPlaceFiling, TravelItem, Trip, TripActivity,
-                            TripActivityTraveler, TripMember, TripShareRequest,
-                            TripTraveler)
+                            TripActivityTraveler, TripLink, TripMember,
+                            TripShareRequest, TripTraveler)
 
     live = session.query(Trip.id)
     counts: dict[str, int] = {}
@@ -70,6 +74,12 @@ def purge_orphans(session: Session, *, execute: bool = False) -> dict[str, int]:
         counts[model.__tablename__] = q.count()
         if execute and counts[model.__tablename__]:
             q.delete(synchronize_session=False)
+    # NULL (a link that already ended) is never "not in" the live ones.
+    lost = TripLink.trip_id.isnot(None) & ~TripLink.trip_id.in_(live)
+    counts["trip_links (ended)"] = session.query(TripLink).filter(lost).count()
+    if execute and counts["trip_links (ended)"]:
+        from app import trip_links
+        trip_links.end(session, lost)
     from app.models import TripExpense, TripExpenseShare
     gone_exp = [e for (e,) in session.query(TripExpense.id)
                 .filter(~TripExpense.trip_id.in_(live)).all()]

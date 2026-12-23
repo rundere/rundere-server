@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
@@ -390,6 +390,37 @@ def share_requests(session: Session, user) -> list[dict]:
             for r in trip_sharing.incoming(session, user)]
 
 
+def _seen_on(at) -> str:
+    """"today", "yesterday" or the date a linked server last asked, by the server's day."""
+    if at is None:
+        return ""
+    at = at.replace(tzinfo=timezone.utc) if at.tzinfo is None else at
+    days = (datetime.now(timezone.utc).date() - at.astimezone(timezone.utc).date()).days
+    return {0: "today", 1: "yesterday"}.get(days) or fmt_date(at.date().isoformat())
+
+
+def link_context(session: Session, trip: Trip, user) -> dict | None:
+    """The Sharing tab's links to other servers (SPEC-14 §5.3), for whoever decides
+    who sees the trip. None for everyone else, and where there is nothing to show."""
+    from app import trip_links
+    from app.email import email_configured
+    if not trip_links.can_control(user, trip):
+        return None
+    on, rows = trip_links.hosting(), trip_links.listing(session, trip)
+    if not on and not rows:
+        return None
+    return {
+        "on": on, "days": trip_links.CODE_DAYS, "can_email": email_configured(),
+        "travellers": [{"id": t.id, "name": t.display_name}
+                       for t in trip_links.travellers(session, trip)] if on else [],
+        "rows": [{"id": r.id, "name": r.name, "role": r.role, "details": r.details,
+                  "traveler_id": r.traveler_id, "joined": r.joined_at is not None,
+                  "until": fmt_date_short(r.code_expires_at.date().isoformat())
+                  if r.joined_at is None else "",
+                  "guest_name": r.guest_name, "guest_server": r.guest_server,
+                  "seen": _seen_on(r.last_seen_at)} for r in rows]}
+
+
 def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
     """Phase 2 (D-121/D-122): the "Sharing" panel data. None when auth is off.
     Two tiers: travellers-on-the-trip who are users get FULL access implicitly;
@@ -423,6 +454,7 @@ def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
         "requests": ([{"id": r.id, "typed": r.typed,
                        "until": fmt_date_short(r.expires_at.date().isoformat())}
                       for r in trip_sharing.waiting(session, trip)] if can_share else []),
+        "links": link_context(session, trip, user),
         # YONDER-186/165: an ownerless trip is admin-only until an admin gives
         # it an owner.
         "owner_choices": (people(session.query(User).filter(User.is_active.is_(True))
@@ -1067,9 +1099,10 @@ def assign_owner(trip_id: str, request: Request, user_id: str = Form(""),
     target = session.get(User, user_id) if user_id else None
     if target is None or not target.is_active:
         return HTMLResponse("<p>Pick an active user.</p>", status_code=400)
-    from app import trip_sharing
+    from app import trip_links, trip_sharing
     trip.owner_id = target.id
     trip_sharing.drop_for_trip(session, trip.id)
+    trip_links.owner_changed(session, trip.id)
     session.commit()
     log.info("trip %s assigned to owner %s by admin %s", trip.id, target.username, me.username)
     return _to_sharing(trip.id)

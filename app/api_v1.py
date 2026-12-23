@@ -1952,6 +1952,129 @@ def api_unshare_trip(trip_id: str, user_id: str, user=Depends(authn.current_user
     return Response(status_code=204)
 
 
+# ------------------------------------------------- people on other servers (SPEC-14 §5.3)
+class TripLinkOut(BaseModel):
+    id: str
+    name: str = Field(description="What the trip's owner called them.")
+    role: str = Field(description="`viewer`, or `traveller`: someone on the roster. Both only "
+                                  "read for now.")
+    details: bool = Field(description="Whether their copy has item notes and booking "
+                                      "references. Always true for a traveller.")
+    traveler_id: int | None = None
+    expires_at: datetime | None = Field(None, description="When an unused invitation stops "
+                                                          "working; null once joined.")
+    joined_at: datetime | None = None
+    last_seen_at: datetime | None = Field(None, description="To the hour.")
+    guest_name: str | None = Field(None, description="What their server calls them. Unchecked "
+                                                     "text from another server.")
+    guest_server: str | None = Field(None, description="Where their server says it is. "
+                                                       "Unchecked: don't open or fetch it.")
+
+
+class LinkTravellerOut(BaseModel):
+    id: int
+    name: str
+
+
+class TripLinksOut(BaseModel):
+    hosting: bool = Field(description="False: this server doesn't share trips with others now, "
+                                      "so nobody can be invited and these links don't work.")
+    can_email: bool = Field(description="Whether `email` works on an invitation.")
+    links: list[TripLinkOut] = Field(description="People who joined, and invitations that can "
+                                                 "still be used.")
+    travellers: list[LinkTravellerOut] = Field(description="Who a traveller's invitation can be "
+                                                           "for: on the roster, with no account "
+                                                           "here and no link yet.")
+
+
+class TripLinkIn(BaseModel):
+    role: str = Field(description="`viewer` or `traveller`.")
+    name: str | None = Field(None, description="Their name. Needed for a viewer, and for a "
+                                               "traveller who isn't on the roster yet.")
+    traveler_id: int | None = Field(None, description="For a traveller: one of `travellers`.")
+    details: bool = Field(False, description="For a viewer: send item notes and booking "
+                                             "references too.")
+    email: str | None = Field(None, description="Also email them the link. Not stored.")
+
+
+class TripLinkMadeOut(BaseModel):
+    link: TripLinkOut
+    url: str = Field(description="The invitation. Shown once: it can't be read again.")
+    emailed: bool | None = Field(None, description="Null when no email was asked for.")
+
+
+class TripLinkPatch(BaseModel):
+    details: bool
+
+
+def _link_out(link) -> TripLinkOut:
+    joined = link.joined_at is not None
+    return TripLinkOut(id=link.id, name=link.name, role=link.role, details=link.details,
+                       traveler_id=link.traveler_id,
+                       expires_at=None if joined else link.code_expires_at,
+                       joined_at=link.joined_at, last_seen_at=link.last_seen_at,
+                       guest_name=link.guest_name, guest_server=link.guest_server)
+
+
+@router.get("/trips/{trip_id}/links", response_model=TripLinksOut)
+def api_trip_links(trip_id: str, user=Depends(authn.current_user),
+                   session: Session = Depends(get_session)):
+    """The people on other Run·dere servers this trip is shared with (SPEC-14).
+    Owner only, or an admin for an ownerless trip (D-211): unlike `shares`, others
+    on the trip can't read this."""
+    from app import trip_links
+    from app.email import email_configured
+    trip = _require_manager(session, user, trip_id, "see this")
+    on = trip_links.hosting()
+    return TripLinksOut(hosting=on, can_email=on and email_configured(),
+                        links=[_link_out(r) for r in trip_links.listing(session, trip)],
+                        travellers=[LinkTravellerOut(id=t.id, name=t.display_name)
+                                    for t in trip_links.travellers(session, trip)] if on else [])
+
+
+@router.post("/trips/{trip_id}/links", response_model=TripLinkMadeOut, status_code=201)
+def api_invite_link(trip_id: str, body: TripLinkIn, response: Response,
+                    user=Depends(authn.current_user), session: Session = Depends(get_session)):
+    """Invite someone on another server. The answer holds the link once. Inviting the
+    same person again replaces their unused invitation. Tell the owner that what
+    reaches the other server can't be called back. Capability `trip_invites`."""
+    from app import trip_links
+    trip = _require_manager(session, user, trip_id, "share it")
+    try:
+        to = trip_links.check_email(user, body.email or "")
+        link, code = trip_links.invite(session, user, trip, role=body.role, name=body.name,
+                                       traveler_id=body.traveler_id, details=body.details)
+    except trip_links.Refused as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+    response.headers["Cache-Control"] = "no-store"
+    return TripLinkMadeOut(link=_link_out(link), url=trip_links.url(code),
+                           emailed=trip_links.send(session, to, trip, link, code) if to else None)
+
+
+@router.patch("/trips/{trip_id}/links/{link_id}", response_model=TripLinksOut)
+def api_change_link(trip_id: str, link_id: str, body: TripLinkPatch,
+                    user=Depends(authn.current_user), session: Session = Depends(get_session)):
+    """Send a viewer item notes and booking references, or stop. Stopping takes them
+    out of the copy at its next refresh. 404 for a traveller's link, which always has
+    them."""
+    from app import trip_links
+    trip = _require_manager(session, user, trip_id, "change sharing")
+    if not trip_links.set_details(session, trip, link_id, body.details):
+        raise HTTPException(status_code=404, detail="link not found")
+    return api_trip_links(trip_id, user, session)
+
+
+@router.delete("/trips/{trip_id}/links/{link_id}", status_code=204)
+def api_remove_link(trip_id: str, link_id: str, user=Depends(authn.current_user),
+                    session: Session = Depends(get_session)):
+    """Cancel an invitation or remove a link; the other server deletes its copy the
+    next time it asks. A traveller stays on the roster. Idempotent."""
+    from app import trip_links
+    trip = _require_manager(session, user, trip_id, "change sharing")
+    trip_links.remove(session, user, trip, link_id)
+    return Response(status_code=204)
+
+
 @router.put("/trips/{trip_id}/owner", response_model=TripSummary)
 def api_assign_trip_owner(trip_id: str, body: OwnerIn, user=Depends(authn.current_user),
                           session: Session = Depends(get_session)):
@@ -1965,9 +2088,10 @@ def api_assign_trip_owner(trip_id: str, body: OwnerIn, user=Depends(authn.curren
     target = session.get(User, body.user_id)
     if target is None or not target.is_active:
         raise HTTPException(status_code=422, detail="user_id: pick an active user")
-    from app import trip_sharing
+    from app import trip_links, trip_sharing
     trip.owner_id = target.id
     trip_sharing.drop_for_trip(session, trip.id)
+    trip_links.owner_changed(session, trip.id)
     session.commit()
     log.info("trip %s assigned to owner %s by admin %s", trip.id, target.username,
              user.username)

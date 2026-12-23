@@ -1049,3 +1049,15 @@ details.yn-drop-target > summary { outline: 2px solid var(--rd-accent); outline-
 .yn-dv-item .yn-proposer { margin: 0; }
 .yn-dv-timeform { display: inline-flex; gap: 6px; margin: 0; }
 .yn-dv-timeform .input { width: 8.5em; }
+
+/* SPEC-14 §5.3: links to people on other servers. */
+.yn-link-list { list-style: none; padding: 0; margin: 8px 0; display: flex; flex-direction: column; gap: 10px; }
+.yn-link-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.yn-link-list form { margin: 0; }
+.yn-link-who { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.yn-link-form { margin-top: 10px; }
+.yn-link-form > summary { cursor: pointer; font-weight: 600; min-height: 28px; }
+.yn-link-form > form { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin: 8px 0 4px; max-width: 460px; }
+.yn-link-form .field { width: 100%; }
+.yn-link-once { user-select: all; overflow-wrap: anywhere; }
+.yn-link-gets { margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.7; }

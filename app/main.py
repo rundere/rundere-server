@@ -54,6 +54,9 @@ app.include_router(settings_router)
 app.include_router(oidc_router)
 app.include_router(oauth_router)
 app.include_router(server_identity.router)      # D-284: /.well-known/rundere
+from app.link_routes import router as link_router  # noqa: E402
+
+app.include_router(link_router)                 # SPEC-14 §5.2: /join and /link/v1
 
 # SPEC-13 (D-241): Account › Export my data, and the fresh confirmation its
 # download needs. Web only: neither has an /api/v1 or MCP counterpart.
@@ -103,10 +106,13 @@ async def _packing_profile_required(request, exc: PackingProfileRequired):
 # "sign in to make your key" links). The rest used to be open as a prefix, which
 # left every capture route one forgotten check from serving a stranger; the routes
 # still check for themselves.
+# SPEC-14 §5.2: /join and /link/ are for people and servers with no account here. They
+# take an invitation's code or a link's credential, and never look at who is signed in.
 _PUBLIC_EXACT = {"/health", "/login", "/logout", "/favicon.ico",
-                 "/setup", "/register", "/forgot", "/mcp", "/about", "/capture/setup"}
+                 "/setup", "/register", "/forgot", "/mcp", "/about", "/capture/setup",
+                 "/join"}
 _PUBLIC_PREFIX = ("/ingest", "/review/static", "/trips/static", "/brand/",
-                  "/api/v1/auth/", "/reset/", "/oidc/", "/oauth/", "/.well-known/")
+                  "/api/v1/auth/", "/reset/", "/oidc/", "/oauth/", "/.well-known/", "/link/")
 _ADMIN_PREFIX = ("/admin", "/users")
 
 
@@ -384,6 +390,7 @@ from app.review.home import router as home_router  # noqa: E402
 from app.review.routes import inbox_router  # noqa: E402
 from app.review.routes import router as review_router  # noqa: E402
 from app.trips.routes import router as trips_router  # noqa: E402
+from app.trips.link_routes import router as trip_links_router  # noqa: E402
 from app.trips.packing_settings import router as packing_settings_router  # noqa: E402
 from app.trips.costs import router as costs_router  # noqa: E402
 
@@ -393,6 +400,7 @@ app.include_router(home_router)
 app.include_router(capture_router)
 # Before trips_router, so /{trip_id}/… patterns never meet the settings paths.
 app.include_router(packing_settings_router)
+app.include_router(trip_links_router)
 app.include_router(trips_router)
 app.include_router(costs_router)
 app.include_router(journal_router)
@@ -502,6 +510,10 @@ def _warn_risky_auth_config() -> None:
     if not settings.public_base_url:
         log.warning("TX_PUBLIC_BASE_URL is unset: password-reset links are built from the "
                     "request's Host header. Set it to this server's public address.")
+    from app import trip_links
+    if settings.links_host and not trip_links.hosting():
+        log.warning("TX_LINKS_HOST is on but trips can't be shared with other servers: that "
+                    "needs TX_PUBLIC_BASE_URL, starting with https://.")
 
 
 def startup() -> None:
