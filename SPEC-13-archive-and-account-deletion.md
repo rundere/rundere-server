@@ -869,7 +869,9 @@ Each is an addition, so `format_version` stays 1 (§2.3). The first two rows are
 | Captures waiting in review | Back in review |
 | Account settings, log, admin flag, support access | Theme and scenery only. Never a right |
 
-Nothing is sent to AirTrail or AdventureLog (D-146), and no AI runs on imported data.
+Nothing is sent to AirTrail or AdventureLog (D-146), and importing starts no AI. An imported address
+may later reach the prompt of the theme picker (D-259), like any address the person typed. That is
+accepted: whatever the text says, the only answer taken is the id of an installed theme.
 
 ### 7.4 The rules
 
@@ -925,8 +927,13 @@ How it is built (`app/trip_file.py`):
 - **Fields.** Each activity type has a list of its fields in three groups: always, booking
   references, notes. A field in none of them isn't written, and a test fails until it is placed.
   Booking references are the confirmation, seat, cabin and Source (an email's subject or a link that
-  often holds the code), and a link in the Map field that isn't to a map. Notes include the trip's
+  often holds the code), and a link in the Map field that isn't to Google or Apple Maps by its exact
+  host and path. Notes include the trip's
   notes, cancellation reasons and whole **Note** items, titles too. Both are off by default.
+- **A pin, label or address leaves only if the field it came from leaves.** With booking references
+  off, a pin found from a link in Source stays behind, and so do all the stops, the road, the distance
+  and the time of a drive that was read from one. So does a copy of that pin on another item that
+  names the same place. A label that isn't in the item's own text is replaced by one that is.
 - **Proposed times never go** (D-252). An item with no firm time is left out, and so is a proposed
   time on a firm one: the file goes to someone who would be a viewer here, and further away.
 - **A cancelled trip or item stays cancelled.** Who cancelled it isn't in the file.
@@ -957,10 +964,22 @@ An imported file is hostile until proven otherwise:
 How it is built (`app/archive_read.py`, shared by both imports):
 
 - **The upload** has its own limit, `TX_IMPORT_MAX_MB` (100). A trip file may also unpack to 17 MB,
-  hold 5,000 items and 200 people, and no more.
+  hold 5,000 items, 200 people and 200,000 JSON values, and no more. The compression ratio is of the
+  entries that are read, so padding buys nothing. A road line has 2,000 points at most and a trip's
+  lines 50,000 together, because every page with a map draws them. Making a file thins a longer line
+  and leaves out those past the total.
+- **Dates** are from 1900 to 2199 and a trip is 5 years at most, on the trip, its items and their
+  cancellations. A trip outside that can't be made into a file until its owner corrects it.
 - **Unknown is not wrong.** A path, field or activity type this server doesn't know is left out and
   counted in the preview, because adding one keeps the version (§2.3). A path that leads outside the
   zip, a repeated or encrypted entry, a missing field or a wrong value refuses the whole file.
+- **One upload at a time per person**, from the first byte. A second is told to wait. The file is
+  checked before it replaces the one already waiting, so a bad one replaces nothing.
+- **Twice at once.** The import looks for the trip again after its first write, when nobody else can
+  write, so two that overlap make one trip. What a file says about ids never moves the record of an
+  item that is still on another trip.
+- **The log** says that an import failed and where, never the error's text: a database error holds the
+  values it was given.
 - **Between preview and confirmation** the file waits at
   `<TX_EXPORT_DIR>/<user id>/import-<kind>-<token>.zip`, one per person and kind, readable by the
   server's user only. No table: being in that folder, it is deleted with the account (§3.5). It can

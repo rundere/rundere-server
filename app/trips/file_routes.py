@@ -13,6 +13,7 @@ the owner can already make that. Closed on a demo server (D-198).
 from __future__ import annotations
 
 import logging
+import traceback
 from collections import Counter
 from urllib.parse import quote
 
@@ -84,6 +85,15 @@ def import_page(request: Request, user: User = Depends(confirm.web_user)):
 async def upload(request: Request, user: User = Depends(confirm.web_user)):
     if not confirm.is_fresh(request, user):          # before a byte of it is read
         return _ask_who()
+    try:
+        with import_store.uploading(user.id):        # from the first byte to the last check
+            return await _take_upload(request, user)
+    except import_store.Busy:
+        return _page(request, user, "Another file of yours is still being sent. Wait for it "
+                                    "to finish, then try again.", 409)
+
+
+async def _take_upload(request: Request, user: User) -> Response:
     too_large = f"That file is larger than {import_store.settings.import_max_mb} MB."
     try:
         form = await request.form(max_files=1, max_fields=1)
@@ -94,7 +104,9 @@ async def upload(request: Request, user: User = Depends(confirm.web_user)):
         if not isinstance(sent, UploadFile) or not sent.filename:
             return _page(request, user, "Choose a trip file first.", 400)
         try:
-            token = await run_in_threadpool(_receive, user.id, sent.file)
+            # Kept only if it is a trip file we could import.
+            token = await run_in_threadpool(import_store.save, user.id, KIND, sent.file,
+                                            trip_file.read)
         except import_store.TooLarge:
             return _page(request, user, too_large, 413)
         except BadArchive as why:
@@ -102,18 +114,6 @@ async def upload(request: Request, user: User = Depends(confirm.web_user)):
     finally:
         await form.close()
     return RedirectResponse(f"{IMPORT}/{token}", status_code=303)
-
-
-def _receive(user_id: str, source) -> str:
-    """Keep the upload only if it is a trip file we could import."""
-    token = import_store.save(user_id, KIND, source)
-    path = import_store.find(user_id, KIND, token)
-    try:
-        trip_file.read(path)
-    except BaseException:
-        import_store.discard(path)
-        raise
-    return token
 
 
 def _gone(request: Request, user: User) -> HTMLResponse:
@@ -133,6 +133,8 @@ def preview(token: str, request: Request, user: User = Depends(confirm.web_user)
     except BadArchive as why:                        # it passed once; the disk changed it
         import_store.discard(path)
         return _page(request, user, str(why), 400)
+    except FileNotFoundError:                        # replaced or cancelled in another tab
+        return _gone(request, user)
     resp = templates.TemplateResponse(request, "trip_import.html", {
         "request": request, "error": "", "token": token, **_preview(session, user, tf)})
     resp.headers["Cache-Control"] = "no-store"
@@ -166,8 +168,12 @@ async def confirm_import(token: str, request: Request, user: User = Depends(conf
         return _ask_who()                            # the file waits; the page offers it
     form = await request.form(max_files=0, max_fields=trip_file.MAX_PEOPLE + 10)
     reuse = {k[5:] for k, v in form.items() if k.startswith("with-") and v == "mine"}
-    trip_id = await run_in_threadpool(_import, user.id, token, me=str(form.get("me") or ""),
-                                      reuse=reuse, again=form.get("again") == "1")
+    try:
+        trip_id = await run_in_threadpool(_import, user.id, token, me=str(form.get("me") or ""),
+                                          reuse=reuse, again=form.get("again") == "1")
+    except ImportFailed:
+        return _page(request, user, "Something went wrong here and nothing was imported. Your "
+                                    "file is still waiting, so you can try again.", 500)
     if trip_id is None:
         return _gone(request, user)
     if trip_id:
@@ -178,6 +184,10 @@ async def confirm_import(token: str, request: Request, user: User = Depends(conf
     if waiting is None:
         return _gone(request, user)
     return RedirectResponse(f"{IMPORT}/{waiting}", status_code=303)
+
+
+class ImportFailed(RuntimeError):
+    """Our fault; nothing was written."""
 
 
 def _import(user_id: str, token: str, *, me: str, reuse: set[str], again: bool) -> str | None:
@@ -195,10 +205,13 @@ def _import(user_id: str, token: str, *, me: str, reuse: set[str], again: bool) 
     except (trip_file.Already, trip_file.NeedsAsking):
         import_store.put_back(taken)
         return ""
-    except BaseException as ex:
+    except Exception as ex:
         import_store.put_back(taken)                 # nothing was written: they can retry
-        log.error("trip file: an import failed (%s)", type(ex).__name__)     # never its content
-        raise
+        # Where, never what: a database error's text holds the values it was given,
+        # which here are someone's trip. So the error itself goes no further.
+        log.error("trip file: an import failed (%s)\n%s", type(ex).__name__,
+                  "".join(traceback.format_tb(ex.__traceback__)))
+        raise ImportFailed from None
     import_store.discard(taken)
     return trip_id
 

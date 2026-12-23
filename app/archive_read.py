@@ -26,6 +26,7 @@ file.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import re
@@ -44,7 +45,7 @@ from app.archive import FORMAT, FORMAT_VERSION
 MB = 1024 * 1024
 MANIFEST = "manifest.json"
 _SCHEMAS = Path(__file__).resolve().parent.parent / "schemas" / "archive" / "v1"
-_CHUNK = 64 * 1024
+_CHUNK = 16 * 1024                       # also the most an entry can overstate its size by
 # Each entry in a zip's directory starts with this, or zipfile refuses it.
 _ENTRY_SIGNATURE = b"PK\x01\x02"
 # The formats a Run·dere server writes. bzip2 and LZMA can ask for far more
@@ -69,8 +70,9 @@ class BadArchive(ValueError):
 class Limits:
     max_entries: int = 10_000
     max_unpacked: int = 2048 * MB        # every file together, unpacked
-    # Unpacked against the size of the zip itself. Deflate reaches 1032; real
-    # JSON stays under 30. A small file may unpack to `ratio_floor` regardless.
+    # Unpacked against the packed size of the entries we read, so padding or a
+    # file we ignore buys nothing. Deflate reaches 1032; real JSON stays under
+    # 30. A small file may unpack to `ratio_floor` regardless.
     max_ratio: int = 100
     ratio_floor: int = 1 * MB
     max_manifest: int = 8 * MB
@@ -91,13 +93,17 @@ def _no_constants(name: str):
     raise ValueError(name)               # NaN and Infinity aren't JSON
 
 
+def count_values(data: bytes) -> int:
+    """At least as many values as JSON `data` holds: each follows one of these."""
+    return sum(data.count(c) for c in (b",", b"[", b"{"))
+
+
 def parse_json(data: bytes, limits: Limits, *, max_bytes: int | None = None):
     """`data` as JSON whose every string can be stored and every number is one."""
     if len(data) > (max_bytes or limits.max_json):
         raise BadArchive(TOO_BIG)
-    # Before parsing: every value follows one of these, so this can only
-    # overcount. `[[],[],…]` would otherwise take 30 times its size in memory.
-    if sum(data.count(c) for c in (b",", b"[", b"{")) > limits.max_values:
+    # Before parsing: `[[],[],…]` would otherwise take 30 times its size in memory.
+    if count_values(data) > limits.max_values:
         raise BadArchive(TOO_BIG)
     try:
         doc = json.loads(data.decode("utf-8"), object_pairs_hook=_no_repeats,
@@ -138,6 +144,21 @@ def schema(name: str) -> dict:
     return json.loads((_SCHEMAS / f"{name}.schema.json").read_text(encoding="utf-8"))
 
 
+def _whole_pattern(validator, pattern, value, _schema):
+    """`pattern` as JSON Schema means it. Python's `$` also matches before a
+    final newline, and its `\\d` takes any script's digits."""
+    if not validator.is_type(value, "string"):
+        return
+    if pattern.endswith("$"):
+        pattern = pattern[:-1] + r"\Z"
+    if not re.search(pattern, value, re.ASCII):
+        yield jsonschema.ValidationError("not in the right form")
+
+
+_Validator = jsonschema.validators.extend(jsonschema.Draft202012Validator,
+                                          {"pattern": _whole_pattern})
+
+
 def prune(doc, rules: dict) -> int:
     """Drop, in place, every field a strict schema doesn't name (§2.3: a reader
     ignores what it doesn't know). Returns how many. The archive's schemas nest
@@ -163,7 +184,7 @@ def check(doc, name: str) -> int:
     this server didn't know. The error says where, never what was there."""
     rules = schema(name)
     dropped = prune(doc, rules)
-    error = next(jsonschema.Draft202012Validator(rules).iter_errors(doc), None)
+    error = next(_Validator(rules).iter_errors(doc), None)
     if error is not None:
         where = "".join(f"[{p}]" if isinstance(p, int) else f".{p}"
                         for p in error.absolute_path).lstrip(".")
@@ -183,6 +204,16 @@ def _count_entries(path: Path, stop: int) -> int:
                 break
             tail = chunk[-(len(_ENTRY_SIGNATURE) - 1):]
     return count
+
+
+class _Counted(io.BufferedReader):
+    """A file that knows how many bytes were read from it."""
+    taken = 0
+
+    def read(self, size=-1, /):
+        data = super().read(size)
+        self.taken += len(data)
+        return data
 
 
 def _unsafe(name: str) -> bool:
@@ -207,24 +238,27 @@ class Reader:
         self.files: dict[str, dict] = {}             # path -> its line in the manifest
 
     def __enter__(self) -> Reader:
-        self._size = self._path.stat().st_size
         if _count_entries(self._path, self._limits.max_entries) > self._limits.max_entries:
             raise BadArchive(TOO_BIG)
+        self._file = _Counted(io.FileIO(self._path))
         try:
-            self._zip = zipfile.ZipFile(self._path)
+            self._zip = zipfile.ZipFile(self._file)
         except _ZIP_ERRORS:
+            self._file.close()
             raise BadArchive(NOT_OURS) from None
         try:
             self._entries = self._list()
+            self._size = sum(i.compress_size for i in self._entries.values())
             self._read_manifest()
             self._verify()
         except BaseException:
-            self._zip.close()
+            self.__exit__()
             raise
         return self
 
     def __exit__(self, *exc) -> None:
         self._zip.close()
+        self._file.close()               # zipfile leaves a file it was handed open
 
     def _list(self) -> dict[str, zipfile.ZipInfo]:
         out: dict[str, zipfile.ZipInfo] = {}
@@ -246,18 +280,22 @@ class Reader:
     def _chunks(self, path: str, limit: int) -> Iterator[bytes]:
         """The entry's bytes as they unpack, counted against `limit` and against
         the whole file's total and ratio. A second read of an entry isn't
-        counted twice."""
+        counted twice. An entry must be as large packed as it says: the ratio
+        is worked out from that."""
         seen = 0
         others = sum(n for p, n in self._unpacked.items() if p != path)
         allowed = min(self._limits.max_unpacked,
                       max(self._size * self._limits.max_ratio, self._limits.ratio_floor))
         try:
             with self._zip.open(self._entries[path]) as src:
+                began = self._file.taken
                 while chunk := src.read(_CHUNK):
                     seen += len(chunk)
                     if seen > limit or others + seen > allowed:
                         raise BadArchive(TOO_BIG)
                     yield chunk
+                if self._file.taken - began < self._entries[path].compress_size:
+                    raise BadArchive(DAMAGED)
         except BadArchive:
             raise
         except _ZIP_ERRORS:

@@ -8,7 +8,8 @@ the server's user only. Being in that folder, it goes with the account
 
 - **Own-only.** It is found by looking in the person's own folder for a file
   with the token's name. Text from a request is compared, never joined to a path.
-- **One per person and kind.** A new upload replaces the last.
+- **One per person and kind.** A new upload replaces the last, once it has passed
+  its checks. One upload at a time (`uploading`), from the first byte.
 - **Short-lived.** It can be used for an hour. It is removed when the import is
   confirmed or cancelled, and an expired one by the next upload to this server or
   the daily job, whichever comes first.
@@ -18,7 +19,10 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from app.archive_jobs import _private_folder, _remove, folder_for, root
@@ -31,6 +35,29 @@ _NAME = re.compile(r"import-([a-z]+)-([0-9a-f]{32})\.(zip|taken)")
 
 class TooLarge(ValueError):
     pass
+
+
+class Busy(RuntimeError):
+    """This person is already sending a file."""
+
+
+_uploading: set[str] = set()             # user ids; one server process (Dockerfile)
+_lock = threading.Lock()
+
+
+@contextmanager
+def uploading(user_id: str) -> Iterator[None]:
+    """Hold the person's one upload, or raise Busy. It doesn't wait: waiting
+    requests would each keep a worker and a file."""
+    with _lock:
+        if user_id in _uploading:
+            raise Busy
+        _uploading.add(user_id)
+    try:
+        yield
+    finally:
+        with _lock:
+            _uploading.discard(user_id)
 
 
 def max_bytes() -> int:
@@ -56,9 +83,11 @@ def _own(user_id: str, kind: str) -> dict[str, Path]:
     return out
 
 
-def save(user_id: str, kind: str, source) -> str:
+def save(user_id: str, kind: str, source, check: Callable[[Path], object]) -> str:
     """Keep an uploaded file (a binary file object) and return its token.
-    Raises TooLarge past TX_IMPORT_MAX_MB, whatever the request declared."""
+    Raises TooLarge past TX_IMPORT_MAX_MB, whatever the request declared, and
+    whatever `check(path)` raises. Until it passes, nobody can find the file and
+    the one before it stays."""
     sweep()
     folder = _private_folder(user_id)
     token = secrets.token_hex(16)
@@ -72,13 +101,14 @@ def save(user_id: str, kind: str, source) -> str:
                 if size > max_bytes():
                     raise TooLarge
                 out.write(chunk)
-        earlier = _own(user_id, kind)
+        check(part)
         os.replace(part, final)
     except BaseException:
         _remove(part)
         raise
-    for path in earlier.values():
-        _remove(path)
+    for other, path in _own(user_id, kind).items():
+        if other != token:
+            _remove(path)
     return token
 
 
@@ -107,10 +137,15 @@ def take(user_id: str, kind: str, token: str) -> Path | None:
 
 
 def put_back(taken: Path) -> None:
+    """Let the person try again, unless they have sent another file since."""
+    back = taken.with_suffix(".zip")
     try:
-        os.replace(taken, taken.with_suffix(".zip"))
+        os.replace(taken, back)
     except FileNotFoundError:
-        pass
+        return
+    m = _NAME.fullmatch(back.name)
+    if m and set(_own(back.parent.name, m[1])) - {m[2]}:
+        _remove(back)
 
 
 def discard(path: Path) -> None:

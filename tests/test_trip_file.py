@@ -36,6 +36,7 @@ if DEPS:
     from app.db import SessionLocal, engine
     from app.main import app
     from app.trips.types import all_types
+    from resolve.routing import decode_polyline, encode_polyline
 
     m.Base.metadata.create_all(engine)
     PW = "tfx-correct-horse"
@@ -230,6 +231,105 @@ if DEPS:
         tid = _trip(ana, items=[("tour", {"when": "2027-05-02", "name": "Whales",
                                           "mapLink": "https://tickets.example.com/SECRET"}, {})])
         assert "SECRET" not in json.dumps(_open(_make(ana, tid))[1])
+
+    @pytest.mark.parametrize("link, leaves", [
+        ("https://www.google.com/maps/place/Kelp/@64.1,-21.9,17z", True),
+        ("https://www.google.co.uk/maps?q=Kelp", True),
+        ("https://maps.google.is/?q=Kelp", True),
+        ("https://maps.app.goo.gl/abc", True),
+        ("https://goo.gl/maps/abc", True),
+        ("https://maps.apple.com/?q=Kelp", True),
+        ("https://maps.apple/p/abc", True),
+        ("https://google.evil.example/maps?c=SECRET", False),
+        ("https://calendar.google.com/x?next=/maps&t=SECRET", False),
+        ("https://maps.google.com.evil.example/maps?c=SECRET", False),
+        ("https://www.google.com/url?q=/maps&c=SECRET", False),
+        ("https://www.google.com/mapsSECRET", False),
+        ("https://SECRET@www.google.com/maps", False),
+        ("https://goo.gl/SECRET/maps", False),
+        ("https://[SECRET/maps", False),
+    ])
+    def test_only_a_link_to_a_map_leaves_without_booking_references(link, leaves):
+        ana = _user("ana")
+        tid = _trip(ana, items=[("tour", {"when": "2027-05-02", "name": "Kelp", "mapLink": link}, {})])
+        (item,) = _open(_make(ana, tid))[1]["timeline"]
+        assert item["values"].get("mapLink") == (link if leaves else None)
+
+    def _at(source, lat, label="Kelp House", role="place", address=None):
+        return {"role": role, "label": label, "lat": lat, "lon": -21.9, "source": source,
+                "address": address}
+
+    def _geo(*points, **kw):
+        return {"geo": {"points": list(points), "key": "k", "complete": True, **kw}}
+
+    def test_a_pin_leaves_only_with_the_field_it_came_from():
+        """SPEC-13 §7.6: the place a kept-back link leads to is kept back too."""
+        ana = _user("ana")
+        link = "https://www.google.com/maps/place/x/@64.5,-21.9,17z"
+        road = {"polyline": encode_polyline([(64.51, -21.9), (64.6, -21.9)]), "distance_km": 77.7,
+                "duration_minutes": 14, "provider": "osrm"}
+        day = {"when": "2027-05-02"}
+        tid = _trip(ana, items=[
+            ("lodging", {**day, "name": "Kelp House", "sourceLink": link}, _geo(_at("link", 64.51))),
+            ("taxi", {**day, "from": "Harbour", "to": "Kelp House"}, _geo(
+                _at("photon", 64.2, "Harbour", "from", "Harbour Rd 1, Reykjavik"),
+                _at("trip", 64.51, role="to"))),           # the stay's pin, copied
+            ("drive", {**day, "from": "Harbour", "sourceLink": link}, _geo(
+                _at("photon", 64.52, "Secret Stop", "from"), _at("link", 64.53, role="to"),
+                route=road)),
+            ("dining", {**day, "name": "Kelp Bar", "sourceLink": link}, _geo(
+                _at("photon", 64.3, "Kelp Bar"))),
+            ("event", {**day, "name": "Gig", "sourceLink": "Re: your booking"}, _geo(
+                _at("capture", 64.4, "Gig, Table SECRET", address="Backstage 9"))),
+            ("tour", {**day, "name": "Whales", "mapLink": "https://google.evil.example/maps"},
+             _geo(_at("link", 64.54, "Whales"))),
+            ("tour", {**day, "name": "Seals", "mapLink": link.replace("64.5", "64.61")}, _geo(_at("link", 64.61, "Seals")))])
+
+        def pins(**ticked):
+            _, doc = _open(_make(ana, tid, **ticked))
+            return doc, {i["values"].get("name") or i["type"]: [
+                (p["lat"], p["label"]) for p in (i["geo"] or {"points": []})["points"]]
+                for i in doc["timeline"]}
+        doc, got = pins()
+        assert got == {"Kelp House": [], "taxi": [(64.2, "Harbour")], "drive": [],
+                       "Kelp Bar": [(64.3, "Kelp Bar")], "Gig": [(64.4, "Gig")], "Whales": [],
+                       "Seals": [(64.61, "Seals")]}
+        text = json.dumps(doc)
+        for hidden in ("64.5", "77.7", road["polyline"], "SECRET", "Secret Stop", "Backstage"):
+            assert hidden not in text, hidden
+        doc, got = pins(booking=True)
+        assert got["Kelp House"] == [(64.51, "Kelp House")] and len(got["taxi"]) == 2
+        assert [i["geo"]["route"]["distance_km"] for i in doc["timeline"]
+                if i["type"] == "drive"] == [77.7]
+
+    def test_a_trip_that_ends_on_the_last_day_there_is_still_opens():
+        ana = _user("ana")
+        tid = _trip(ana, start_date="9999-12-30", end_date="9999-12-31", items=[
+            ("dining", {"when": "9999-12-31T19:00", "name": "Kelp House"}, {})])
+        with SessionLocal() as s:
+            (aid,) = s.query(m.TripActivity.id).filter_by(trip_id=tid).one()
+        c = _web(ana, sure=False)
+        for page in ("", "/day/9999-12-31", f"/activity/{aid}/move"):
+            r = c.get(f"/trips/{tid}{page}")
+            assert r.status_code == 200 and "9999" in r.text, page
+
+    def test_a_file_made_here_is_never_one_we_would_refuse(tmp_path):
+        ana = _user("ana")
+        for wrong in ({"end_date": "9999-12-31"}, {"start_date": "2027-05-01", "end_date": "2127-05-01"},
+                      {"items": [("tour", {"when": "0027-05-02", "name": "Typo"}, {})]}):
+            r = _web(ana, sure=False).post(f"/trips/{_trip(ana, **wrong)}/trip-file")
+            assert r.status_code == 409 and "date" in r.text, wrong
+        points = [(10 + i / 1000, 20.0) for i in range(5000)]
+        road = {"polyline": encode_polyline(points), "distance_km": 1, "duration_minutes": 1,
+                "provider": "osrm"}
+        tid = _trip(ana, items=[("drive", {"when": "2027-05-02", "from": "A", "to": "B"}, _geo(
+            _at("photon", 10, "A", "from"), _at("photon", 15, "B", "to"), route=road))] * 30)
+        tf = _read(_make(ana, tid), tmp_path)
+        lines = [i["geo"]["route"]["polyline"] for i in tf.trip["timeline"]]
+        assert len(lines) == 30 and sum(1 for x in lines if x) == 25
+        thinned = decode_polyline(lines[0] or next(filter(None, lines)))
+        assert len(thinned) == trip_file.MAX_LINE
+        assert (thinned[0], thinned[-1]) == (points[0], pytest.approx(points[-1]))
 
     def test_the_file_names_people_and_nobodys_account():
         ana, ben = _user("ana"), _user("ben")
@@ -566,7 +666,144 @@ if DEPS:
         assert "trip-file" not in c.get(f"/trips/{tid}").text
         assert "/trips/import" not in c.get("/trips").text
 
+    # ------------------------------------------------------------------ at the same time
+    def test_one_upload_at_a_time_and_a_bad_one_replaces_nothing(monkeypatch):
+        ben, cy = _user("ben"), _user("cy")
+        c, other = _web(ben), _web(cy)
+        first = _upload(c, _zip()).headers["location"]
+        assert _upload(c, b"nonsense").status_code == 400
+        assert c.get(first).status_code == 200
+        real, seen = trip_file.read, []
+
+        def slow(path):
+            if not seen:                                   # while Ben's is being checked…
+                seen.append(path)
+                again = _upload(c, _zip())
+                assert again.status_code == 409 and "still being sent" in again.text
+                assert _upload(other, _zip()).status_code == 303       # …Cy isn't held up
+                assert c.get(first).status_code == 200     # and nobody can see an unchecked file
+                assert import_store.waiting(ben.id, "trip") == first.rsplit("/", 1)[1]
+            return real(path)
+        monkeypatch.setattr(trip_file, "read", slow)
+        newer = _upload(c, _zip()).headers["location"]
+        assert c.get(first).status_code == 404 and c.get(newer).status_code == 200
+        assert len(list((Path(settings.export_dir) / ben.id).iterdir())) == 1
+
+    def test_many_uploads_at_once_leave_one_file_and_no_errors():
+        from concurrent.futures import ThreadPoolExecutor
+        ben = _user("ben")
+        cookies, data = _web(ben).cookies, _zip()
+
+        def send(_):
+            c = TestClient(app, follow_redirects=False, raise_server_exceptions=False)
+            c.cookies.update(cookies)
+            r = _upload(c, data)
+            if r.status_code == 303:                       # what a browser does next
+                assert c.get(r.headers["location"]).status_code in (200, 404)
+            return r.status_code
+        with ThreadPoolExecutor(12) as pool:
+            codes = set(pool.map(send, range(48)))
+        assert 303 in codes and codes <= {303, 409}
+        assert len(list((Path(settings.export_dir) / ben.id).iterdir())) == 1
+
+    def test_a_failed_import_doesnt_bring_back_a_file_replaced_since():
+        ben = _user("ben")
+        c = _web(ben)
+        old = _upload(c, _zip()).headers["location"].rsplit("/", 1)[1]
+        taken = import_store.take(ben.id, "trip", old)
+        newer = _upload(c, _zip()).headers["location"]
+        import_store.put_back(taken)
+        assert [p.name for p in taken.parent.iterdir()] == [
+            f"import-trip-{newer.rsplit('/', 1)[1]}.zip"]
+
+    def test_a_file_replaced_while_the_preview_opens_it_is_gone_not_an_error(monkeypatch):
+        ben = _user("ben")
+        c = _web(ben)
+        where = _upload(c, _zip()).headers["location"]
+        real = trip_file.read
+        monkeypatch.setattr(trip_file, "read", lambda p: (p.unlink(), real(p)))
+        assert c.get(where).status_code == 404
+
+    @pytest.mark.skipif(DEPS and engine.dialect.name != "sqlite",
+                        reason="Postgres makes the second import wait for the first")
+    @pytest.mark.parametrize("again", [False, True])
+    def test_two_imports_that_overlap_make_one_trip(tmp_path, monkeypatch, again):
+        """Both looked before either wrote."""
+        ben = _user("ben")
+        if again:
+            c = _web(ben)
+            c.post(f"/trips/{_import(ben, _zip(), c)}/delete")
+        tf, rival = _read(_zip(), tmp_path), _read(_zip(), tmp_path)
+        real, made = trip_file.earlier, []
+
+        def earlier(session, user, file):
+            found = real(session, user, file)
+            if file is tf and not made:
+                made.append(None)
+                with SessionLocal() as s:
+                    made[0] = trip_file.import_trip(s, s.get(m.User, ben.id), rival, again=again).id
+            return found
+        monkeypatch.setattr(trip_file, "earlier", earlier)
+        with SessionLocal() as s, pytest.raises(trip_file.Already):
+            trip_file.import_trip(s, s.get(m.User, ben.id), tf, again=again)
+        with SessionLocal() as s:
+            assert [t.id for t in s.query(m.Trip).filter_by(owner_id=ben.id)] == made
+            assert s.query(m.Origin).filter_by(user_id=ben.id, kind="trip").one().local_id == made[0]
+
+    @pytest.mark.parametrize("key", ["mapLink", "sourceLink"])
+    @pytest.mark.parametrize("link", ["https://[x/maps", "https://a]b/maps",
+                                      "https://google.com:99999/maps"])
+    def test_a_link_that_cannot_be_read_doesnt_break_the_trip(key, link):
+        ben = _user("ben")
+        c = _web(ben)
+        new = _import(ben, _zip(_doc(timeline=[
+            _item(values={"when": "2027-05-02", "name": "Kelp House", key: link})])), c)
+        for page in ("", "/day/2027-05-02", "/timeline.pdf"):
+            assert c.get(f"/trips/{new}{page}").status_code == 200, page
+        assert c.post(f"/trips/{new}/trip-file").status_code == 200
+
+    def test_another_trips_file_leaves_this_trips_items_alone():
+        """Ids in a file are only what it says: a second trip can carry the first's."""
+        ben = _user("ben")
+        c = _web(ben)
+        first = _import(ben, _zip(), c)
+
+        def points_at():
+            with SessionLocal() as s:
+                row = s.query(m.Origin).filter_by(user_id=ben.id, kind="activity").one()
+                act = s.get(m.TripActivity, row.local_id)
+                return act and act.trip_id
+        assert points_at() == first
+        second = _import(ben, _zip(_doc(id="t-2")), c)
+        assert points_at() == first
+        c.post(f"/trips/{first}/delete")
+        c.post(f"/trips/{second}/delete")
+        assert points_at() is None
+        back = _import(ben, _zip(), c, again="1")
+        assert points_at() == back
+
+    def test_a_failed_imports_log_holds_nothing_from_the_file(monkeypatch, caplog):
+        from sqlalchemy import text
+        ben = _user("ben")
+        c = TestClient(app, follow_redirects=False)        # an escaped error fails the test
+        c.cookies.update(_web(ben).cookies)
+        where = _upload(c, _zip()).headers["location"]
+
+        def broken(session, user, tf, rows):
+            session.execute(text("INSERT INTO no_such_table VALUES (:name)"), {"name": tf.trip["name"]})
+        monkeypatch.setattr(trip_file, "_remember", broken)
+        r = c.post(where)
+        assert r.status_code == 500 and "nothing was imported" in r.text
+        assert "an import failed" in caplog.text and "in broken" in caplog.text
+        assert "Tfx Sent" not in caplog.text
+
     # ------------------------------------------------------------------ hostile files (§7.7)
+    def _road_item(n, points):
+        line = encode_polyline([(10 + i / 1000, 20.0) for i in range(points)])
+        return _item(id=f"d-{n}", type="drive", values={"when": "2027-05-02"}, geo={
+            "points": [], "complete": True, "route": {
+                "polyline": line, "distance_km": 1, "duration_minutes": 1, "provider": "osrm"}})
+
     def _raw(depth):
         return b'{"id": ' + b"[" * depth + b"]" * depth + b"}"
 
@@ -580,6 +817,22 @@ if DEPS:
             "missing field": {k: v for k, v in good.items() if k != "start_date"},
             "no such day": _doc(start_date="2027-02-30"),
             "no such time": _doc(timeline=[_item(values={"when": "2027-05-02T25:00"})]),
+            "a day before there were trips": _doc(start_date="0001-01-01"),
+            "the last day there is": _doc(end_date="9999-12-31"),
+            "an item in 9999": _doc(timeline=[_item(values={"when": "9999-12-31T23:00"})]),
+            "an item's end in 9999": _doc(timeline=[_item(type="lodging", values={
+                "when": "2027-05-02", "endWhen": "9999-12-31"})]),
+            "cancelled in 9999": _doc(cancelled_at="9999-12-31T23:59:59Z"),
+            "an item cancelled in year 1": _doc(timeline=[
+                _item(cancelled_at="0001-01-01T00:00:00Z")]),
+            "a trip of a hundred years": _doc(end_date="2127-05-01"),
+            "a line break after an id": _doc(timeline=[_item(id="a-1\n")]),
+            "a line break after a person": _doc(travellers=[
+                {"ref": "t1\n", "name": "Mum", "is_me": False}], timeline=[]),
+            "a long road line": _doc(timeline=[_road_item(1, trip_file.MAX_LINE + 1)]),
+            "many road lines": _doc(timeline=[
+                _road_item(n, trip_file.MAX_LINE)
+                for n in range(trip_file.MAX_LINES // trip_file.MAX_LINE + 1)]),
             "no such cancellation": _doc(cancelled_at="2027-13-01T00:00:00Z"),
             "blank name": _doc(name="   "),
             "long name": _doc(name="x" * 201),
@@ -625,6 +878,8 @@ if DEPS:
             "not UTF-8": _zip(data=data.replace(b"Sent", b"\xff\xfe")),
             "wrong format": _zip(manifest={"format": "something-else"}),
             "older than the first": _zip(manifest={"format_version": 0}),
+            "a line break after the server": _zip(manifest={"server_id": OTHER_SERVER[:35] + "\n"}),
+            "too many fields": _zip({**good, **{f"k{n}": 0 for n in range(200_000)}}),
             "made up server": _zip(manifest={"server_id": "x" * 65}),
         }
         return out
@@ -670,6 +925,33 @@ if DEPS:
         for data in (bomb, bomb.replace(real, (10).to_bytes(4, "little"))):
             with pytest.raises(BadArchive):
                 _read(data, tmp_path)
+
+    def test_a_bomb_cannot_buy_room_with_padding(tmp_path):
+        """The ratio is of what is read: not of a file we ignore, nor of a size
+        an entry only claims."""
+        doc, spaces = json.dumps(_doc()).encode(), b" " * (8 * 1024 * 1024)     # else fine
+        with pytest.raises(BadArchive, match="more than"):
+            _read(_zip(data=doc + spaces, extra=[("pad.bin", os.urandom(400_000))]), tmp_path)
+
+        data = _zip(data=doc + spaces)
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            info = zf.getinfo("trips/t-1.json")
+            start = info.header_offset + 30 + len(info.filename)
+            directory = zf.start_dir
+        packed = info.compress_size
+        pad = os.urandom(400_000)
+        out = bytearray(data[:start + packed] + pad + data[directory:])
+        # The entry and its line in the directory both say the padding is theirs.
+        claim = (packed + len(pad)).to_bytes(4, "little")
+        out[info.header_offset + 18:info.header_offset + 22] = claim
+        line = out.rfind(b"PK\x01\x02")
+        out[line + 20:line + 24] = claim
+        end = out.rfind(b"PK\x05\x06")
+        out[end + 16:end + 20] = (directory + len(pad)).to_bytes(4, "little")
+        with zipfile.ZipFile(io.BytesIO(bytes(out))) as zf:
+            assert zf.read("trips/t-1.json") == doc + spaces     # a zip like any other
+        with pytest.raises(BadArchive, match="damaged"):
+            _read(bytes(out), tmp_path)
 
     def _reader(tmp_path, data, **limits):
         p = tmp_path / "limits.zip"

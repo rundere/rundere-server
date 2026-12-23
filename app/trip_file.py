@@ -13,6 +13,8 @@ and less:
   anyone's username, email, account or traveller id.
 - **No proposals** (D-252): an item with no firm time is left out, and so is a
   proposed time on a firm one.
+- **A pin leaves only with the field it came from** (`_Pins`): one taken from a
+  link the owner kept back would give the link's place away.
 - **Notes and booking references only if the owner ticks them.** Both also sit
   inside an activity's `values`, so `FIELDS` sorts every field of every type
   and the writer emits only what is listed there. A field nobody has sorted is
@@ -33,6 +35,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -45,7 +48,7 @@ from app.models import (AccountEvent, Origin, TravelerIdentity, Trip, TripActivi
                         TripActivityTraveler, TripTraveler, User)
 from app.trips import geo as geo_svc
 from app.trips import proposals, who
-from app.trips.types import TRIP_ACTIVITY_TYPES
+from app.trips.types import TRIP_ACTIVITY_TYPES, _maps_link
 
 SCOPE = "trip"
 SOURCE = "import"                        # trips.source of an imported trip
@@ -54,9 +57,18 @@ _PATH = re.compile(r"trips/[A-Za-z0-9_-]{1,64}\.json")
 
 # One trip is small. These hold whatever TX_IMPORT_MAX_MB allows an account.
 LIMITS = Limits(max_unpacked=17 * MB, max_manifest=1 * MB, max_json=16 * MB,
-                max_values=1_000_000, max_depth=12)
+                max_values=200_000, max_depth=12)
 MAX_ITEMS, MAX_PEOPLE = 5000, 200        # as in trip-file.schema.json
+# Every page with a map, and the PDF, decodes and draws the road lines. A line
+# from a router has a few hundred points.
+MAX_LINE, MAX_LINES = 2000, 50_000       # points in one line, and in all of them
+# Dates a trip can have here. Pages count days, and break near the last year
+# there is (9999).
+FIRST_YEAR, LAST_YEAR = 1900, 2199
+MAX_DAYS = 5 * 366
 TEXT_MAX, LABEL_MAX = 20_000, 1000
+BAD_DATES = (f"This file has a date before {FIRST_YEAR} or after {LAST_YEAR}, or a trip longer "
+             f"than {MAX_DAYS // 366} years.")
 
 
 # --------------------------------------------------------------------------- what a type may carry
@@ -96,11 +108,40 @@ FIELDS: dict[str, Fields] = {
 _TIMES = {"when", "endWhen"}
 _WHEN = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})?)?")
 _HTTP = re.compile(r"https?://", re.I)
+_MAP_HOST = re.compile(r"((www|maps)\.)?google\.(com(\.[a-z]{2})?|co\.[a-z]{2}|[a-z]{2}|cat)")
 # The Source field holds a link or plain text ("Re: your booking"). This is what a
 # client could take for a link that isn't to a web page.
 _OTHER_LINK = re.compile(r"\s*(?!https?:)([a-z][a-z0-9+.-]*://|(javascript|vbscript):|"
                          r"data:[a-z]+/)", re.I)
 _DIGITS = 6                              # most continuing characters in one polyline number
+
+
+def _map_page(link: str) -> bool:
+    """A link to Google or Apple Maps and to nothing else, by its exact host and
+    path. Stricter than resolve/routing.py's is_maps_link, which decides what is
+    worth asking a map about: here a wrong yes sends a booking link."""
+    try:
+        url = urlsplit(link)
+        host, port = (url.hostname or "").lower(), url.port
+    except ValueError:
+        return False
+    if url.scheme.lower() not in ("http", "https") or "@" in url.netloc or port:
+        return False
+    maps = url.path == "/maps" or url.path.startswith("/maps/")
+    if _MAP_HOST.fullmatch(host):
+        return maps or (host.startswith("maps.") and url.path in ("", "/"))
+    return host in ("maps.app.goo.gl", "maps.apple.com", "maps.apple") or (
+        host in ("goo.gl", "g.co") and maps)
+
+
+def _year_ok(text: str | None) -> bool:
+    """No date, or one in a year a trip can be in."""
+    return not text or FIRST_YEAR <= int(text[:4]) <= LAST_YEAR
+
+
+def _too_long(start: str | None, end: str | None) -> bool:
+    return bool(start and end
+                and (date.fromisoformat(end) - date.fromisoformat(start)).days >= MAX_DAYS)
 
 
 def _day(value) -> str | None:
@@ -140,15 +181,16 @@ def _whole_numbers(polyline: str) -> bool:
     return run == 0
 
 
-def _road_ok(polyline: str) -> bool:
+def _road(polyline: str) -> list[tuple[float, float]] | None:
+    """The points of a road line, or None when it isn't one."""
     from resolve.routing import decode_polyline
     if not _whole_numbers(polyline):
-        return False
+        return None
     try:
         points = decode_polyline(polyline)
     except IndexError:                   # a latitude with no longitude
-        return False
-    return all(-90 <= lat <= 90 and -180 <= lon <= 180 for lat, lon in points)
+        return None
+    return points if all(-90 <= lat <= 90 and -180 <= lon <= 180 for lat, lon in points) else None
 
 
 # --------------------------------------------------------------------------- writing
@@ -157,7 +199,6 @@ class NotPossible(ValueError):
 
 
 def _values(a: TripActivity, *, notes: bool, booking: bool) -> dict:
-    from app.trips.types import _is_maps_url
     allowed, stored = FIELDS[a.type], dict(a.values or {})
     stored["when"] = a.starts_at or stored.get("when")
     keys = allowed.always + (allowed.booking if booking else ()) + (allowed.notes if notes else ())
@@ -169,7 +210,7 @@ def _values(a: TripActivity, *, notes: bool, booking: bool) -> dict:
         elif key == "mapLink" and text:
             # Anything but a map in the Map field may be a link to the booking.
             text = text.strip()
-            text = text if _HTTP.match(text) and (booking or _is_maps_url(text)) else None
+            text = text if _HTTP.match(text) and (booking or _map_page(text)) else None
         elif key == "sourceLink" and text and _OTHER_LINK.match(text):
             text = None                  # an importer would refuse the file
         if text:
@@ -177,25 +218,81 @@ def _values(a: TripActivity, *, notes: bool, booking: bool) -> dict:
     return out
 
 
-def _geo(geo: dict | None) -> dict | None:
-    """Where it is, by named fields. `key` stays behind: it is a digest of
-    values that may include a link the owner chose to leave out."""
-    if not geo or not geo.get("points"):
-        return None
-    points = []
-    for p in geo["points"]:
-        points.append({"role": p["role"], "label": str(p.get("label") or "")[:LABEL_MAX],
-                       "lat": p["lat"], "lon": p["lon"], "source": p.get("source") or "link",
-                       "address": (_s(p.get("address")) or "")[:LABEL_MAX] or None})
-    route, line = geo.get("route"), None
-    if route:
-        minutes = route.get("duration_minutes")
-        road = _s(route.get("polyline"))
-        line = {"polyline": road if road and _road_ok(road) else None,
-                "distance_km": route.get("distance_km"),
+class _Pins:
+    """Where a trip's items are, as far as the file may say. A pin, label or
+    address leaves only if the field it came from does (SPEC-13 §7.6)."""
+
+    def __init__(self, items: list[TripActivity], values: dict[str, dict]):
+        self._values = values            # activity id -> what the file says of it
+        self._road_left = MAX_LINES
+        # Where the links that stay behind lead. Another item that names the same
+        # place was given its pin (source "trip"), so that copy stays too.
+        self._hidden = {(p["lat"], p["lon"]) for a in items for p in self._of(a)
+                        if self._from_hidden_link(a, p)}
+
+    @staticmethod
+    def _of(a: TripActivity) -> list[dict]:
+        return (a.geo or {}).get("points") or []
+
+    def _link(self, a: TripActivity) -> tuple[str | None, bool]:
+        """(the link the item was located from, whether it is in the file)."""
+        link, sent = _maps_link(a.values or {}), self._values.get(a.id, {})
+        return link, link in [(sent.get(k) or "").strip() for k in ("mapLink", "sourceLink")]
+
+    def _from_hidden_link(self, a: TripActivity, p: dict) -> bool:
+        link, sent = self._link(a)
+        if sent:
+            return False
+        # A drive's stops all come from its link, whatever found each of them. A
+        # capture's pins may come from the link that was captured.
+        return p.get("source") in (None, "link") or bool(link) and (
+            a.type == "drive" or p["source"] == "capture")
+
+    def _label(self, a: TripActivity, p: dict) -> tuple[str, str | None]:
+        """The point's label and address. A label that isn't in the item's own
+        text (a capture's full place name, say) gives way to one that is."""
+        label, address = str(p.get("label") or ""), _s(p.get("address"))
+        sent = self._values[a.id]
+        said = set(geo_svc._norm(" ".join(sent.values())).split())
+        if not self._link(a)[1] and not set(geo_svc._norm(label).split()) <= said:
+            tried = dict(geo_svc._POINTS[a.type]).get(p["role"])
+            label = (geo_svc._query(a.type, p["role"], tried, sent) if tried else None) or ""
+            address = None
+        return label[:LABEL_MAX], address and address[:LABEL_MAX]
+
+    def geo(self, a: TripActivity) -> dict | None:
+        """`key` stays behind: it is a digest of values that may include a link
+        the owner chose to leave out."""
+        points = []
+        for p in self._of(a):
+            if self._from_hidden_link(a, p) or (p.get("source") == "trip"
+                                                and (p["lat"], p["lon"]) in self._hidden):
+                continue
+            label, address = self._label(a, p)
+            points.append({"role": p["role"], "label": label, "lat": p["lat"], "lon": p["lon"],
+                           "source": p.get("source") or "link", "address": address})
+        if not points:
+            return None
+        whole = len(points) == len(self._of(a))      # a road through a missing pin shows it
+        return {"points": points, "route": self._route(a.geo.get("route")) if whole else None,
+                "complete": whole and bool(a.geo.get("complete"))}
+
+    def _route(self, route: dict | None) -> dict | None:
+        from resolve.routing import _simplify, encode_polyline
+        if not route:
+            return None
+        minutes, polyline = route.get("duration_minutes"), _s(route.get("polyline"))
+        road = _road(polyline) if polyline else None
+        if road and len(road) > MAX_LINE:
+            road = _simplify(road, MAX_LINE)
+            polyline = encode_polyline(road)
+        if not road or len(road) > self._road_left:
+            polyline = None                          # the map joins the stops instead
+        else:
+            self._road_left -= len(road)
+        return {"polyline": polyline, "distance_km": route.get("distance_km"),
                 "duration_minutes": None if minutes is None else round(minutes),
                 "provider": _s(route.get("provider"))}
-    return {"points": points, "route": line, "complete": bool(geo.get("complete"))}
 
 
 def trip_document(session: Session, user: User, trip: Trip, *, notes: bool,
@@ -206,13 +303,23 @@ def trip_document(session: Session, user: User, trip: Trip, *, notes: bool,
                    .filter(TripTraveler.trip_id == trip.id)
                    .order_by(TripTraveler.traveler_id).all()):
         people.ref(tid)
-    items = [a for a in scope.visible_activities(session, user, trip)
-             if a.type in FIELDS and not proposals.is_pure_proposal(a)
+    everything = scope.visible_activities(session, user, trip)
+    items = [a for a in everything if a.type in FIELDS and not proposals.is_pure_proposal(a)
              and (notes or a.type != proposals.NOTE)]
     items.sort(key=lambda a: (a.starts_at or "", a.id))
     tagged = who.activity_map(session, [a.id for a in items])
     if len(items) > MAX_ITEMS:
         raise NotPossible(f"A trip file can hold {MAX_ITEMS} timeline items at most.")
+
+    values = {a.id: _values(a, notes=notes, booking=booking) for a in items}
+    start, end = _day(trip.start_date), _day(trip.end_date)
+    if _too_long(start, end):
+        raise NotPossible(f"A trip file can hold {MAX_DAYS // 366} years at most. "
+                          "Check the trip's dates.")
+    if not all(map(_year_ok, [start, end, *(v.get(k) for v in values.values() for k in _TIMES)])):
+        raise NotPossible(f"A date on this trip is before {FIRST_YEAR} or after {LAST_YEAR}. "
+                          "Correct it, then make the file.")
+    pins = _Pins(everything, values)
 
     def cancelled(row) -> dict:
         reason = _s(row.cancel_reason) if notes else None      # free text, like a note
@@ -220,12 +327,12 @@ def trip_document(session: Session, user: User, trip: Trip, *, notes: bool,
 
     doc = {
         "id": trip.id, "name": trip.name[:200],
-        "start_date": _day(trip.start_date), "end_date": _day(trip.end_date),
+        "start_date": start, "end_date": end,
         **cancelled(trip),
         "notes": (_s(trip.notes) or "")[:TEXT_MAX] or None if notes else None,
         "timeline": [{"id": a.id, "type": a.type, **cancelled(a),
-                      "values": _values(a, notes=notes, booking=booking),
-                      "geo": _geo(a.geo), "for": people.refs(tagged.get(a.id, []))}
+                      "values": values[a.id], "geo": pins.geo(a),
+                      "for": people.refs(tagged.get(a.id, []))}
                      for a in items],
     }
     doc["travellers"] = [{**p, "name": p["name"][:128]} for p in people.listing()]
@@ -238,7 +345,8 @@ def build(session: Session, user: User, trip: Trip, *, notes: bool = False,
           booking: bool = False) -> bytes:
     """The trip file. Raises NotPossible for a trip too large for one."""
     data = _dump(trip_document(session, user, trip, notes=notes, booking=booking))
-    if len(data) > LIMITS.max_json:
+    if (len(data) > LIMITS.max_json
+            or archive_read.count_values(data) > LIMITS.max_values):
         raise NotPossible("This trip is too large for a trip file.")
     me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
     path = f"trips/{trip.id}.json"
@@ -311,6 +419,9 @@ def _check_trip(doc: dict, out: TripFile) -> None:
     doc["name"] = doc["name"].strip()
     if not doc["name"] or any(doc[k] and not _day(doc[k]) for k in ("start_date", "end_date")):
         raise BadArchive(DAMAGED)
+    if (not _year_ok(doc["start_date"]) or not _year_ok(doc["end_date"])
+            or _too_long(doc["start_date"], doc["end_date"])):
+        raise BadArchive(BAD_DATES)
     for person in doc["travellers"]:
         person["name"] = " ".join(person["name"].split())
         if not person["name"] or person["ref"] in out.names:
@@ -322,6 +433,9 @@ def _check_trip(doc: dict, out: TripFile) -> None:
     for row in [doc, *doc["timeline"]]:
         if row["cancelled_at"] and _instant(row["cancelled_at"]) is None:
             raise BadArchive(DAMAGED)
+        if not _year_ok(row["cancelled_at"]):
+            raise BadArchive(BAD_DATES)
+    road_points = 0
     for item in doc["timeline"]:
         if item["id"] in seen or not set(item["for"]) <= set(out.names):
             raise BadArchive(DAMAGED)
@@ -339,9 +453,16 @@ def _check_trip(doc: dict, out: TripFile) -> None:
             elif (key in _TIMES and _when(text) != text
                   or key == "sourceLink" and _OTHER_LINK.match(text)):
                 raise BadArchive(DAMAGED)
+            elif key in _TIMES and not _year_ok(text):
+                raise BadArchive(BAD_DATES)
         line = (item["geo"] or {}).get("route")
-        if line and line["polyline"] and not _road_ok(line["polyline"]):
-            raise BadArchive(DAMAGED)
+        if line and line["polyline"]:
+            road = _road(line["polyline"])
+            if road is None:
+                raise BadArchive(DAMAGED)
+            road_points += len(road)
+            if len(road) > MAX_LINE or road_points > MAX_LINES:
+                raise BadArchive(archive_read.TOO_BIG)
         items.append(item)
     doc["timeline"] = items
 
@@ -368,7 +489,8 @@ def earlier(session: Session, user: User, tf: TripFile) -> tuple[Trip | None, bo
         trip = session.get(Trip, trip_id)
         return trip if trip is not None and scope.trip_role(session, user, trip) == "owner" else None
 
-    row = _origins(session, user, tf, "trip").filter(Origin.origin_id == tf.trip["id"]).first()
+    row = (_origins(session, user, tf, "trip").filter(Origin.origin_id == tf.trip["id"])
+           .populate_existing().first())             # as it is now: import_trip asks twice
     if row is not None:
         trip = mine(row.local_id)
         return trip, trip is None
@@ -416,13 +538,9 @@ def import_trip(session: Session, user: User, tf: TripFile, *, me: str | None = 
     the same name. Raises Already or NeedsAsking."""
     # One import at a time per person: the second waits here, then finds the first.
     session.get(User, user.id, with_for_update=True, populate_existing=True)
-    trip, gone = earlier(session, user, tf)
-    if trip is not None:
-        raise Already
-    if gone and not again:
-        raise NeedsAsking
+    _may_import(session, user, tf, again)
     try:
-        trip = _write(session, user, tf, me=me, reuse=reuse)
+        trip = _write(session, user, tf, me=me, reuse=reuse, again=again)
         session.commit()
     except IntegrityError:
         session.rollback()
@@ -435,8 +553,16 @@ def import_trip(session: Session, user: User, tf: TripFile, *, me: str | None = 
     return trip
 
 
+def _may_import(session: Session, user: User, tf: TripFile, again: bool) -> None:
+    trip, gone = earlier(session, user, tf)
+    if trip is not None:
+        raise Already
+    if gone and not again:
+        raise NeedsAsking
+
+
 def _write(session: Session, user: User, tf: TripFile, *, me: str | None,
-           reuse: set[str] | frozenset[str]) -> Trip:
+           reuse: set[str] | frozenset[str], again: bool) -> Trip:
     doc = tf.trip
 
     def cancelled(row: dict) -> dict:
@@ -450,6 +576,9 @@ def _write(session: Session, user: User, tf: TripFile, *, me: str | None,
                 notes=_s(doc["notes"]), source=SOURCE, owner_id=user.id, **cancelled(doc))
     session.add(trip)
     session.flush()
+    # SQLite has no row lock to wait on, but from here on only we can write. An
+    # import that finished between the first look and that flush shows now.
+    _may_import(session, user, tf, again)
 
     people = _write_people(session, user, tf, me=me, reuse=reuse)
     for ident in people.values():
@@ -516,13 +645,16 @@ def _write_people(session: Session, user: User, tf: TripFile, *, me: str | None,
 def _remember(session: Session, user: User, tf: TripFile,
               rows: list[tuple[str, str, str]]) -> None:
     """The `origins` rows that make a second import add nothing. After "bring it
-    back" they point at the new rows."""
+    back" they point at the new rows. An activity's row stays where it is while
+    what it points at is still on a trip: another file can carry the same ids."""
     known = {(o.kind, o.origin_id): o for kind in ("trip", "activity")
              for o in _origins(session, user, tf, kind).all()}
+    here = {i for (i,) in session.query(TripActivity.id).join(Trip, Trip.id == TripActivity.trip_id)
+            .filter(Trip.owner_id == user.id)}
     for kind, origin_id, local_id in rows:
         row = known.get((kind, origin_id))
         if row is None:
             session.add(Origin(user_id=user.id, via=VIA, server_id=tf.server_id, kind=kind,
                                origin_id=origin_id, local_id=local_id))
-        else:
+        elif kind == "trip" or row.local_id not in here:
             row.local_id = local_id

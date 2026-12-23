@@ -32,7 +32,8 @@
     "server_id": {
       "description": "The server that wrote it (D-284).",
       "type": "string",
-      "pattern": "^[A-Za-z0-9_-]{1,36}$"
+      "pattern": "^[A-Za-z0-9_-]{1,36}$",
+      "maxLength": 36
     },
     "exported_at": {
       "type": "string",

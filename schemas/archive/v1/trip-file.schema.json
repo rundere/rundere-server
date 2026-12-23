@@ -18,7 +18,8 @@
   "properties": {
     "id": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "maxLength": 64
     },
     "name": {
       "type": "string",
@@ -108,7 +109,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "maxLength": 64
           },
           "type": {
             "type": "string",
@@ -376,7 +378,7 @@
                       "string",
                       "null"
                     ],
-                    "maxLength": 1000000
+                    "maxLength": 28000
                   },
                   "distance_km": {
                     "type": [
