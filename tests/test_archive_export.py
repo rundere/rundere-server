@@ -355,7 +355,7 @@ if DEPS:
         account = _json(zf, "profile/account.json")
         assert set(account) == {"username", "email", "sign_in", "created_at", "is_admin",
                                 "support_access", "theme", "scenery", "theme_every", "theme_fallback",
-                                "trip_map_hidden",
+                                "trip_map_hidden", "household",
                                 "account_log"}
         assert account["sign_in"] == "local" and version == 0
 

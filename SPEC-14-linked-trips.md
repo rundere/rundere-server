@@ -74,8 +74,9 @@ port. The host must be reachable from it.
   username or email. That makes a request the other person accepts, and the owner gets the
   same answer whether or not the account exists.
   - **Who is offered:** an account whose traveller the owner can see, or one that owns or
-    views a trip with them (its username is already in that trip's Sharing panel; an
-    account with no traveller is only known this way). Sharing with any other id is
+    views a trip with them (its username is already in that trip's Sharing panel), or one
+    in their household (SPEC-16 §4). An account with no traveller is only known in the last
+    two ways. Sharing with any other id is
     refused, the same whether or not it is an account's.
   - **An ownerless trip keeps the whole list, for admins only.** They run the accounts,
     and the apps choose a trip's owner from the same `choices`.
@@ -97,6 +98,17 @@ port. The host must be reachable from it.
     back until the request expires, and cancelling and asking again renews it. Anyone with
     an account can put a request, with their username and a trip's name, on another
     person's Home, and a "no" covers one trip.
+- **D-290 — A link pauses when nobody could take the trip back, and leaves a mark when it
+  ends.** Settled while building the host side.
+  - **It pauses** while the owner is deactivated or waiting to be deleted, and while hosting
+    is off. The guest server keeps its copy and asks again later (§5.4).
+  - **It ends** when it is removed, the guest leaves, or the trip is deleted. The host keeps
+    the credential's hash and the date for a year, and nothing else, so that the guest server
+    is told to delete its copy (§5.1).
+  - **A new owner of the trip** gets its links, to keep or remove, but not the last owner's
+    unused invitations.
+  - **A traveller's link always includes notes and booking references**, because a traveller
+    edits the items (§4).
 
 ## 3. Invitations
 

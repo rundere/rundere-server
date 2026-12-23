@@ -166,6 +166,12 @@ class Person:
         # The same original imported by each of them (D-284): one row per person.
         add(m.Origin, user_id=uid, via="import", server_id="other-server", kind="trip",
             origin_id="same-original", local_id=tid)
+        # Their household, with the friend in it and someone asked (SPEC-16).
+        family = add(m.Household, name=f"{k} family")
+        for who, role in ((u, "manager"), (friend, "member")):
+            add(m.HouseholdMember, user_id=who.id, household_id=family.id, role=role)
+        invited = add(m.HouseholdInvite, household_id=family.id, created_by=uid,
+                      typed=f"{k}-cousin", expires_at=NOW + timedelta(days=5))
         s.commit()
         self.trip_id = tid
         items = self._pipeline(s, batch.id)
@@ -188,7 +194,7 @@ class Person:
             "payer_id": guest.id, "from_traveler_id": guest.id, "to_traveler_id": t.id,
             "user_id": uid, "grant_id": grant.id, "token_id": token.id, "export_id": export.id,
             "job_id": run.id, "integration_id": link.id, "request_id": asked.id,
-            "link_id": away.id}
+            "link_id": away.id, "member_id": friend.id, "invite_id": invited.id}
 
     def _pipeline(self, s, batch_id):
         """Their bookings, through every stage as their own buttons run it."""
@@ -530,7 +536,8 @@ def test_their_own_pages_and_lists_hold_nothing_of_anas(world, who):
             bad.append(f"{method} {path}: {r.status_code}")
         allowed = set()
         if who == "root" and path in ADMIN_PAGES:
-            allowed = {ana.user.username, ana.user.id, ana.user.email, ana.companion}
+            allowed = {ana.user.username, ana.user.id, ana.user.email, ana.companion,
+                       ana.ids["member_id"]}            # her friend is an account too
         if leaks := _leaks(r, ana, allowed):
             bad.append(f"{method} {path} ({r.status_code}) shows {leaks}")
     assert not bad, "\n".join(bad)

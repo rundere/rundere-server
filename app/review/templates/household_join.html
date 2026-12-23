@@ -1,0 +1,25 @@
+{% extends "authcard.html" %}
+{# SPEC-16 §6: where a one-time household link lands. Opening it uses nothing up.
+   review_pages.js (#hh-join) moves the code from the address into the form. #}
+{% block title %}Join a household{% endblock %}
+{% block body %}
+<form class="card" id="hh-join" method="post" action="/settings/household/claim">
+  <div class="brand"><h1><span class="rd-lockup-stacked" role="img" aria-label="Run·dere"></span></h1><span>join a household</span></div>
+  {% if signed_in %}
+  <p class="sub">You're signed in as <strong>{{ username }}</strong>. Next you see who invited you,
+    and choose whether to join.</p>
+  <label for="code">Code from your link</label>
+  <input id="code" name="code" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+  <button type="submit">Continue</button>
+  <div class="links"><a href="/">Not now</a></div>
+  {% else %}
+  <p class="sub">Someone invited you to their household on this Run·dere server. Sign in first, then
+    choose whether to join.</p>
+  <div class="links"><a href="/login?next=/household/join">Sign in</a>
+    {% if registration_open %}<a href="/register">Create account</a>{% endif %}</div>
+  <p class="sub" style="margin:14px 0 0">{% if registration_open %}After you make an account, open your
+    link again.{% else %}No account yet? Ask whoever runs this server for one, then open your link
+    again.{% endif %} Opening the link doesn't use it up.</p>
+  {% endif %}
+</form>
+{% endblock %}

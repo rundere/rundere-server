@@ -16,6 +16,7 @@
     "theme_every",
     "theme_fallback",
     "trip_map_hidden",
+    "household",
     "account_log"
   ],
   "properties": {
@@ -93,6 +94,29 @@
         "type": "string"
       }
     },
+    "household": {
+      "description": "The person's household (SPEC-16, D-280): its name and their own role. An archive from before 5.3 has none.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "role"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "manager",
+            "member"
+          ]
+        }
+      }
+    },
     "account_log": {
       "type": "array",
       "items": {
@@ -118,6 +142,7 @@
             "enum": [
               "you",
               "an admin",
+              "a household manager",
               "the server"
             ]
           }

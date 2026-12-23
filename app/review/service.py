@@ -94,7 +94,8 @@ def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | 
         from app.resolving import load_identities
         # Only the capture owner's people (D-265): an id for anyone else is
         # unknown, as if it didn't exist.
-        idents = {i.id: i for i in load_identities(session, item.owner_id, scoped=True)}
+        idents = {i.id: i for i in load_identities(session, item.owner_id, scoped=True,
+                                                   household=True)}
         wanted = [str(i) for i in passenger_ids]
         unknown = [i for i in wanted if i not in idents]
         if strict and payload.get("item_type") != "flight":
@@ -106,6 +107,16 @@ def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | 
         if new_travelers != (payload.get("travelers") or []):
             payload["travelers"] = new_travelers
             changed.append("/travelers")
+        # A household member's name is matched only on a booking where someone
+        # ticked them (SPEC-16 §4), so the tick itself is kept.
+        by_name = {i.id for i in load_identities(session, item.owner_id, scoped=True)}
+        ticked = [i.id for i in chosen if i.id not in by_name]
+        review = dict(item.review or {})
+        if ticked != (review.get("picked_passengers") or []):
+            review["picked_passengers"] = ticked
+            item.review = review
+            if "/travelers" not in changed:
+                changed.append("/travelers")
 
     if traveler_ids is not None:
         picked = sorted({int(t) for t in traveler_ids})

@@ -150,7 +150,7 @@ def quick_add_guest(session: Session, trip_id: str, name: str, user=None):
         return None
     ident = (session.query(TravelerIdentity)
              .filter(TravelerIdentity.display_name == label,
-                     scope.traveler_filter(session, user))
+                     scope.traveler_filter(session, user, household=False))
              .order_by(TravelerIdentity.id).first())
     if ident is None:
         ident = TravelerIdentity(display_name=label, kind="guest", generic=True,

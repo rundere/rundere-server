@@ -274,6 +274,12 @@ def run(session_factory, *, today: date | None = None, dry_run: bool = False,
         except Exception:
             log.exception("retention: the trip-link step failed; retried tomorrow")
         try:
+            from app import households
+            with session_factory() as session:
+                households.expire_due(session)                 # SPEC-16 §6
+        except Exception:
+            log.exception("retention: the household step failed; retried tomorrow")
+        try:
             from app import ai
             with session_factory() as session:
                 report.ai_calls_purged = ai.purge_calls(session)
