@@ -8,6 +8,7 @@
   {% endif %}
 </div>
 
+{% include "_share_requests.html" %}
 {% if has_any or support_offer %}
 <form id="trip-controls" class="bp-controls" data-no-submit>
   <input class="input bp-search" type="search" name="q" value="{{ q }}" placeholder="Search trips…"

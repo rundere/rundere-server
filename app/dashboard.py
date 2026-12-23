@@ -248,6 +248,7 @@ def _capture_activity(session: Session, today: str, user=None) -> dict:
 def dashboard(request: Request, session: Session = Depends(get_session)):
     from app import clock
     from app.trips import nextup
+    from app.trips.routes import share_requests
     user = scope.user_of(request)
     # Everything here runs on the viewer's own clock (YONDER-219, D-187).
     now = clock.now_for(session, user)
@@ -259,6 +260,7 @@ def dashboard(request: Request, session: Session = Depends(get_session)):
     upcoming_count = sum(1 for t in trips
                          if t.start_date and _trip_status(t, today, statuses) == "upcoming")
     return templates.TemplateResponse(request, "dashboard.html", {
+        "share_requests": share_requests(session, user),       # D-285
         "next_trip": _next_trip(trips, today, statuses),
         "next_up": _next_up(session, trips, today, user, now=nextup.now_key(now),
                             statuses=statuses),

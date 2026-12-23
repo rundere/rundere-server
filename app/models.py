@@ -599,6 +599,25 @@ class TripMember(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class TripShareRequest(Base):
+    """D-285: a trip's owner asks someone they don't know here, by the exact
+    username or email they typed. `user_id` is the account that matched, or NULL;
+    the owner is never told which (app/trip_sharing.py). `answer` is NULL,
+    "accepted" or "declined"."""
+    __tablename__ = "trip_share_requests"
+    __table_args__ = (UniqueConstraint("trip_id", "typed", name="uq_trip_share_request"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    trip_id: Mapped[str] = mapped_column(String(36), index=True)
+    requested_by: Mapped[str] = mapped_column(String(36), index=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    typed: Mapped[str] = mapped_column(String(255))
+    answer: Mapped[str | None] = mapped_column(String(16))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class TripTraveler(Base):
     """Yonder 3.2 (D-94) — who is on a trip. A structured association replacing
     the old free-text `traveling_with` hint: each row links a trip to a

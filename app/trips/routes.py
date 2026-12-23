@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
 from sqlalchemy import func
@@ -381,46 +381,50 @@ def _roster_names(session: Session, trip_id: str) -> dict[int, str]:
             .filter(TravelerIdentity.id.in_(ids)).all()}
 
 
+def share_requests(session: Session, user) -> list[dict]:
+    """Trips others ask to share with this person, for Trips and Home (D-285)."""
+    from app import trip_sharing
+    return [{**r, "when": " – ".join(fmt_date(d) for d in (r["start_date"], r["end_date"]) if d)}
+            for r in trip_sharing.incoming(session, user)]
+
+
 def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
     """Phase 2 (D-121/D-122): the "Sharing" panel data. None when auth is off.
     Two tiers: travellers-on-the-trip who are users get FULL access implicitly;
     explicit shares are VIEW-ONLY for non-travellers. Owner/admin manage shares."""
     if user is None:
         return {"sharing": None}
+    from app import demo, trip_sharing
     from app.models import TripMember, TripTraveler, User
     # Explicit view-only shares.
-    member_ids = {m.user_id for m in
-                  session.query(TripMember).filter_by(trip_id=trip.id).all()}
-    members = [u for u in (session.get(User, mid) for mid in member_ids) if u]
+    members = (session.query(User).join(TripMember, TripMember.user_id == User.id)
+               .filter(TripMember.trip_id == trip.id).order_by(User.username).all())
     # Travellers on this trip who are users → implicit full access.
-    roster_tids = {r.traveler_id for r in
-                   session.query(TripTraveler).filter_by(trip_id=trip.id).all()}
-    traveller_users = (session.query(User).filter(User.traveler_id.in_(roster_tids)).all()
-                       if roster_tids else [])
-    traveller_user_ids = {u.id for u in traveller_users}
+    roster = session.query(TripTraveler.traveler_id).filter(TripTraveler.trip_id == trip.id)
+    traveller_users = session.query(User).filter(User.traveler_id.in_(roster)).all()
     owner = session.get(User, trip.owner_id) if trip.owner_id else None
-    from app import demo
     # Not on a demo server (D-198, YONDER-261): the share would be refused.
-    # The owner shares; an admin only for an ownerless trip (D-211).
-    can_share = bool((trip.owner_id and trip.owner_id == user.id)
-                     or (user.is_admin and trip.owner_id is None)) and not demo.read_only()
-    # An explicit share only makes sense for a user who isn't already the owner,
-    # a traveller (full access already), or shared.
-    add_choices = [u for u in session.query(User).order_by(User.username).all()
-                   if u.id != trip.owner_id and u.id not in traveller_user_ids
-                   and u.id not in member_ids]
+    can_share = scope.can_share_trip(user, trip) and not demo.read_only()
+
+    def people(users):
+        return [{"id": u.id, "username": u.username} for u in users]
+
     return {"sharing": {
         "owner": owner.username if owner else None,
         "is_open": trip.owner_id is None,
         "travellers": [u.username for u in traveller_users if u.id != trip.owner_id],
-        "members": [{"id": u.id, "username": u.username} for u in members],
+        "members": people(members),
         "can_share": can_share,
-        "add_choices": [{"id": u.id, "username": u.username} for u in add_choices],
+        # D-285: only people the owner knows; anyone else is asked, and the
+        # requests are for whoever decides who sees the trip, nobody else.
+        "add_choices": people(trip_sharing.choices(session, user, trip)) if can_share else [],
+        "requests": ([{"id": r.id, "typed": r.typed,
+                       "until": fmt_date_short(r.expires_at.date().isoformat())}
+                      for r in trip_sharing.waiting(session, trip)] if can_share else []),
         # YONDER-186/165: an ownerless trip is admin-only until an admin gives
         # it an owner.
-        "owner_choices": ([{"id": u.id, "username": u.username}
-                           for u in session.query(User).filter(User.is_active.is_(True))
-                           .order_by(User.username).all()]
+        "owner_choices": (people(session.query(User).filter(User.is_active.is_(True))
+                                 .order_by(User.username).all())
                           if trip.owner_id is None and user.is_admin else []),
     }}
 
@@ -860,6 +864,33 @@ def _refresh() -> HTMLResponse:
     return resp
 
 
+def _to_sharing(trip_id: str) -> RedirectResponse:
+    """Back to the Sharing tab. Its forms are plain posts, so an HX-Redirect
+    header would leave the browser on a blank page."""
+    return RedirectResponse(f"/trips/{trip_id}#sharing", status_code=303)
+
+
+# ------------------------------------------------- trips others ask to share (D-285)
+@router.post("/share-requests/{request_id}/accept", response_class=HTMLResponse)
+def accept_share_request(request_id: str, request: Request,
+                         session: Session = Depends(get_session)):
+    from app import trip_sharing
+    me = scope.user_of(request)
+    trip_id = trip_sharing.accept(session, me, request_id) if me is not None else None
+    # Taken back or run out meanwhile: Trips simply no longer lists it.
+    return RedirectResponse(f"/trips/{trip_id}" if trip_id else "/trips", status_code=303)
+
+
+@router.post("/share-requests/{request_id}/decline", response_class=HTMLResponse)
+def decline_share_request(request_id: str, request: Request,
+                          session: Session = Depends(get_session)):
+    from app import trip_sharing
+    me = scope.user_of(request)
+    if me is not None:
+        trip_sharing.decline(session, me, request_id)
+    return RedirectResponse("/trips", status_code=303)
+
+
 # ----------------------------------------------------------------- list / detail
 
 @router.get("", response_class=HTMLResponse)
@@ -867,6 +898,7 @@ def _refresh() -> HTMLResponse:
 def index(request: Request, q: str = "", status: str = "upcoming", support: bool = False,
           session: Session = Depends(get_session)):
     ctx = {"request": request,
+           "share_requests": share_requests(session, scope.user_of(request)),
            **_list_context(session, q, status, scope.user_of(request), support)}
     return templates.TemplateResponse(request, "list.html", ctx)
 
@@ -972,15 +1004,48 @@ def share_trip(trip_id: str, request: Request, user_id: str = Form(""),
     me = scope.user_of(request)
     if trip is None or me is None:
         return HTMLResponse("", status_code=404)
-    if not (trip.owner_id == me.id or (me.is_admin and trip.owner_id is None)):   # D-211
+    if not scope.can_share_trip(me, trip):
         return HTMLResponse("<p>Only the trip owner can share it.</p>", status_code=403)
-    from app.models import TripMember, User
-    target = session.get(User, user_id) if user_id else None
-    if (target and target.id != trip.owner_id and session.query(TripMember)
-            .filter_by(trip_id=trip.id, user_id=target.id).count() == 0):
-        session.add(TripMember(trip_id=trip.id, user_id=target.id))
-        session.commit()
-    return _redirect(f"/trips/{trip.id}")
+    # Someone the owner isn't offered changes nothing, whether or not the id is
+    # an account's (D-285).
+    from app import trip_sharing
+    trip_sharing.share(session, me, trip, user_id)
+    return _to_sharing(trip.id)
+
+
+@router.post("/{trip_id}/share-request", response_class=HTMLResponse)
+def request_share(trip_id: str, request: Request, who_typed: str = Form("", alias="who"),
+                  session: Session = Depends(get_session)):
+    """Ask someone the owner doesn't know here, by exact username or email
+    (D-285). The page looks the same whether or not they have an account."""
+    trip = scope.trip_or_none(session, request, trip_id)
+    me = scope.user_of(request)
+    if trip is None or me is None:
+        return HTMLResponse("", status_code=404)
+    if not scope.can_share_trip(me, trip):
+        return HTMLResponse("<p>Only the trip owner can share it.</p>", status_code=403)
+    from app import trip_sharing
+    try:
+        trip_sharing.request(session, me, trip, who_typed)
+    except trip_sharing.Refused as e:
+        return HTMLResponse(f"<p>{escape(str(e))}</p>"
+                            f"<p><a href='/trips/{trip.id}#sharing'>Back to the trip</a></p>",
+                            status_code=400)
+    return _to_sharing(trip.id)
+
+
+@router.post("/{trip_id}/share-request/cancel", response_class=HTMLResponse)
+def cancel_share_request(trip_id: str, request: Request, request_id: str = Form(""),
+                         session: Session = Depends(get_session)):
+    trip = scope.trip_or_none(session, request, trip_id)
+    me = scope.user_of(request)
+    if trip is None or me is None:
+        return HTMLResponse("", status_code=404)
+    if not scope.can_share_trip(me, trip):
+        return HTMLResponse("<p>Only the trip owner can change sharing.</p>", status_code=403)
+    from app import trip_sharing
+    trip_sharing.cancel(session, trip, request_id)
+    return _to_sharing(trip.id)
 
 
 @router.post("/{trip_id}/owner", response_class=HTMLResponse)
@@ -1000,10 +1065,12 @@ def assign_owner(trip_id: str, request: Request, user_id: str = Form(""),
     target = session.get(User, user_id) if user_id else None
     if target is None or not target.is_active:
         return HTMLResponse("<p>Pick an active user.</p>", status_code=400)
+    from app import trip_sharing
     trip.owner_id = target.id
+    trip_sharing.drop_for_trip(session, trip.id)
     session.commit()
     log.info("trip %s assigned to owner %s by admin %s", trip.id, target.username, me.username)
-    return _redirect(f"/trips/{trip.id}")
+    return _to_sharing(trip.id)
 
 
 @router.post("/{trip_id}/unshare", response_class=HTMLResponse)
@@ -1013,12 +1080,12 @@ def unshare_trip(trip_id: str, request: Request, user_id: str = Form(""),
     me = scope.user_of(request)
     if trip is None or me is None:
         return HTMLResponse("", status_code=404)
-    if not (trip.owner_id == me.id or (me.is_admin and trip.owner_id is None)):   # D-211
+    if not scope.can_share_trip(me, trip):
         return HTMLResponse("<p>Only the trip owner can change sharing.</p>", status_code=403)
     from app.models import TripMember
     session.query(TripMember).filter_by(trip_id=trip.id, user_id=user_id).delete()
     session.commit()
-    return _redirect(f"/trips/{trip.id}")
+    return _to_sharing(trip.id)
 
 
 @router.get("/{trip_id}/derived-locations", response_class=HTMLResponse)

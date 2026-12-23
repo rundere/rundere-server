@@ -215,6 +215,21 @@ def filing_trip_filter(session, user):
     return or_(cond, Trip.id.in_(roster)) if roster else cond
 
 
+def _own_trip_ids(session, user) -> set[str]:
+    """Trips the user owns, is shared or travels on; never by support access."""
+    return ({row[0] for row in session.query(Trip.id).filter(Trip.owner_id == user.id)}
+            | _member_trip_ids(session, user) | _roster_trip_ids(session, user))
+
+
+def _trip_people(session, trips) -> set[str]:
+    """The accounts that own these trips or are shared them."""
+    people = ({row[0] for row in session.query(Trip.owner_id).filter(Trip.id.in_(trips))}
+              | {row[0] for row in session.query(TripMember.user_id)
+                 .filter(TripMember.trip_id.in_(trips))})
+    people.discard(None)
+    return people
+
+
 def visible_traveler_ids(session, user) -> set[int] | None:
     """The travellers this person may see and pick (D-265), or None meaning
     "all" (auth off). Yourself; the travellers on trips you own, are shared
@@ -230,15 +245,11 @@ def visible_traveler_ids(session, user) -> set[int] | None:
     ids: set[int] = set()
     if getattr(user, "traveler_id", None) is not None:
         ids.add(user.traveler_id)
-    trips = ({row[0] for row in session.query(Trip.id).filter(Trip.owner_id == user.id)}
-             | _member_trip_ids(session, user) | _roster_trip_ids(session, user))
+    trips = _own_trip_ids(session, user)
     if trips:
         ids |= {row[0] for row in session.query(TripTraveler.traveler_id)
                 .filter(TripTraveler.trip_id.in_(trips))}
-        people = ({row[0] for row in session.query(Trip.owner_id).filter(Trip.id.in_(trips))}
-                  | {row[0] for row in session.query(TripMember.user_id)
-                     .filter(TripMember.trip_id.in_(trips))})
-        people.discard(None)
+        people = _trip_people(session, trips)
         if people:
             ids |= {row[0] for row in session.query(User.traveler_id)
                     .filter(User.id.in_(people), User.traveler_id.isnot(None))}
@@ -254,6 +265,20 @@ def traveler_filter(session, user):
     if ids is None:
         return true()
     return TravelerIdentity.id.in_(ids) if ids else false()
+
+
+def known_account_filter(session, user):
+    """The accounts this person may be offered (D-285), for query(User): those
+    whose traveller they can see (D-265), and those that own or view a trip with
+    them, whose usernames its Sharing panel already shows. An account with no
+    traveller is only ever known the second way. Not for auth off, where
+    nothing is shared."""
+    if user is None:
+        return false()
+    trips = _own_trip_ids(session, user)
+    people = _trip_people(session, trips) if trips else set()
+    seen = visible_traveler_ids(session, user) or set()
+    return or_(User.id.in_(people), User.traveler_id.in_(seen))
 
 
 def visible_trip_ids(session, user) -> set[str] | None:
@@ -354,6 +379,14 @@ def can_manage_trip(session, user, trip) -> bool:
     if demo.read_only():
         return False
     return trip_role(session, user, trip) in ("owner", "admin")
+
+
+def can_share_trip(user, trip) -> bool:
+    """Decide who sees the trip: its owner, or an admin for an ownerless trip
+    (D-211). An admin who also travels on an ownerless trip still may."""
+    if user is None or trip is None:
+        return False
+    return bool((trip.owner_id and trip.owner_id == user.id) or _admin_edits(user, trip.owner_id))
 
 
 # Back-compat alias — "access" means view.

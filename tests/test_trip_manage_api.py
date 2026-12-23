@@ -48,11 +48,11 @@ def auth_on(monkeypatch):
 @pytest.fixture
 def world():
     """Ana owns a trip Ben travels on and Vera may view; Sam is a stranger, Ada
-    an admin, Cleo a spare account. Plus an ownerless trip."""
+    an admin, Cleo someone Ana knows (D-285). Plus an ownerless trip."""
     tag = uuid.uuid4().hex[:6]
     with SessionLocal() as s:
         travs = {n: TravelerIdentity(display_name=f"TM {n} {tag}", kind="guest")
-                 for n in ("ana", "ben")}
+                 for n in ("ana", "ben", "cleo")}
         s.add_all(travs.values())
         s.flush()
         users = {}
@@ -62,6 +62,7 @@ def world():
             s.add(u)
             users[n] = u
         s.flush()
+        travs["cleo"].owner_id = users["ana"].id
         trip = Trip(name=f"TM trip {tag}", owner_id=users["ana"].id,
                     start_date="2027-04-01", end_date="2027-04-08")
         open_trip = Trip(name=f"TM open {tag}", owner_id=None)
@@ -112,6 +113,7 @@ def test_the_owner_sees_who_can_see_it_and_who_to_share_with(world):
     choice_ids = {c["user_id"] for c in body["choices"]}
     assert ids["cleo"] in choice_ids
     assert not choice_ids & {ids["ana"], ids["ben"], ids["vera"]}
+    assert ids["sam"] not in choice_ids and ids["ada"] not in choice_ids      # D-285
 
 
 def test_a_traveller_or_viewer_reads_the_shares_but_gets_no_choices(world):
@@ -138,8 +140,12 @@ def test_the_owner_shares_and_unshares(world):
                          headers=h["ana"]).status_code == 204
     assert _shares(ids["trip"], h["ana"]) == {"vera"}
     assert client.get(f"{T}/{ids['trip']}", headers=h["cleo"]).status_code == 404
-    assert client.post(f"{T}/{ids['trip']}/shares", headers=h["ana"],
-                       json={"user_id": "tm-nobody"}).status_code == 422
+    # Someone she doesn't know gets the same answer as no one at all (D-285).
+    stranger, nobody = (client.post(f"{T}/{ids['trip']}/shares", headers=h["ana"],
+                                    json={"user_id": x}) for x in (ids["sam"], "tm-nobody"))
+    assert stranger.status_code == nobody.status_code == 422
+    assert stranger.json() == nobody.json()
+    assert _shares(ids["trip"], h["ana"]) == {"vera"}
 
 
 def test_only_the_owner_changes_sharing(world):

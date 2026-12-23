@@ -23,7 +23,7 @@ def purge_trip(session: Session, trip) -> None:
     from app.models import (DiscoveryExclusion, DiscoveryFinding, DiscoveryItem,
                             DiscoveryRun, JournalEntry, PackingItem, PackingPlan,
                             SavedPlaceFiling, TravelItem, TripActivity, TripMember,
-                            TripTraveler)
+                            TripShareRequest, TripTraveler)
     from app.trips import who
 
     tid = trip.id
@@ -32,7 +32,7 @@ def purge_trip(session: Session, trip) -> None:
     documents.purge_trip(session, tid)          # its files go at once (D-196)
     who.clear_activities(session, [a.id for a in session.query(TripActivity.id)
                                    .filter(TripActivity.trip_id == tid).all()])
-    for model in (TripActivity, TripTraveler, TripMember,
+    for model in (TripActivity, TripTraveler, TripMember, TripShareRequest,
                   DiscoveryItem, DiscoveryFinding, DiscoveryRun, DiscoveryExclusion,
                   PackingItem, PackingPlan, SavedPlaceFiling):   # the places stay (D-212)
         session.query(model).filter(model.trip_id == tid).delete(synchronize_session=False)
@@ -50,7 +50,8 @@ def purge_orphans(session: Session, *, execute: bool = False) -> dict[str, int]:
     from app.models import (DiscoveryExclusion, DiscoveryFinding, DiscoveryItem,
                             DiscoveryRun, JournalEntry, PackingItem, PackingPlan,
                             SavedPlaceFiling, TravelItem, Trip, TripActivity,
-                            TripActivityTraveler, TripMember, TripTraveler)
+                            TripActivityTraveler, TripMember, TripShareRequest,
+                            TripTraveler)
 
     live = session.query(Trip.id)
     counts: dict[str, int] = {}
@@ -62,7 +63,7 @@ def purge_orphans(session: Session, *, execute: bool = False) -> dict[str, int]:
     counts["trip_activity_travelers"] = tagged.count()
     if execute and counts["trip_activity_travelers"]:
         tagged.delete(synchronize_session=False)
-    for model in (TripActivity, TripTraveler, TripMember,
+    for model in (TripActivity, TripTraveler, TripMember, TripShareRequest,
                   DiscoveryItem, DiscoveryFinding, DiscoveryRun, DiscoveryExclusion,
                   PackingItem, PackingPlan, SavedPlaceFiling):
         q = session.query(model).filter(~model.trip_id.in_(live))

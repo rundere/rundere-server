@@ -50,6 +50,7 @@ from app.models import (AccountDeletion, AccountEvent, AiCall, AlertState, ApiKe
                         TravelItem, TravelerIdentity, Trip, TripActivityTraveler,
                         TripBudgetItem, TripBudgetTraveler, TripExpense,
                         TripExpenseComment, TripExpenseShare, TripMember, TripRate,
+                        TripShareRequest,
                         TripTraveler, User, UserIntegration)
 
 log = logging.getLogger("yonder.account_purge")
@@ -64,7 +65,8 @@ _STEPS: dict[str, str] = {
     "trips": "trips", "trip_travelers": "trips", "trip_activities": "trips",
     "trip_activity_travelers": "trips", "trip_expense_shares": "trips",
     "trip_budget_travelers": "trips",
-    "trip_members": "surviving_trips", "trip_expenses": "surviving_trips",
+    "trip_members": "surviving_trips", "trip_share_requests": "surviving_trips",
+    "trip_expenses": "surviving_trips",
     "trip_expense_comments": "surviving_trips", "trip_budget_items": "surviving_trips",
     "trip_rates": "surviving_trips",
     # per-person data on a trip
@@ -276,6 +278,9 @@ def _surviving_trips(session: Session, uid: str, tid: int | None, res: Result) -
     """What the leaver left on trips that go on: other people's, and the ones
     just handed over."""
     _delete(session, res, TripMember, TripMember.user_id == uid)
+    _delete(session, res, TripShareRequest, TripShareRequest.requested_by == uid)
+    session.query(TripShareRequest).filter(TripShareRequest.user_id == uid).update(
+        {"user_id": None}, synchronize_session=False)       # D-285: see app/ownership.py
     _delete(session, res, TripExpenseComment, TripExpenseComment.author_id == uid)
     # A planned cost the leaver entered for themself alone means nothing to
     # anyone else; one that others are on stays, with no link to the leaver.

@@ -1778,16 +1778,16 @@ def api_remove_trip_traveler(trip_id: str, traveler_id: int,
 # (share_trip, unshare_trip, assign_owner, delete_trip); there are no MCP tools
 # for these (owner, 2026-11-25: too risky for an agent). A stranger always gets
 # 404, so a trip's existence never leaks.
-def _is_trip_manager(user, trip) -> bool:
-    """The trip's owner, or an admin for an ownerless trip (D-211): the only
-    people who share, unshare or delete it."""
-    return bool((trip.owner_id and trip.owner_id == user.id)
-                or (user.is_admin and trip.owner_id is None))
-
-
 class ShareOut(BaseModel):
     user_id: str
     username: str
+
+
+class ShareRequestOut(BaseModel):
+    id: str
+    who: str = Field(description="The username or email you typed. It waits until it expires, "
+                                 "whether or not it matches an account.")
+    expires_at: datetime
 
 
 class TripSharesOut(BaseModel):
@@ -1796,12 +1796,29 @@ class TripSharesOut(BaseModel):
     shares: list[ShareOut] = Field(description="View-only shares (D-122).")
     travellers: list[ShareOut] = Field(description="Accounts on the roster: full access "
                                                    "already, so never shared.")
-    choices: list[ShareOut] = Field(description="Who you can share with; empty unless "
-                                                "`can_share`.")
+    choices: list[ShareOut] = Field(description="Who you can share with at once: people you "
+                                                "know here (D-285); on an ownerless trip, "
+                                                "every active account, for its admin. Empty "
+                                                "unless `can_share`.")
+    requests: list[ShareRequestOut] = Field([], description="Requests still waiting (D-285); "
+                                                            "empty unless `can_share`.")
 
 
 class ShareIn(BaseModel):
     user_id: str
+
+
+class ShareRequestIn(BaseModel):
+    who: str = Field(description="An exact username or email.")
+
+
+class IncomingShareRequestOut(BaseModel):
+    id: str
+    from_username: str
+    trip_name: str
+    start_date: str | None = None
+    end_date: str | None = None
+    expires_at: datetime
 
 
 class OwnerIn(BaseModel):
@@ -1810,32 +1827,29 @@ class OwnerIn(BaseModel):
 
 def _shares_out(session: Session, trip, user) -> TripSharesOut:
     """The web's Sharing panel (`_sharing_context`) for the apps."""
-    from app import demo
+    from app import demo, trip_sharing
     from app.models import TripMember, TripTraveler
-    member_ids = {m.user_id for m in session.query(TripMember).filter_by(trip_id=trip.id)}
-    roster = {r.traveler_id for r in session.query(TripTraveler).filter_by(trip_id=trip.id)}
-    travellers = (session.query(User).filter(User.traveler_id.in_(roster)).all()
-                  if roster else [])
-    traveller_ids = {u.id for u in travellers}
+    members = (session.query(User).join(TripMember, TripMember.user_id == User.id)
+               .filter(TripMember.trip_id == trip.id).order_by(User.username).all())
+    roster = session.query(TripTraveler.traveler_id).filter(TripTraveler.trip_id == trip.id)
+    travellers = session.query(User).filter(User.traveler_id.in_(roster)).all()
     owner = session.get(User, trip.owner_id) if trip.owner_id else None
-    can_share = _is_trip_manager(user, trip) and not demo.read_only()
-    choices = ([u for u in session.query(User).order_by(User.username).all()
-                if u.id != trip.owner_id and u.id not in traveller_ids
-                and u.id not in member_ids and u.is_active] if can_share else [])
+    can_share = scope.can_share_trip(user, trip) and not demo.read_only()
 
     def out(users):
         return [ShareOut(user_id=u.id, username=u.username) for u in users]
 
-    members = sorted((u for u in (session.get(User, i) for i in member_ids) if u),
-                     key=lambda u: u.username)
-    return TripSharesOut(can_share=can_share, owner=owner.username if owner else None,
-                         shares=out(members), travellers=out(travellers),
-                         choices=out(choices))
+    return TripSharesOut(
+        can_share=can_share, owner=owner.username if owner else None,
+        shares=out(members), travellers=out(travellers),
+        choices=out(trip_sharing.choices(session, user, trip)) if can_share else [],
+        requests=[ShareRequestOut(id=r.id, who=r.typed, expires_at=r.expires_at)
+                  for r in trip_sharing.waiting(session, trip)] if can_share else [])
 
 
 def _require_manager(session: Session, user, trip_id: str, what: str):
     trip = scope.require_trip(session, user, trip_id)
-    if not _is_trip_manager(user, trip):
+    if not scope.can_share_trip(user, trip):
         raise HTTPException(status_code=403, detail=f"Only the trip's owner can {what}.")
     return trip
 
@@ -1853,19 +1867,70 @@ def api_trip_shares(trip_id: str, user=Depends(authn.current_user),
 @router.post("/trips/{trip_id}/shares", response_model=TripSharesOut, status_code=201)
 def api_share_trip(trip_id: str, body: ShareIn, user=Depends(authn.current_user),
                    session: Session = Depends(get_session)):
-    """Share the trip, view-only (D-122), with one account. Owner only, or an
-    admin for an ownerless trip (D-211). Sharing with the owner, a traveller or
-    someone already shared is a no-op."""
-    from app.models import TripMember
+    """Share the trip, view-only (D-122), with one of `choices`. Owner only, or
+    an admin for an ownerless trip (D-211). Sharing with the owner, a traveller
+    or someone already shared is a no-op. Anyone else is 422, the same whether or
+    not the id is an account's (D-285): ask them with `share-requests`."""
+    from app import trip_sharing
     trip = _require_manager(session, user, trip_id, "share it")
-    target = session.get(User, body.user_id)
-    if target is None or not target.is_active:
-        raise HTTPException(status_code=422, detail="user_id: pick an active user")
-    if (target.id != trip.owner_id and session.query(TripMember)
-            .filter_by(trip_id=trip.id, user_id=target.id).count() == 0):
-        session.add(TripMember(trip_id=trip.id, user_id=target.id))
-        session.commit()
+    if not trip_sharing.share(session, user, trip, body.user_id):
+        raise HTTPException(status_code=422, detail="user_id: pick one of `choices`")
     return _shares_out(session, trip, user)
+
+
+@router.post("/trips/{trip_id}/share-requests", response_model=TripSharesOut, status_code=201)
+def api_request_share(trip_id: str, body: ShareRequestIn, user=Depends(authn.current_user),
+                      session: Session = Depends(get_session)):
+    """Ask someone who isn't in `choices` to view the trip, by exact username or
+    email (D-285). They accept or decline in Run·dere. The answer is the same
+    whether or not they have an account, and a declined request keeps waiting."""
+    from app import trip_sharing
+    trip = _require_manager(session, user, trip_id, "share it")
+    try:
+        trip_sharing.request(session, user, trip, body.who)
+    except trip_sharing.Refused as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+    return _shares_out(session, trip, user)
+
+
+@router.delete("/trips/{trip_id}/share-requests/{request_id}", status_code=204)
+def api_cancel_share_request(trip_id: str, request_id: str, user=Depends(authn.current_user),
+                             session: Session = Depends(get_session)):
+    """Take a share request back (D-285). Idempotent."""
+    from app import trip_sharing
+    trip = _require_manager(session, user, trip_id, "change sharing")
+    trip_sharing.cancel(session, trip, request_id)
+    return Response(status_code=204)
+
+
+@router.get("/share-requests", response_model=list[IncomingShareRequestOut])
+def api_share_requests(user=Depends(authn.current_user),
+                       session: Session = Depends(get_session)):
+    """Trips other people ask to share with you, to view (D-285)."""
+    from app import trip_sharing
+    return [IncomingShareRequestOut(**r) for r in trip_sharing.incoming(session, user)]
+
+
+@router.post("/share-requests/{request_id}/accept", response_model=TripSummary)
+def api_accept_share_request(request_id: str, user=Depends(authn.current_user),
+                             session: Session = Depends(get_session)):
+    """Start viewing the trip (D-285). Safe to send again. 404 when the request
+    was taken back, has expired or isn't yours."""
+    from app import trip_sharing
+    trip_id = trip_sharing.accept(session, user, request_id)
+    if trip_id is None:
+        raise HTTPException(status_code=404, detail="share request not found")
+    return _trip_summary(session, scope.require_trip(session, user, trip_id), user)
+
+
+@router.post("/share-requests/{request_id}/decline", status_code=204)
+def api_decline_share_request(request_id: str, user=Depends(authn.current_user),
+                              session: Session = Depends(get_session)):
+    """Say no (D-285). The person who asked isn't told. Safe to send again."""
+    from app import trip_sharing
+    if not trip_sharing.decline(session, user, request_id):
+        raise HTTPException(status_code=404, detail="share request not found")
+    return Response(status_code=204)
 
 
 @router.delete("/trips/{trip_id}/shares/{user_id}", status_code=204)
@@ -1893,7 +1958,9 @@ def api_assign_trip_owner(trip_id: str, body: OwnerIn, user=Depends(authn.curren
     target = session.get(User, body.user_id)
     if target is None or not target.is_active:
         raise HTTPException(status_code=422, detail="user_id: pick an active user")
+    from app import trip_sharing
     trip.owner_id = target.id
+    trip_sharing.drop_for_trip(session, trip.id)
     session.commit()
     log.info("trip %s assigned to owner %s by admin %s", trip.id, target.username,
              user.username)

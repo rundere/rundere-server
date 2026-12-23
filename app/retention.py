@@ -262,6 +262,12 @@ def run(session_factory, *, today: date | None = None, dry_run: bool = False,
         except Exception:
             log.exception("retention: the support-access step failed; retried tomorrow")
         try:
+            from app import trip_sharing
+            with session_factory() as session:
+                trip_sharing.expire_due(session)               # D-285
+        except Exception:
+            log.exception("retention: the share-request step failed; retried tomorrow")
+        try:
             from app import ai
             with session_factory() as session:
                 report.ai_calls_purged = ai.purge_calls(session)
