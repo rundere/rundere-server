@@ -24,6 +24,8 @@ from app.config import settings  # noqa: E402
 from app.db import SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 
+from tests.test_two_accounts import NOT_PERSONAL  # noqa: E402
+
 m.Base.metadata.create_all(engine)
 PAGE = "/settings/household"
 NAMES = ("ana", "ben", "cam", "sam", "gone", "leaving", "ada")
@@ -113,9 +115,13 @@ def w(monkeypatch):
     yield world
     ids = list(world.ids.values())
     with SessionLocal() as s:
-        s.query(m.HouseholdInvite).delete()
-        s.query(m.HouseholdMember).delete()
-        s.query(m.Household).delete()
+        homes = {r[0] for r in s.query(m.HouseholdMember.household_id)
+                 .filter(m.HouseholdMember.user_id.in_(ids))}
+        s.query(m.HouseholdInvite).filter(m.HouseholdInvite.created_by.in_(ids)
+                                          ).delete(synchronize_session=False)
+        s.query(m.HouseholdMember).filter(m.HouseholdMember.user_id.in_(ids)
+                                          ).delete(synchronize_session=False)
+        s.query(m.Household).filter(m.Household.id.in_(homes)).delete(synchronize_session=False)
         for M, col in ((m.AccountEvent, "user_id"), (m.Trip, "owner_id"),
                        (m.TravelerIdentity, "owner_id"), (m.PersonalApiToken, "user_id"),
                        (m.User, "id")):
@@ -426,11 +432,12 @@ def test_an_older_invitation_doesnt_let_a_removed_member_back_in(w):
 def test_closing_ends_it_for_everyone(w):
     w.create()
     w.join("ben")
+    home = w.member("ana").household_id
     w.post("ana", "close")
     assert w.role("ana") is None and w.role("ben") is None
     assert ("household_closed", w.ids["ana"]) in w.log("ben")
     with SessionLocal() as s:
-        assert s.query(m.Household).count() == 0
+        assert s.get(m.Household, home) is None
 
 
 # ------------------------------------------------------------------ who may do what
@@ -561,6 +568,104 @@ def test_a_member_can_be_picked_for_a_trip_and_a_share(w):
     assert w.client.get(f"/trips/{trip_id}", headers=w.heads["ben"]).status_code == 200
 
 
+def test_a_trip_counts_the_preferences_of_a_member_put_on_it(w):
+    """D-251 as it stands, and what the invitation says: an open question in §4."""
+    with SessionLocal() as s:
+        s.add(m.DiscoveryProfile(traveler_id=w.travellers["ben"],
+                                 values={"food": {"allergies": "zz-invented-nut"}}))
+        trip = m.Trip(name="Hh pair", owner_id=w.ids["ana"])
+        s.add(trip)
+        s.commit()
+        trip_id = trip.id
+        token = authn.issue_access_token(s.get(m.User, w.ids["ana"]))
+    w.create()
+    w.post("ana", "invite", who=w.name("ben"))
+    assert "allergies included" in w.page("ben")              # told before saying yes
+    w.post("ben", f"invitations/{w.invitation('ben')[0]}/accept")
+
+    def snapshot():
+        return w.client.get(f"/api/v1/trips/{trip_id}",
+                            headers={"Authorization": f"Bearer {token}"}).text
+    try:
+        assert "zz-invented-nut" not in snapshot()            # being in it shows nothing
+        w.client.post(f"/trips/{trip_id}/travelers", headers=w.heads["ana"],
+                      data={"traveler_id": w.travellers["ben"]})
+        assert "zz-invented-nut" in snapshot()
+    finally:
+        with SessionLocal() as s:
+            s.query(m.DiscoveryProfile).filter_by(traveler_id=w.travellers["ben"]).delete()
+            s.commit()
+
+
+def test_a_manager_reaches_nothing_else_of_a_members(w):
+    """SPEC-16 §5, each item: asked for by id, and in every list and page of theirs."""
+    mark = f"Zz{w.tag}private"
+    now = datetime.now(timezone.utc)
+    ben = w.ids["ben"]
+    with SessionLocal() as s:
+        def add(cls, **kw):
+            row = cls(**kw)
+            s.add(row)
+            s.flush()
+            return row
+        trip = add(m.Trip, name=f"{mark} trip", owner_id=ben)
+        plan = add(m.PackingPlan, trip_id=trip.id, user_id=ben, status="done")
+        rows = [
+            trip, plan,
+            add(m.JournalEntry, owner_id=ben, trip_id=trip.id, entry_date="2031-03-04",
+                body=f"{mark} diary", source="web"),
+            add(m.Document, owner_id=ben, sha256="cd" * 32, content_type="application/pdf",
+                size_bytes=9, filename=f"{mark}.pdf", trip_id=trip.id),
+            add(m.PackingItem, plan_id=plan.id, trip_id=trip.id, user_id=ben, status="draft",
+                category="clothing", item_key="clothing:socks", label=f"{mark} socks"),
+            add(m.TripExpense, trip_id=trip.id, owner_id=ben, title=f"{mark} dinner",
+                amount="60.00", currency="CAD", payer_id=w.travellers["ben"]),
+            add(m.InboxMessage, message_key=f"{mark}-msg", user_id=ben, outcome="captured",
+                detail=f"{mark} mail"),
+            add(m.DiscoveryProfile, traveler_id=w.travellers["ben"], values={"notes": mark}),
+            add(m.PackingProfile, traveler_id=w.travellers["ben"], values={"notes": mark}),
+            add(m.TravelItem, item_type="note", schema_version="1.4.0", owner_id=ben,
+                source={"type": "gmail", "ref": mark, "received_at": now.isoformat(),
+                        "capture_context": {}},
+                extraction={"payload": {"item_type": "note", "title": mark}, "confidence": 0.9},
+                status={"extract": "ok", "resolve": "pending"})]
+        ids = {"trip_id": trip.id, "entry_id": rows[2].id, "doc_id": rows[3].id,
+               "packing_item_id": rows[4].id, "expense_id": rows[5].id, "review_id": rows[9].id,
+               "traveler_id": w.travellers["ben"], "user_id": ben}
+        s.commit()
+        keys = [(type(r), r.id if hasattr(r, "id") else r.traveler_id) for r in rows]
+        token = authn.issue_access_token(s.get(m.User, w.ids["ana"]))
+    w.create()
+    w.join("ben")
+    client = TestClient(app, follow_redirects=False, raise_server_exceptions=False)
+    by_id, lists = set(), 0
+    try:
+        for path, ops in app.openapi()["paths"].items():
+            needs = re.findall(r"{(\w+)}", path)
+            fill = {**ids, "item_id": ids["review_id"]}
+            if "get" not in ops or not set(needs) <= set(fill):
+                continue
+            head = ({"Authorization": f"Bearer {token}"} if path.startswith("/api/")
+                    else w.heads["ana"])
+            r = client.get(path.format(**fill), headers=head)
+            assert mark not in r.text, path
+            if needs and path not in NOT_PERSONAL:
+                assert r.status_code != 200, path
+                by_id |= set(needs)
+            elif not needs:
+                lists += r.status_code == 200
+        assert {"trip_id", "entry_id", "doc_id", "expense_id"} <= by_id and lists > 20
+        # Nor by the account's own controls.
+        for what in ("password", "delete", "admin"):
+            assert client.post(f"/users/{ben}/{what}", headers=w.heads["ana"],
+                               data={"password": "pw-invented"}).status_code in (403, 404, 405)
+    finally:
+        with SessionLocal() as s:
+            for cls, key in keys:
+                s.delete(s.get(cls, key))
+            s.commit()
+
+
 # ------------------------------------------------------------------ deleting an account, and the archive
 def _purge(w, who):
     with SessionLocal() as s:
@@ -571,6 +676,7 @@ def _purge(w, who):
 def test_the_longest_standing_member_takes_over(w):
     w.create()
     w.join("cam", "ben", "sam")
+    home = w.member("ana").household_id
     with SessionLocal() as s:
         now = datetime.now(timezone.utc)
         for i, n in enumerate(("cam", "sam", "ben")):
@@ -588,7 +694,7 @@ def test_the_longest_standing_member_takes_over(w):
     _purge(w, "sam")                                          # only the managed one is left
     assert w.role("cam") is None
     with SessionLocal() as s:
-        assert s.query(m.Household).count() == 0
+        assert s.get(m.Household, home) is None
 
 
 def test_deleting_an_invited_account_isnt_told(w):

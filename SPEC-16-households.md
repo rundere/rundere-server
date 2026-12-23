@@ -53,12 +53,20 @@ another server uses a linked trip (SPEC-14).
 - **Pickers** put household members first when choosing travellers and shares. They count
   as people you know (D-265, D-285).
   - **What that shows:** a member's name and username, both ways. Not who they travel with,
-    the travellers they made, or anything on their travel profile. An invitation makes
-    nobody known. An account that is closed or waiting to be deleted drops out.
+    the travellers they made. An invitation makes nobody known. An account that is closed
+    or waiting to be deleted drops out.
+  - **What adding them to a trip then shows (open question for the owner).** A person on a
+    trip counts in its combined preferences (D-251): diet, cuisines they avoid, allergies,
+    budget, interests and mobility, with nobody named. On a trip of two, that is the other
+    person's. Before households this needed a trip together, or an accepted share. Now any
+    member can add another without asking, so §5's "can't see a member's preferences" holds
+    only until they do. The invitation and the Household page say so. Leaving a member out of
+    the combined set until they agree would close it, and would change D-251.
   - **A member is only ever picked, never matched.** Someone on a trip can edit it (D-199),
     so a name alone must not put a member on one: not a passenger's name on a booking
     (which adds people you already travel with, D-270), and not a guest typed by name. In
-    review a member is listed under Who flew, unticked, and joins the trip when ticked. Once
+    review a member is listed under Who flew, unticked, with a note when the booking names them,
+    and joins the trip when ticked. Once
     you are on a trip together, D-270 applies as for anyone.
 - **Acting for someone.** A manager can open the home, travel, packing and discovery
   profiles of a person without a login, the pages an admin uses today (`?for=`). An

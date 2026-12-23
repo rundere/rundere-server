@@ -327,8 +327,11 @@ def test_a_household_member_joins_a_trip_only_when_picked(s):
 
         def offered(item):
             pax = _passenger_context(s, item.extraction["payload"], None, item.owner_id, item)
-            return next(i["selected"] for i in pax["identities"]
-                        if i["id"] == str(ben.traveler_id))
+            assert pax["unmatched"] == []                    # nobody to create a second time
+            ticked = next(i["selected"] for i in pax["identities"]
+                          if i["id"] == str(ben.traveler_id))
+            assert pax["to_tick"] == ([] if ticked else [ben.name])
+            return ticked
         assert offered(named) is False                       # listed, not ticked
 
         item = ana.capture(_flight("ANB8", "302", "LIS", "YYZ", "2031-03-10T11:00",

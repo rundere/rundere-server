@@ -1019,10 +1019,15 @@ def _passenger_context(session: Session, payload: dict, me: int | None = None,
         matching = with_picked(session, item, matching)
     doc_names = [t.get("raw_name") for t in (payload.get("travelers") or [])
                  if t.get("raw_name")]
-    selected, unmatched = set(), []
+    selected, unmatched, to_tick = set(), [], []
     for name in doc_names:
         ident, _, _ = match_identity(name, matching)
-        (selected.add(ident.id) if ident else unmatched.append(name))
+        if ident:
+            selected.add(ident.id)
+        elif member := match_identity(name, identities)[0]:
+            to_tick.append(member.display_name)     # listed above: not one to create again
+        else:
+            unmatched.append(name)
     from app.trips import who
     logins = who.with_login(session, [i.id for i in identities])
     identities = sorted(identities, key=lambda i: who.order_key(i.id, i.display_name,
@@ -1034,6 +1039,7 @@ def _passenger_context(session: Session, payload: dict, me: int | None = None,
                         "selected": i.id in selected} for i in identities],
         "doc_names": doc_names,
         "unmatched": unmatched,
+        "to_tick": to_tick,
     }
 
 

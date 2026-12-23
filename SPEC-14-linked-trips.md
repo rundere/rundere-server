@@ -75,8 +75,9 @@ port. The host must be reachable from it.
   username or email. That makes a request the other person accepts, and the owner gets the
   same answer whether or not the account exists.
   - **Who is offered:** an account whose traveller the owner can see, or one that owns or
-    views a trip with them (its username is already in that trip's Sharing panel; an
-    account with no traveller is only known this way). Sharing with any other id is
+    views a trip with them (its username is already in that trip's Sharing panel), or one
+    in their household (SPEC-16 §4). An account with no traveller is only known in the last
+    two ways. Sharing with any other id is
     refused, the same whether or not it is an account's.
   - **An ownerless trip keeps the whole list, for admins only.** They run the accounts,
     and the apps choose a trip's owner from the same `choices`.
