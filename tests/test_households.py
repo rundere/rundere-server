@@ -941,6 +941,16 @@ def test_a_closed_manager_doesnt_stand_in_the_way_of_an_heir(w):
     assert w.role("cam") == "manager"
 
 
+def test_a_members_going_promotes_nobody_while_the_manager_is_closed(w):
+    w.create()
+    w.join("ben", "sam")
+    with SessionLocal() as s:
+        s.get(m.User, w.ids["ana"]).is_active = False
+        s.commit()
+    _purge(w, "ben")
+    assert (w.role("ana"), w.role("sam")) == ("manager", "member")
+
+
 def test_deleting_an_invited_account_isnt_told(w):
     w.create()
     w.post("ana", "invite", who=w.name("ben"))

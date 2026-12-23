@@ -475,10 +475,12 @@ def account_deleted(session: Session, user_id: str) -> dict[str, int]:
     still = [h for h in sorted(homes) if _lock(session, h)]
     me = _member(session, user_id)        # afresh: a manager may have removed them meanwhile
     if me is not None and me.household_id in still:
-        home_id = me.household_id
+        home_id, managed_it = me.household_id, me.role == MANAGER
         _end(session, me)
         gone["household_members"] = 1
-        if _succeed(session, home_id):
+        # Only a manager's going hands it on: a plain member's must not promote
+        # anyone while the only manager's account is closed (§6).
+        if (managed_it or not _managers(session, home_id)) and _succeed(session, home_id):
             gone["households"] = 1
     # A "no" to an invitation they sent still counts for the household, so the
     # rows pass to another manager. `_end` cancelled them all, answered or not:
