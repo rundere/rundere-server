@@ -500,6 +500,11 @@ def ownerless_counts(session) -> dict[str, int]:
 def _warn_risky_auth_config() -> None:
     """Say so at start-up when the auth settings leave a server exposed
     (YONDER-293). Warnings, not refusals: a LAN-only install may mean it."""
+    from app import trip_links
+    if settings.links_host and not trip_links.hosting():
+        log.warning("TX_LINKS_HOST is on but trips can't be shared with other servers: that "
+                    "needs TX_AUTH_REQUIRED on and TX_PUBLIC_BASE_URL starting with https://, "
+                    "and never works on a demo server.")
     if not settings.auth_required:
         log.warning("TX_AUTH_REQUIRED is off: anyone who can reach this server can use it "
                     "without signing in. Turn it on for any server others can reach.")
@@ -510,10 +515,6 @@ def _warn_risky_auth_config() -> None:
     if not settings.public_base_url:
         log.warning("TX_PUBLIC_BASE_URL is unset: password-reset links are built from the "
                     "request's Host header. Set it to this server's public address.")
-    from app import trip_links
-    if settings.links_host and not trip_links.hosting():
-        log.warning("TX_LINKS_HOST is on but trips can't be shared with other servers: that "
-                    "needs TX_PUBLIC_BASE_URL, starting with https://.")
 
 
 def startup() -> None:

@@ -120,7 +120,8 @@ port. The host must be reachable from it.
   alone never adds a trip to someone's account.
 - The owner may send the invitation by email from the host when mail is configured, or
   copy it. The email holds the link, the owner's name and the trip's name. The address
-  isn't kept, and a person can send 20 a day.
+  isn't stored (a send that fails logs it, as for all mail here), and a person can send
+  20 a day.
 - The owner sees the link once, on the page that answers the form. It isn't in a redirect,
   a cookie or the database.
 
@@ -330,7 +331,7 @@ leaving, inviting and removing are recorded there without them.
   `TX_PUBLIC_BASE_URL`. `TX_LINKS_JOIN` lets its people join trips elsewhere, and needs
   `TX_SECRETS_KEYS` or `TX_SECRETS_KEY`. A demo server has neither (D-198).
 - **Hosting needs an `https://` address and sign-in** (`TX_AUTH_REQUIRED`). Without them it
-  stays off, and start-up says why. While it is off, `/join` and `/link/v1` answer like any
+  stays off, and start-up says so. While it is off, `/join` and `/link/v1` answer like any
   address that isn't there. Existing links aren't deleted: they work again when it is on.
 - **Protocol versions.** The version is in the path. A server supports the current one
   and the one before, because self-hosters update when they like. Both sides ignore

@@ -27,8 +27,8 @@
     {% if not l.joined and links.on %}
     <form method="post" action="/trips/{{ trip.id }}/links">
       <input type="hidden" name="role" value="{{ l.role }}">
-      <input type="hidden" name="name" value="{{ l.name }}">
-      {% if l.traveler_id %}<input type="hidden" name="traveler_id" value="{{ l.traveler_id }}">{% endif %}
+      {% if l.traveler_id %}<input type="hidden" name="traveler_id" value="{{ l.traveler_id }}">
+      {% else %}<input type="hidden" name="name" value="{{ l.name }}">{% endif %}
       {% if l.details %}<input type="hidden" name="details" value="true">{% endif %}
       <button class="btn btn-ghost bp-sm" type="submit" aria-label="Make a new link for {{ l.name }}; the old one stops working">New link</button>
     </form>

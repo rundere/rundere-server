@@ -7,6 +7,7 @@ transactional auth mail (a password-reset LINK — never a password) goes here.
 from __future__ import annotations
 
 import logging
+import re
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -14,6 +15,7 @@ from email.message import EmailMessage
 from app.config import settings
 
 log = logging.getLogger("yonder.email")
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{40,}")
 
 
 def email_configured() -> bool:
@@ -56,6 +58,9 @@ def explain(ex: Exception) -> str:
     text = f"{type(ex).__name__}: {ex}"
     if settings.smtp_password:
         text = text.replace(settings.smtp_password, "***")
+    # A refusal can quote the link it objects to: a reset link's token, or an
+    # invitation's code (SPEC-14 §7).
+    text = _TOKEN.sub("***", text)
     hint = ""
     low = text.lower()
     if "wrong_version_number" in low or "wrong version number" in low:

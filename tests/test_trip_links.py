@@ -202,7 +202,13 @@ def test_the_web_page_shows_the_link_once(w):
     (url,) = set(re.findall(rf"{HOST}/join#[\w-]{{43}}", r.text))
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     assert "location" not in r.headers and "set-cookie" not in r.headers
-    g = Guest(url)
+    # "New link" on the list, with exactly the fields that form has.
+    page = client.get(f"/trips/{w.trip}", headers=web).text
+    form = next(f for f in re.findall(r"<form.*?</form>", page, re.S) if ">New link<" in f)
+    fields = dict(re.findall(r'type="hidden" name="(\w+)" value="([^"]*)"', form))
+    r = client.post(f"/trips/{w.trip}/links", headers=web, data=fields)
+    assert r.status_code == 200 and Guest(url).preview().status_code == 404
+    g = Guest(re.search(rf"{HOST}/join#[\w-]{{43}}", r.text)[0])
     assert g.join(name="<b>Mum</b>").status_code == 200
     page = client.get(f"/trips/{w.trip}", headers=web).text
     assert "&lt;b&gt;Mum&lt;/b&gt;" in page and "<b>Mum</b>" not in page
@@ -423,7 +429,8 @@ def test_nobody_to_take_it_back_means_nothing_is_sent(w):
 
 def test_the_owners_account_is_deleted(w):
     """Handed over: the new owner has the links. Deleted: the other server is told."""
-    kept, unused = w.guest(name="Kept"), w.guest(joined=False, name="Unused")
+    kept = w.guest(role="traveller", name=None, traveler_id=w.people["mum"])
+    unused = w.guest(joined=False, name="Unused")
     r = client.post(f"{API}/trips/{w.other}/links", headers=w.heads["ana"],
                     json={"role": "viewer", "name": "Gone"})
     gone = Guest(r.json()["url"])
@@ -436,7 +443,8 @@ def test_the_owners_account_is_deleted(w):
         assert not s.query(m.TripLink).filter_by(created_by=w.ids["ana"]).count()
     assert kept.trip().status_code == 200 and unused.preview().status_code == 404
     assert gone.trip().status_code == 410
-    assert [x["name"] for x in w.links("tess")] == ["Kept"]
+    assert [x["traveler_id"] for x in w.links("tess")] == [w.people["mum"]]
+    assert [p["name"] for p in kept.trip().json()["people"] if p["is_you"]] == [f"Mum {w.tag}"]
     w.remove(kept.link, "tess")
     assert kept.trip().status_code == 410
 
@@ -696,6 +704,32 @@ def test_an_invitation_by_email(w, monkeypatch):
     for _ in range(trip_links.email_limiter.limit):
         last = w.invite(email="ben@example.test")
     assert last.status_code == 422 and len(sent) == trip_links.email_limiter.limit
+
+
+def test_a_refused_email_does_not_log_the_code(w, monkeypatch, caplog):
+    """A mail server that objects to a link may quote it."""
+    import smtplib
+    from app import email
+    seen = []
+
+    class Server:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def send_message(self, msg):
+            seen.append(re.search(r"/join#(\S+)", msg.get_content())[1])
+            raise smtplib.SMTPDataError(554, f"spam: {HOST}/join#{seen[0]}".encode())
+    monkeypatch.setattr(settings, "smtp_host", "mail.example.test")
+    monkeypatch.setattr(settings, "smtp_from", "trips@example.test")
+    monkeypatch.setattr(email, "_open", Server)
+    monkeypatch.setattr("app.notify.report", lambda *a, **k: None)
+    monkeypatch.setattr(email, "status", dict(email.status))
+    r = w.invite(email="ben@example.test").json()
+    assert r["emailed"] is False and r["url"].endswith(seen[0])
+    assert "554" in caplog.text and seen[0] not in caplog.text + str(email.status)
 
 
 def test_a_trip_deleted_without_its_links_still_ends_them(w):
