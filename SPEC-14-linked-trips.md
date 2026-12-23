@@ -1,6 +1,6 @@
 # SPEC-14 — Linked trips: sharing a trip between two servers
 
-Status: **proposed 2026-12-22; agreed by merging. Nothing here is built.**
+Status: **proposed 2026-12-22; agreed by merging. Built so far: D-285, D-284 and `origins` (§12).**
 Releases: **5.3** (viewing, §1 to §8) and **5.4** (editing, §9). Both are
 security-sensitive: each PR that adds an endpoint or a credential needs review
 against §7 before it merges.
@@ -61,6 +61,11 @@ port. The host must be reachable from it.
   `server_settings` as `server:id`, published at `/.well-known/rundere`. Links and
   imports (SPEC-13 §7) use it to recognise a server whose address changed. It is not
   a secret and proves nothing by itself.
+  - **A restored backup keeps its id:** it is the same server. A copy that runs beside the
+    original, such as a test server filled from the real one's database, is a second
+    server. Give it its own id with `python -m app.cli server-id --new`.
+  - **`link.versions` is empty** until the host side (§5) is built, and wherever
+    `TX_LINKS_HOST` is off.
 - **D-285 — The share picker offers only people you know.** Amends D-122's picker and
   extends D-265 to accounts. Today the web panel and `GET /trips/{id}/shares` list
   every active account. They will offer accounts whose traveller the owner can
@@ -164,7 +169,7 @@ a link credential works nowhere else.
 
 | Endpoint | Does |
 |---|---|
-| `GET /.well-known/rundere` | `{server_id, link: {versions: [1]}}`. No version number of the app and no names |
+| `GET /.well-known/rundere` | `{server_id, link: {versions: [1]}}`, or `[]` when hosting is off (D-284). No version number of the app and no names |
 | `GET /join` | The page a person sees. Reads the code in the browser |
 | `POST /link/v1/preview` | Code in, invitation details out: the owner's display name, trip name and dates, role, what will be shared |
 | `POST /link/v1/join` | Code, credential, guest name and server id in. Marks the code used |
@@ -196,8 +201,11 @@ tools for it, as for sharing (owner, 2026-11-25).
 The copy is a `trips` row with `source = "linked"` and the person as `owner_id`, with
 `trip_activities` rows under it. A refresh updates rows in place by their reference,
 so an item keeps its local id. The apps' caches, offline copies and journal links
-depend on that. The mapping lives in one table, `origins` (`user_id`, `server_id`,
-`kind`, `origin_id`, `local_id`), which import also uses (SPEC-13 §7.4).
+depend on that. The mapping lives in one table, `origins` (`user_id`, `via`, `server_id`,
+`kind`, `origin_id`, `local_id`), which import also uses (SPEC-13 §7.4). `via` is `link`
+or `import`, so a person can hold a copy they imported and a linked trip of the same
+original. A row outlives the local row it names, which is how an import knows something
+was deleted here. The code that removes a linked copy removes its `origins` rows itself.
 
 People on the trip become traveller rows with a new `link_id` column. They are left
 out of every picker and of name matching on captures, belong to the joining person,
@@ -319,5 +327,6 @@ A relay would put someone else in the path of private data, so there is none.
 6. Release 5.3 after a real test between two servers, one with no open port.
 7. 5.4: proposals, edits, Discover and packing, filing captures, costs to read.
 
-Migrations: 0065 (`trip_share_requests`, D-285), 0066 (`trip_links`, `linked_trips`,
-`origins`, `traveler_identities.link_id`), 0067 for 5.4. Re-check the numbers after merging `main`.
+Migrations: 0065 (`trip_share_requests`, D-285), 0066 (`origins`), then one each for the
+host side (`trip_links`) and the guest side (`linked_trips`,
+`traveler_identities.link_id`), and one for 5.4. Re-check the numbers after merging `main`.

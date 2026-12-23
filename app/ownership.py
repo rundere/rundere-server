@@ -113,6 +113,9 @@ _ENTRIES: tuple[Entry, ...] = (
     Entry("archive_exports", ACCOUNT, EXPORT_NO, DELETE, _u("user_id"),
           export_note="build bookkeeping for the archive itself (SPEC-13 §2.5)",
           deletion_note="with the person's export folder"),
+    Entry("origins", ACCOUNT, EXPORT_NO, DELETE, _u("user_id"),
+          export_note="which rows came from another server (SPEC-14 §6.1); means nothing "
+                      "on a third one"),
     Entry("account_deletions", ACCOUNT, EXPORT_NO, KEEP_ANONYMISED,
           _u("user_id", "requested_by"),
           export_note="the request to delete the account; the person sees it on the "

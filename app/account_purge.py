@@ -43,7 +43,7 @@ from app.models import (AccountDeletion, AccountEvent, AiCall, AlertState, ApiKe
                         DiscoveryFinding, DiscoveryItem, DiscoveryProfile, DiscoveryRun,
                         Document, HomeProfile, InboxAddress, InboxMessage, IngestBatch,
                         InventoryItem, ItemKey, JournalEntry, NotificationTarget,
-                        OAuthClient, OAuthCode, OAuthGrant, PackingItem, PackingPlan,
+                        OAuthClient, OAuthCode, OAuthGrant, Origin, PackingItem, PackingPlan,
                         PackingProfile, PackingTemplate, PackingTemplateItem,
                         PasswordResetToken, PersonalApiToken, PlaceList, PlaceListMember,
                         RefreshToken, SavedPlace, SavedPlaceFiling, ServerSetting,
@@ -89,7 +89,7 @@ _STEPS: dict[str, str] = {
     "refresh_tokens": "sign_in", "password_reset_tokens": "sign_in",
     "oauth_codes": "sign_in", "oauth_grants": "sign_in", "personal_api_tokens": "sign_in",
     "user_integrations": "sign_in", "inbox_addresses": "sign_in",
-    "archive_exports": "sign_in",
+    "archive_exports": "sign_in", "origins": "sign_in",
     # rows that stay, without the person
     "account_events": "unlink", "ai_calls": "unlink", "server_settings": "unlink",
     "notification_targets": "unlink", "oauth_clients": "unlink", "alert_states": "unlink",
@@ -464,7 +464,7 @@ def _owned_travellers(session: Session, uid: str, res: Result) -> None:
 # --- sign-in rows (§1.2) ---------------------------------------------------------------
 def _sign_in(session: Session, uid: str, res: Result) -> None:
     for model in (RefreshToken, PasswordResetToken, OAuthCode, OAuthGrant,
-                  PersonalApiToken, UserIntegration, InboxAddress, ArchiveExport):
+                  PersonalApiToken, UserIntegration, InboxAddress, ArchiveExport, Origin):
         _delete(session, res, model, model.user_id == uid)   # D-151: ciphertext included
 
 

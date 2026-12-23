@@ -8,6 +8,7 @@
     "format",
     "format_version",
     "server_version",
+    "server_id",
     "exported_at",
     "username",
     "files",
@@ -21,6 +22,10 @@
       "const": 1
     },
     "server_version": {
+      "type": "string"
+    },
+    "server_id": {
+      "description": "The server that wrote it (D-284). Random; an archive from before 5.3 has none.",
       "type": "string"
     },
     "exported_at": {

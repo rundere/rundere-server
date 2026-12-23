@@ -102,6 +102,12 @@ lives. Nothing is lost by skipping it: a person can build a new one at any
 time. The folder is readable by the server's user only; don't serve it from a
 web server or share it.
 
+**Running a copy beside the real server?** A restored backup keeps the server's id
+(shown at `/.well-known/rundere`), as it should. If you fill a second server, such as a
+test server, from the first one's database, give the second its own id so other servers
+can tell them apart. Run this in the second server's container after each copy:
+`python -m app.cli server-id --new`.
+
 ## 7. Upgrades
 
 1. Read the release notes for migrations and new settings.

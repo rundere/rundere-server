@@ -14,7 +14,7 @@ removes its credentials and files, but nothing deletes an account.
 
 This spec has three parts, in the order the work depends on them:
 
-1. **The table-ownership map** (§1): what each of the 59 tables holds, how a
+1. **The table-ownership map** (§1): what each of the 61 tables holds, how a
    row is tied to a person, and what export and deletion do with it.
 2. **D-241, the Run·dere archive** (§2): a versioned export of a person's own
    data.
@@ -54,7 +54,7 @@ server, are left for 5.x (owner, 2026-11-13). **§7 proposes import and the trip
 The "Export" and "On deletion" columns are summaries. §2.4 and §3.5 are the
 rules.
 
-### 1.2 Account and sign-in (13 tables)
+### 1.2 Account and sign-in (14 tables)
 
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
@@ -70,6 +70,7 @@ rules.
 | `account_events` | Audit log of actions on an account | `user_id` (who it's about), `actor_id` (who did it) | The person's own log: action, time, and whether they or an admin did it | Kept without the person: `user_id` and `detail` cleared. Where they were the actor, `actor_id` cleared |
 | `ai_calls` | One row per AI call: feature, model, duration, outcome | `user_id` (nullable) | No. It holds no content, and it's gone after 90 days | Kept: `user_id` cleared. The row still ages out at 90 days |
 | `archive_exports` | One row per build of the person's archive (§2.5). The zip is at `<TX_EXPORT_DIR>/<user_id>/<id>.zip` | `user_id`, and the folder | No: bookkeeping for the archive itself | Deleted, with the person's export folder |
+| `origins` | Which row of another server a local row came from (SPEC-14 §6.1) | `user_id` | No: it means nothing on a third server | Deleted |
 | `account_deletions` | A request to delete an account: who asked, the due date, the per-trip choices (§3.3) | `user_id` (whose account), `requested_by` (who asked) | No. The person sees it on the locked page and in their account log | Kept without the person: `user_id` and the choices cleared, so the mailbox step can be retried (§3.5). In other people's records, an admin who asked or an heir who was named is cleared |
 
 ### 1.3 The traveller and their profiles (4 tables)
@@ -102,7 +103,7 @@ it), so each one is exported in full and deleted in full.
 | `bags` | Their bags | `user_id` | All | Deleted |
 | `documents` | Uploaded files (PDF, .ics, .eml). Bytes at `<TX_DOCUMENTS_DIR>/<owner_id>/<sha256>` | `owner_id`, and the folder | The files still stored, plus the list of ones already removed by retention | Rows deleted and the person's whole folder removed (D-153, D-196) |
 
-### 1.5 Trips and what hangs off them (11 tables)
+### 1.5 Trips and what hangs off them (12 tables)
 
 A trip belongs to its owner and is shared with its travellers and viewers
 (D-122, D-199). §2.4 says what an archive holds for an owned trip and for a
@@ -230,6 +231,7 @@ documents/<sha256>.<pdf|ics|eml>
   | `format` | Always `rundere-archive` |
   | `format_version` | `1` |
   | `server_version` | The Run·dere version that wrote it |
+  | `server_id` | The server that wrote it (D-284). Missing before 5.3 |
   | `exported_at` | UTC instant |
   | `username` | Whose archive it is |
   | `files` | One entry per file: `path`, `section`, `sha256`, `bytes`, and `count` for JSON sections |
@@ -300,6 +302,8 @@ packing templates with their lines, and the bags.
 **`trips/<id>.json`**, for a trip the person **owns** (`trips.owner_id`):
 
 - the trip: name, dates, notes, expense currency, where it came from;
+- whether the trip or an item is cancelled (D-268, D-269): when, the reason, and who as
+  "me" or "someone else";
 - the roster, as names;
 - the whole timeline: each item's type, start, `values`, located points, who
   it's for, and whether it came from a capture;
@@ -325,7 +329,8 @@ For a trip **shared with** the person (a traveller or a viewer on it), the
 file is marked `"shared_with_me": true` and holds only what they added
 (owner, 2026-11-13):
 
-- a header: the trip's name and dates, and their role (D-199);
+- a header: the trip's name and dates, whether it's cancelled, and their role (D-199).
+  A cancellation reason someone else typed is left out, on the trip and on its items;
 - timeline items logged from their own captures;
 - expenses and planned costs they entered, and their own comments;
 - their own Discover and packing for the trip.
@@ -840,7 +845,7 @@ Exporting is never limited by a plan or a limit. A read-only account can still d
 
 ### 7.2 What the archive must gain first
 
-Each is an addition, so `format_version` stays 1 (§2.3).
+Each is an addition, so `format_version` stays 1 (§2.3). The first two rows are built.
 
 | Missing today | Without it | Add |
 |---|---|---|

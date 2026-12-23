@@ -58,6 +58,8 @@
                                                       # AdventureLog connection (no secrets)
     python -m app.cli check-crossed                    # read-only: trips and bookings that
                                                       # crossed accounts before D-270
+    python -m app.cli server-id [--new]                # D-284: this server's id. --new: for a
+                                                      # copy of another server's database
     python -m app.cli secrets-rotate                   # re-encrypt every stored credential
                                                       # with the newest TX_SECRETS_KEYS key (D-151)
     python -m app.cli demo-seed [--replace]            # D-198: write the demo server's sample
@@ -453,6 +455,12 @@ def main(argv: list[str]) -> int:
                                       clients_for=ClientCache(session, drop))
             print("resolve: " + (", ".join(f"{k}={v}" for k, v in sorted(summary.items()))
                                  or "nothing pending"))
+        elif cmd == "server-id":
+            from app import server_identity
+            if "--new" in args:
+                server_identity.replace(session)
+                session.commit()
+            print(server_identity.server_id())
         elif cmd == "check-crossed":
             from app import crossed
             print(crossed.report(session))
