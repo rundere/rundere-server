@@ -1377,7 +1377,6 @@ def commit(request: Request, confirm: str = Form(""), bucket: str = Form("staged
     CLI enforces and the same approve-then-log split as D-31.
     """
     from app.committing import commit_pending
-    from app.resolving import load_identities
 
     execute = confirm == "1"
     b = bucket if bucket in BUCKETS else "staged"
@@ -1397,7 +1396,7 @@ def commit(request: Request, confirm: str = Form(""), bucket: str = Form("staged
         summary = {"items": 0, "writes_ok": 0, "writes_failed": 0,
                    "skipped": 0, "plans": []}
         try:
-            summary = commit_pending(session, identities=load_identities(session),
+            summary = commit_pending(session,
                                      dry_run=True, item_filter=mine,
                                      clients_for=ClientCache(session))
         except Exception as ex:
@@ -1415,7 +1414,7 @@ def commit(request: Request, confirm: str = Form(""), bucket: str = Form("staged
     def work(progress):
         from app.integrations import ClientCache
         with SessionLocal() as s:
-            summary = commit_pending(s, identities=load_identities(s),
+            summary = commit_pending(s,
                                      dry_run=False, progress=progress,
                                      item_filter=mine, clients_for=ClientCache(s))
             n = summary["items"]

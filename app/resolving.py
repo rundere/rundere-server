@@ -22,6 +22,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 import rules as rules_module
 from adapters.targets.adventurelog import AdventureLogClient, AdventureLogError
+from app import scope
 from app.models import ItemKey, RuleSetting, TravelItem
 from extract.normalize import normalize_payload
 from resolve import keys as keys_mod
@@ -60,7 +61,6 @@ def _linkable_trips(session: Session, item: TravelItem) -> list:
     into by hand (scope.filing_trip_filter: own, open, or travelling on) —
     never someone else's just because the dates fit, admins included. An open
     capture (no owner) keeps the pre-4.1 behaviour and considers every trip."""
-    from app import scope
     from app.models import Trip, User
     user = session.get(User, item.owner_id) if item.owner_id else None
     q = session.query(Trip)
@@ -171,11 +171,11 @@ def load_identities(session: Session, owner_id: str | None = None,
     """The travellers names are matched against (RULE-10). `scoped`: only
     those the capture's owner can see (D-265), so a ticket never matches
     someone else's guest. An ownerless capture (admins only) still sees all.
-    Unscoped is for callers that already hold chosen ids (commit)."""
+    Never log an owned capture with the unscoped list: a name on it would put a
+    stranger's account on the trip (D-270)."""
     from app.models import TravelerIdentity, User
     q = session.query(TravelerIdentity)
     if scoped and owner_id:
-        from app import scope
         q = q.filter(scope.traveler_filter(session, session.get(User, owner_id)))
     return [Identity(id=str(t.id), display_name=t.display_name, kind=t.kind,
                      aliases=tuple(t.aliases or []),
@@ -226,8 +226,13 @@ def _find_prior(session: Session, item: TravelItem,
     `create` find one of its own duplicates on a second pass and demote itself
     to `no_change` — leaving a booking that nothing writes. Anchoring on
     created_at makes the outcome identical however many times it runs.
+
+    Only the same owner's items count (D-270): two people holding one booking
+    each have their own.
     """
     rows = (session.query(ItemKey)
+            .join(TravelItem, TravelItem.id == ItemKey.item_id)
+            .filter(scope.same_owner_filter(item))
             .filter(ItemKey.key.in_(list(key_set)))
             .filter(ItemKey.item_id != item.id).all())
     candidates = []
@@ -335,6 +340,7 @@ def _trip_envelope(session: Session, item: TravelItem, payload: dict,
     legs = [(here["order"], here, item.id)]
     for sib in (session.query(TravelItem)
                 .filter(TravelItem.item_type == "flight")
+                .filter(scope.same_owner_filter(item))         # D-270
                 .filter(TravelItem.id != item.id).all()):
         facts = _leg_facts((sib.extraction or {}).get("payload") or {}, profiles)
         if facts:
@@ -391,6 +397,7 @@ def _journey_minter(session: Session, item: TravelItem, payload: dict,
     legs = [(here["order"], here, item.id)]
     for sib in (session.query(TravelItem)
                 .filter(TravelItem.item_type == "flight")
+                .filter(scope.same_owner_filter(item))         # D-270
                 .filter(TravelItem.id != item.id).all()):
         facts = _leg_facts((sib.extraction or {}).get("payload") or {}, profiles)
         if facts:
@@ -890,10 +897,13 @@ def _as_rule_shape(item: TravelItem) -> dict:
 
 
 def _sync_keys(session: Session, item: TravelItem, key_result) -> None:
-    """item_keys rows for this item. `key` is globally unique, so a key already
-    owned by another item is left alone — that is the dedup signal, not a bug."""
+    """item_keys rows for this item. A key belongs to one item per owner (D-270),
+    so one their earlier item already holds is left alone — that is the dedup
+    signal, not a bug."""
     existing = {r.key for r in session.query(ItemKey).filter_by(item_id=item.id).all()}
     taken = {r.key for r in session.query(ItemKey)
+             .join(TravelItem, TravelItem.id == ItemKey.item_id)
+             .filter(scope.same_owner_filter(item))
              .filter(ItemKey.key.in_(list(key_result.all_keys()))).all()}
     for key in key_result.all_keys():
         if key in existing or key in taken:
