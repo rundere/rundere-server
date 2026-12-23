@@ -261,7 +261,8 @@ def consume_refresh_token(session, opaque: str) -> User | None:
     """Validate AND rotate: the presented token is revoked; the caller issues a
     fresh one, copying `user.passed_second_step` (D-287). Returns the owning
     user, or None if invalid/expired/revoked, the user is gone/inactive, or a
-    second step is needed and this sign-in began without one. Refresh rows carry no token_version: every bump
+    second step is needed and this sign-in began without one. Refresh rows
+    carry no token_version: every bump
     goes through end_sessions(), which revokes them."""
     row = session.query(RefreshToken).filter_by(token_hash=_hash_opaque(opaque)).one_or_none()
     if row is None or row.revoked_at is not None:

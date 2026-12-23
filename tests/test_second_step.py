@@ -1054,6 +1054,9 @@ def test_an_account_that_moved_to_sso_loses_its_password_at_that_sign_in(monkeyp
 
 # --------------------------------------------------------------------------- the stored key
 def test_the_key_is_bound_to_its_person_and_rotates(monkeypatch):
+    with SessionLocal() as s:                      # made-up ciphertext other tests left
+        s.query(UserMfa).delete()
+        s.commit()
     ana, ben = _user("st-ana"), _user("st-ben")
     key, _ = _enrol(ana)
     _enrol(ben)
