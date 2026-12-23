@@ -35,7 +35,7 @@ if DEPS:
         monkeypatch.setattr(settings, "auth_required", True)
         tag = uuid.uuid4().hex[:6]
         with SessionLocal() as s:
-            trav = TravelerIdentity(display_name=f"cx-trav-{tag}", kind="companion")
+            trav = TravelerIdentity(display_name=f"cx-trav-{tag}", kind="guest")
             s.add(trav)
             s.flush()
             users = {n: User(username=f"cx-{n}-{tag}", auth_source="local")

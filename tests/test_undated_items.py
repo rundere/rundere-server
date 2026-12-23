@@ -17,7 +17,7 @@ import pytest
 try:
     from app import committing as C
     from app.db import SessionLocal, engine
-    from app.models import Base, ItemKey, Trip, TravelItem
+    from app.models import ApiKey, Base, IngestBatch, ItemKey, Trip, TravelItem
     from app.resolving import resolve_pending
     from app.review import service
     Base.metadata.create_all(engine)
@@ -71,7 +71,11 @@ def _undated_capture(s, trip_id):
     # Stops located, as the resolver's geocoder would (invented coordinates).
     payload["ground_transport"]["departure"]["place"].update(lat=35.08, lon=-106.65)
     payload["ground_transport"]["arrival"]["place"].update(lat=35.40, lon=-106.10)
-    it = TravelItem(batch_id=str(uuid.uuid4()), segment_index=0,
+    s.merge(ApiKey(id="k-und", client_name="test k-und", key_hash="test-k-und"))
+    batch = IngestBatch(api_key_id="k-und", payload={}, status="extracted")
+    s.add(batch)
+    s.flush()
+    it = TravelItem(batch_id=batch.id, segment_index=0,
                     item_type="ground_transport", schema_version="1.4.0", trip_id=trip_id,
                     source={"type": "maps", "ref": "r", "received_at": NOW,
                             "url": ROUTE, "capture_context": {"travel_date": None}},

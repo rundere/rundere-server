@@ -54,14 +54,14 @@ def purge_orphans(session: Session, *, execute: bool = False) -> dict[str, int]:
 
     live = session.query(Trip.id)
     counts: dict[str, int] = {}
-    gone_acts = [a for (a,) in session.query(TripActivity.id)
-                 .filter(~TripActivity.trip_id.in_(live)).all()]
-    counts["trip_activity_travelers"] = (
-        session.query(TripActivityTraveler)
-        .filter(TripActivityTraveler.activity_id.in_(gone_acts)).count() if gone_acts else 0)
-    if execute and gone_acts:
-        session.query(TripActivityTraveler).filter(
-            TripActivityTraveler.activity_id.in_(gone_acts)).delete(synchronize_session=False)
+    # By the activities that are left, not the ones that are gone: Postgres has
+    # already cascaded those away with their trip (SQLite keeps them).
+    live_acts = session.query(TripActivity.id).filter(TripActivity.trip_id.in_(live))
+    tagged = session.query(TripActivityTraveler).filter(
+        ~TripActivityTraveler.activity_id.in_(live_acts))
+    counts["trip_activity_travelers"] = tagged.count()
+    if execute and counts["trip_activity_travelers"]:
+        tagged.delete(synchronize_session=False)
     for model in (TripActivity, TripTraveler, TripMember,
                   DiscoveryItem, DiscoveryFinding, DiscoveryRun, DiscoveryExclusion,
                   PackingItem, PackingPlan, SavedPlaceFiling):

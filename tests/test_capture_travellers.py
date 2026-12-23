@@ -38,7 +38,7 @@ if DEPS:
     from app.config import settings
     from app.db import SessionLocal, engine
     from app.main import app
-    from app.models import (Base, TravelerIdentity, TravelItem, Trip, TripActivity,
+    from app.models import (ApiKey, Base, TravelerIdentity, TravelItem, Trip, TripActivity,
                             TripTraveler, User)
     from app.trips import who
 
@@ -196,6 +196,7 @@ if DEPS:
         try:
             base_me, base_sis = n("ct-me"), n("ct-sis")
             with SessionLocal() as s:
+                s.merge(ApiKey(id="k-ct", client_name="test k-ct", key_hash="test-k-ct"))
                 s.add_all([IngestBatch(api_key_id="k-ct", user_id=ids["sis"],
                                        payload={}, status="received"),
                            IngestBatch(api_key_id="k-ct", user_id=ids["sis"],

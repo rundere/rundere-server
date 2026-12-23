@@ -62,6 +62,7 @@ if DEPS:
         u_id, ck = _user("cp-read")
         try:
             with SessionLocal() as s:
+                s.merge(ApiKey(id="x", client_name="test x", key_hash="test-x"))
                 b = IngestBatch(api_key_id="x", user_id=u_id, status="extracted",
                                 payload={"capture_channel": "web"})
                 s.add(b); s.flush()
@@ -174,6 +175,7 @@ if DEPS:
         b_id, b = _user("cp-b")
         try:
             with SessionLocal() as s:
+                s.merge(ApiKey(id="x", client_name="test x", key_hash="test-x"))
                 s.add(IngestBatch(api_key_id="x", user_id=a_id, status="received",
                                   payload={"capture_channel": "gmail"}))
                 s.commit()
@@ -193,6 +195,7 @@ if DEPS:
         u_id, ck = _user("cp-via")
         try:
             with SessionLocal() as s:
+                s.merge(ApiKey(id="x", client_name="test x", key_hash="test-x"))
                 s.add(IngestBatch(api_key_id="x", user_id=u_id, status="received",
                                   payload={"capture_channel": "web", "html": PAGE}))
                 s.commit()
