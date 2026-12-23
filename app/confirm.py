@@ -67,10 +67,7 @@ def web_user(request: Request) -> User:
     if request.headers.get("authorization"):
         raise HTTPException(status_code=403, detail="this is only available on the web")
     with SessionLocal() as session:
-        cookie = request.cookies.get(settings.auth_cookie_name)
-        user = authn.user_from_token(session, cookie, kinds=("web",)) if cookie else None
-        if user is None and settings.auth_proxy_header_trust:
-            user = authn.resolve_proxy_user(session, request)
+        user = authn.web_session_user(session, request)
         if user is not None:
             session.expunge(user)
     if user is None:
@@ -88,10 +85,11 @@ _DONE = "confirm"
 _SSO_DONE = "confirm_sso"          # the provider said yes; a code is still to come (D-287)
 
 
-def grant(response, user, kind: str = _DONE) -> None:
-    """Mark this browser as freshly confirmed for `user`, for 10 minutes."""
+def grant(response, user, kind: str = _DONE, *, own: bool = False) -> None:
+    """Mark this browser as freshly confirmed for `user`, for 10 minutes. `own`:
+    a code from their own second step was part of it."""
     now = int(time.time())
-    token = authn.jwt_encode({"typ": kind, "sub": user.id, "ver": user.token_version,
+    token = authn.jwt_encode({"typ": kind, "own": bool(own), "sub": user.id, "ver": user.token_version,
                               "iat": now, "exp": now + TTL})
     # Sent only where it is needed: the Account pages, and the admin's Users
     # page, where deleting another account needs it too (SPEC-13 §3.6).
@@ -109,6 +107,11 @@ def is_fresh(request, user) -> bool:
     """Has this browser confirmed as `user` in the last 10 minutes? Bound to
     the user and to their current `token_version`."""
     return _claims(request, user, _DONE) is not None
+
+
+def used_own_step(request, user) -> bool:
+    """Is this confirmation fresh, and did it take a code from their own app?"""
+    return (_claims(request, user, _DONE) or {}).get("own") is True
 
 
 def _claims(request, user, kind: str) -> dict | None:
@@ -220,7 +223,7 @@ def confirm_submit(request: Request, next: str = Form("/account"),
         if not hmac.compare_digest(username.strip().encode(), user.username.encode()):
             return _page(request, user, next, "That isn't your username.", 400)
     resp = RedirectResponse(safe_next(next), status_code=303)
-    grant(resp, user)
+    grant(resp, user, own=own)
     return resp
 
 

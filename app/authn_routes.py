@@ -268,7 +268,8 @@ def _mfa_required_response(status: int = 403) -> JSONResponse:
 _REFUSED = {403: {"model": SignInRefused,
                   "description": "No tokens: password sign-in is off on this address, "
                                  "the account is waiting to be deleted "
-                                 "(`deletion_pending`), or a second step is needed "
+                                 "(`deletion_pending`), or a second step is needed, "
+                                 "or a password of their own, chosen in the browser "
                                  "(`mfa_required`)."}}
 
 
@@ -357,6 +358,10 @@ def api_login(body: LoginBody, request: Request, session: Session = Depends(get_
     if not second_step.passes(session, user, False):
         # Their own second step (D-287), said only once the password was right.
         return _mfa_required_response()
+    if authn.must_choose_password(user):
+        # SPEC-17 §4.2. The same flag, because the way on is the same: the browser.
+        return JSONResponse({"detail": "choose your own password first: sign in on the web",
+                             "mfa_required": True}, status_code=403)
     from datetime import datetime, timezone
     user.last_login_at = datetime.now(timezone.utc)
     session.commit()
@@ -482,15 +487,16 @@ def api_set_email(body: EmailBody, request: Request, user: User = Depends(authn.
     the web (/account/email): a local account must give its current password
     (a hijacked session must not be able to redirect resets). First-party only.
     Removing it is allowed (D-220); `reset_note` then says what that means."""
-    user = session.get(User, user.id)
     from app import second_step
+    proven = second_step.proven_session(session, user, user.passed_second_step)
+    user = session.get(User, user.id)
     problem = second_step.reauthenticate(request, session, user, body.current_password, body.code)
     if problem:
         # "current password is incorrect", or with a second step on, one answer
         # for either being wrong (D-287).
         return JSONResponse({"detail": problem[0].lower() + problem[1:]},
                             status_code=429 if problem == second_step.TOO_MANY else 403)
-    error = authn.set_user_email(session, user, body.email)
+    error = authn.set_user_email(session, user, body.email, actor=user, proven=proven)
     if error:
         status = 409 if "already used" in error else 400
         return JSONResponse({"detail": error}, status_code=status)

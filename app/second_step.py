@@ -36,7 +36,7 @@ from urllib.parse import quote, urlencode
 from sqlalchemy import or_, update
 
 from app import secretbox
-from app.auth import RateLimiter, client_ip
+from app.auth import Backoff, RateLimiter, client_ip
 from app.config import settings
 from app.models import (AccountEvent, MfaRecoveryCode, OAuthGrant, PersonalApiToken,
                         RefreshToken, ServerSetting, User, UserMfa)
@@ -46,6 +46,7 @@ log = logging.getLogger("rundere.second_step")
 RECOVERY_CODES = 10
 LINK_EMAILED = 3600                # seconds an emailed setup link works
 LINK_HANDED = 24 * 3600            # …and one an admin hands over in person
+EMAIL_DOUBT = 90 * 86400           # how long an address set with only a password is doubted
 
 
 def _now() -> datetime:
@@ -106,8 +107,17 @@ def passes(session, user: User, passed: bool, *, began=None, waived: bool = Fals
     moment a second step was last required stays ended, even after the
     requirement is lifted. `waived`: a personal token an admin chose to keep."""
     user.passed_second_step = bool(passed)
-    if passed or waived or _off():
+    if _off():
         return True
+    needed = required(session)
+    # A step that a password alone may have set up counts for nothing here,
+    # whatever was made with it, until an admin says it's them (§3.1).
+    if needed and doubt(session, user) == STEP_DOUBT:
+        return False
+    if passed:
+        return True
+    if waived:
+        return not (needed and doubt(session, user))
     values = _values(session)
     if settings.mfa_required or values.get(_REQUIRED) == "1":
         return False
@@ -115,6 +125,83 @@ def passes(session, user: User, passed: bool, *, began=None, waived: bool = Fals
     if began is not None and since and int(_epoch(began)) <= since:
         return False
     return not enrolled(session, user)
+
+
+# --------------------------------------------------------------------------- is it really them (§3.1)
+# Until a second step is required, a password alone can change the address its
+# setup link goes to, or set one up first. So both remember how they came about.
+STEP_DOUBT, EMAIL_DOUBTED, PASSWORD_DOUBT = "step", "email", "password"
+
+
+def email_doubted(user) -> bool:
+    at = _epoch(user.email_unproven_at)
+    return at is not None and time.time() - at < EMAIL_DOUBT
+
+
+def proven_session(session, user, passed: bool) -> bool:
+    """Does this session show more than the password? Not by passing a second
+    step that itself was never proven, or a thief's own one would vouch for them."""
+    if not passed:
+        return False
+    row = _row(session, user)
+    return row is None or row.confirmed_at is None or bool(row.proven)
+
+
+def doubt(session, user) -> str:
+    """Why this account needs an admin's word where a second step is required:
+    its step, or the address its setup link would go to. "" when it doesn't."""
+    row = session.query(UserMfa.proven).filter(
+        UserMfa.user_id == user.id, UserMfa.confirmed_at.isnot(None)).first()
+    if row is not None:
+        return "" if row.proven else STEP_DOUBT
+    return EMAIL_DOUBTED if link_reaches(user) and email_doubted(user) else ""
+
+
+def held(session, user) -> str:
+    return doubt(session, user) if required(session) else ""
+
+
+def admin_may_know_password(user) -> bool:
+    """An admin chose this password, or may have (D-211, §4.2). An account
+    nobody has signed in to holds nothing yet; behind a proxy that isn't
+    recorded, so there it doesn't count."""
+    if not user.password_chosen_by or user.auth_source != "local":
+        return False
+    return user.last_login_at is not None or settings.auth_proxy_header_trust
+
+
+def waiting(session) -> list[dict]:
+    """The accounts that need an admin, now or once a second step is required:
+    {user, email, why}."""
+    out = []
+    for user in session.query(User).filter(User.is_active.is_(True)).order_by(User.username):
+        why = doubt(session, user)
+        if not why and not enrolled(session, user) and not link_reaches(user) \
+                and admin_may_know_password(user):
+            why = PASSWORD_DOUBT              # nobody but the operator could hand them a link
+        if why:
+            out.append({"user": user, "why": why})
+    return out
+
+
+def vouch(session, user, *, actor: User | None) -> bool:
+    """An admin (or the operator) says the address and the step are this
+    person's. The caller has checked the admin can't sign in as them."""
+    if not doubt(session, user):
+        return False
+    _trust(session, user)
+    audit(session, user, "mfa_confirmed", actor)
+    session.commit()
+    _mail(user, "Your Run·dere sign-in was confirmed",
+          "Someone who looks after this server confirmed that this email address, and any "
+          "second step you have set up, are yours.")
+    return True
+
+
+def _trust(session, user) -> None:
+    user.email_unproven_at = None
+    session.query(UserMfa).filter_by(user_id=user.id).update(
+        {UserMfa.proven: UserMfa.confirmed_at.isnot(None)}, synchronize_session=False)
 
 
 def notice_due(session) -> bool:
@@ -192,6 +279,7 @@ def turn_on(session, admin: User, *, keep_tokens: bool = False) -> None:
             {PersonalApiToken.mfa_waived: True}, synchronize_session=False)
     _end_open(session, keep_tokens=keep_tokens)
     _put(session, _REQUIRED, "1", admin)
+    _trust(session, admin)             # they just used theirs, so they are never locked out
     audit(session, admin, "mfa_required_on", admin, "API tokens kept" if keep_tokens else "")
     session.commit()
     _tell_admins(session, f"{admin.username} turned on “Require a second step”. "
@@ -248,6 +336,9 @@ def startup(session) -> None:
                              detail="TX_MFA_REQUIRED"))
     session.commit()
     log.warning("TX_MFA_REQUIRED is now %s", state)
+    if settings.mfa_required and (n := len(waiting(session))):
+        log.warning("%d account(s) need an admin before they can sign in: see Users › Sign-in "
+                    "security, or `python -m app.cli mfa-confirm <username>`", n)
     _tell_admins(session, f"TX_MFA_REQUIRED was turned {state} by whoever runs the server.")
 
 
@@ -355,28 +446,82 @@ def verify(session, user, code: str) -> bool:
     return spent
 
 
-# Wrong codes count with wrong passwords, per account and per address (§4).
+# Wrong codes, apart from wrong passwords: nobody reaches a code without the
+# password, so a stranger can't use up someone's tries (§4).
+#
+# They are counted for each browser or address, not only for the account:
+# otherwise a password thief who guesses would lock the person out. A browser
+# that gave a right code before has a count of its own, whatever address it
+# comes from. An address can be changed (or made up, on a server with no proxy
+# in front), so the account as a whole has a ceiling too, for browsers we don't
+# know. A recovery code gets past both: at 80 random bits it can't be guessed.
 _counting = threading.Lock()
-TOO_MANY = "Too many attempts. Wait a few minutes and try again."
+_codes = Backoff(settings.login_rate_limit)
+_codes_all = Backoff(settings.login_rate_limit * 5)
+_passwords = RateLimiter(settings.login_rate_limit, settings.login_rate_window_seconds)
+TOO_MANY = "Too many attempts. Wait a while and try again, or use a recovery code."
+KNOWN_COOKIE, _KNOWN_TYP, _KNOWN_TTL = "rundere_known_browser", "known_browser", 365 * 86400
 
 
-def attempt(request, session, user, check) -> bool | None:
-    """Run `check` as one sign-in attempt: True, False, or None when there have
-    been too many. It is counted before it runs and taken back if it was right,
-    so parallel guesses can't get past the limit."""
-    from app.authn_routes import _login_by_ip, _login_by_user
-    counters = ((_login_by_ip, client_ip(request)), (_login_by_user, user.username.lower()))
+def _known_browser(request, user) -> str | None:
+    from app import authn
+    claims = authn.jwt_decode(request.cookies.get(KNOWN_COOKIE, "") or "")
+    if not claims or claims.get("typ") != _KNOWN_TYP or claims.get("sub") != user.id:
+        return None
+    return str(claims.get("id"))
+
+
+def remember_browser(request, response, user) -> None:
+    """This browser gave a right code. It opens nothing: it only keeps other
+    people's wrong codes from counting against this one."""
+    from app import authn
+    now = int(time.time())
+    token = authn.jwt_encode({"typ": _KNOWN_TYP, "sub": user.id, "iat": now,
+                              "id": _known_browser(request, user) or secrets.token_hex(8),
+                              "exp": now + _KNOWN_TTL})
+    response.set_cookie(KNOWN_COOKIE, token, max_age=_KNOWN_TTL, httponly=True,
+                        secure=settings.auth_cookie_secure, samesite="lax", path="/")
+
+
+def try_code(request, session, user, code: str) -> bool | None:
+    """`verify`, counted: True, False, or None when there have been too many. A
+    try counts before it is checked and is taken back if it was right, so
+    parallel guesses can't get past the limit."""
+    if re.fullmatch(r"[A-Z2-7]{16}", _clean(code)):
+        return verify(session, user, code)
+    known = _known_browser(request, user)
+    counts = [(_codes, f"{user.id} {known or client_ip(request)}")]
+    if known is None:
+        counts.append((_codes_all, user.id))
     with _counting:
-        if any(limiter.blocked(key) for limiter, key in counters):
+        if any(limit.blocked(key) for limit, key in counts):
             return None
-        for limiter, key in counters:
-            limiter.record(key)
-    ok = bool(check())
-    if ok:
+        reached = [limit.record(key) for limit, key in counts]
+    if verify(session, user, code):
         with _counting:
-            for limiter, key in counters:
-                limiter.forgive(key)
-    return ok
+            _codes.reset(counts[0][1])
+            if known is None:
+                _codes_all.take_back(user.id)
+        return True
+    if any(reached):
+        _tell_guessing(session, user)
+    return False
+
+
+def _tell_guessing(session, user) -> None:
+    """Whoever guesses codes has the password already, so the person should know.
+    One email a day at most; every time the limit is reached is logged."""
+    told = session.query(AccountEvent.id).filter(
+        AccountEvent.user_id == user.id, AccountEvent.action == "mfa_codes_blocked",
+        AccountEvent.detail == "emailed", AccountEvent.at > _now() - timedelta(days=1)).first()
+    mail = told is None and link_reaches(user)
+    audit(session, user, "mfa_codes_blocked", None, "emailed" if mail else "")
+    session.commit()
+    if mail:
+        _mail(user, "Someone is guessing codes for your Run·dere account",
+              "Someone gave the right password and then too many wrong codes. They didn't get "
+              "in, and have to wait before trying again. Unless it was you, your password is "
+              "known to someone: change it now.")
 
 
 def reauthenticate(request, session, user, password: str, code: str) -> str:
@@ -386,18 +531,19 @@ def reauthenticate(request, session, user, password: str, code: str) -> str:
     answer doesn't say which of the two was wrong (§4)."""
     from app import authn
     local = user.auth_source == "local"
-
-    def password_ok() -> bool:
-        return not local or authn.verify_password(password, user.password_hash)
     if not enrolled(session, user):
-        return "" if password_ok() else "Current password is incorrect"
-    ok = attempt(request, session, user,
-                 lambda: password_ok() and verify(session, user, code))
-    if ok is None:
-        return TOO_MANY
-    if ok:
-        return ""
-    return ("That password or code is incorrect" if local else "That code is incorrect")
+        ok = not local or authn.verify_password(password, user.password_hash)
+        return "" if ok else "Current password is incorrect"
+    wrong = "That password or code is incorrect" if local else "That code is incorrect"
+    if local:
+        key = f"{user.id} {_known_browser(request, user) or client_ip(request)}"
+        if not _passwords.allow(key):              # counted first, taken back if right
+            return TOO_MANY
+        if not authn.verify_password(password, user.password_hash):
+            return wrong
+        _passwords.forgive(key)
+    ok = try_code(request, session, user, code)
+    return TOO_MANY if ok is None else "" if ok else wrong
 
 
 # --------------------------------------------------------------------------- setting it up
@@ -418,10 +564,12 @@ def begin(session, user) -> dict:
     return {"key": " ".join(key[i:i + 4] for i in range(0, 32, 4)), "svg": svg}
 
 
-def finish(session, user, code: str, *, replacing: bool, link: str | None = None) -> list[str] | None:
+def finish(session, user, code: str, *, replacing: bool, link: str | None = None,
+           proven: bool = False) -> list[str] | None:
     """Turn on the key from `begin` once `code` proves the app holds it; returns
     the recovery codes, or None when the code is wrong. `link`: the one-time
-    setup link this set-up needs, spent in the same statement. Ends every
+    setup link this set-up needs, spent in the same statement. `proven`: without
+    a link, does the session show it's them (§3.1)? A link says so itself. Ends every
     session: the caller starts a new one, which has passed a second step."""
     from app import authn
     row = _row(session, user)
@@ -438,9 +586,11 @@ def finish(session, user, code: str, *, replacing: bool, link: str | None = None
     # Someone half signed in can only ever set up a FIRST second step.
     where.append(UserMfa.confirmed_at.isnot(None) if replacing else UserMfa.confirmed_at.is_(None))
     if link is not None:
-        where += [UserMfa.link_hash == _hash(link), UserMfa.link_expires_at > _now()]
+        where += [UserMfa.link_hash == _hash(link), UserMfa.link_expires_at > _now(),
+                  *_usable_link(session)]
     done = session.execute(update(UserMfa).where(*where).values(
         secret_enc=row.pending_enc, pending_enc=None, confirmed_at=_now(), last_step=step,
+        proven=UserMfa.link_proven if link is not None else proven, link_proven=False,
         link_hash=None, link_expires_at=None).execution_options(
             synchronize_session=False)).rowcount == 1
     if not done:
@@ -506,14 +656,21 @@ def link_reaches(user) -> bool:
 _links = RateLimiter(3, 900)       # setup emails per account, so a sign-in can't flood a mailbox
 
 
-def make_link(session, user, seconds: int) -> str:
+def make_link(session, user, seconds: int, *, proven: bool) -> str:
     """A new one-time setup link's secret; an earlier one stops working. It
-    never replaces the password: /second-step asks for both."""
+    never replaces the password: /second-step asks for both. `proven`: whoever
+    gets it is the person: an admin hands it over, or their address isn't doubted."""
     row = _row_or_new(session, user)
     opaque = secrets.token_urlsafe(32)
     row.link_hash, row.link_expires_at = _hash(opaque), _now() + timedelta(seconds=seconds)
+    row.link_proven = proven
     session.commit()
     return opaque
+
+
+def _usable_link(session) -> list:
+    """Where a second step is required, only a link that shows who opened it."""
+    return [UserMfa.link_proven.is_(True)] if required(session) else []
 
 
 def link_url(base: str, opaque: str) -> str:
@@ -524,13 +681,16 @@ def link_url(base: str, opaque: str) -> str:
 
 def email_link(session, user) -> str:
     """Email the setup link. "sent", "recent" (enough were sent lately),
-    "failed", or "none" when no email reaches this person."""
+    "failed", "none" when no email reaches this person, or "held" when their
+    address may not be theirs and a second step is required (§3.1)."""
     from app.email import send_email
     if not link_reaches(user):
         return "none"
+    if email_doubted(user) and required(session):
+        return "held"
     if not _links.allow(user.id):
         return "recent"
-    opaque = make_link(session, user, LINK_EMAILED)
+    opaque = make_link(session, user, LINK_EMAILED, proven=not email_doubted(user))
     # Never built from the request: whoever has the password could send a false
     # Host header and have this email point at a server of theirs.
     if settings.public_base_url:
@@ -547,11 +707,31 @@ def email_link(session, user) -> str:
     return "sent" if ok else "failed"
 
 
+_reminders = RateLimiter(1, 86400)
+
+
+def remind(session) -> int:
+    """Email those who sign in with a password and have no second step yet. No
+    link in it: that comes when they sign in."""
+    from app.email import send_email
+    n, must = 0, required(session)
+    for user in session.query(User).filter(User.is_active.is_(True), User.auth_source == "local"):
+        if (enrolled(session, user) or not link_reaches(user) or email_doubted(user)
+                or not _reminders.allow(user.id)):
+            continue
+        n += bool(send_email(user.email, "Set up your second step for Run·dere", (
+            f"The account {user.username} has no second step yet. "
+            + ("Your server needs one: sign in as usual and you'll be shown how."
+               if must else "Sign in and set one up under Account.")
+            + " Until then, someone who can read your email could do it instead of you.")))
+    return n
+
+
 def link_waiting(session, user) -> bool:
     """Has this person an unused, unexpired setup link already?"""
     return session.query(UserMfa.id).filter(
         UserMfa.user_id == user.id, UserMfa.link_hash.isnot(None),
-        UserMfa.link_expires_at > _now()).first() is not None
+        UserMfa.link_expires_at > _now(), *_usable_link(session)).first() is not None
 
 
 def link_user(session, opaque: str | None) -> User | None:
@@ -559,31 +739,38 @@ def link_user(session, opaque: str | None) -> User | None:
     if not opaque:
         return None
     row = session.query(UserMfa).filter(UserMfa.link_hash == _hash(opaque[:200]),
-                                        UserMfa.link_expires_at > _now()).one_or_none()
+                                        UserMfa.link_expires_at > _now(),
+                                        *_usable_link(session)).one_or_none()
     return session.get(User, row.user_id) if row is not None else None
 
 
 # --------------------------------------------------------------------------- half signed in
 PENDING_COOKIE, PENDING_TYP = "rundere_second_step", "second_step"
 LINK_COOKIE = "rundere_setup_link"
-CODE, SETUP = "code", "setup"
+CODE, SETUP, PASSWORD = "code", "setup", "password"
 # Five minutes to type a code. Setting up can mean installing an app and
 # finding an email first, so it gets longer; it opens nothing either way.
-_TTL = {CODE: 300, SETUP: 1800}
+_TTL = {CODE: 300, SETUP: 1800, PASSWORD: 1800}
 
 
-def start(session, user, *, fresh: bool = False, turn_on: bool = False):
+def start(session, user, *, fresh: bool = False, turn_on: bool = False, nxt: str = "",
+          sso: dict | None = None, choose_password: bool = False, passed: bool = False):
     """The first step was right: hand over the half-signed-in cookie. Returns
     (purpose, set_cookie). `fresh`: this request just made the account, so
     nobody else can hold its password and no link is needed. `turn_on`: the
     first admin asked for a second step from everyone; it starts once theirs
-    works."""
+    works. `nxt`: the page they were going to, for the setup link to go back to.
+    `sso`: what this SSO sign-in changes on the account once it is complete (§5).
+    `choose_password`: all that is left is a password of their own (§4.2);
+    `passed` says what came before it."""
     from app import authn
-    purpose = CODE if enrolled(session, user) else SETUP
+    purpose = PASSWORD if choose_password else CODE if enrolled(session, user) else SETUP
     now = int(time.time())
     token = authn.jwt_encode({
         "typ": PENDING_TYP, "sub": user.id, "ver": user.token_version, "pu": purpose,
-        "fr": bool(fresh), "on": bool(turn_on), "iat": now, "exp": now + _TTL[purpose]})
+        "fr": bool(fresh), "on": bool(turn_on),
+        "nx": nxt if len(nxt) <= 1500 else "/",        # a cookie holds about 4 kB
+        "sso": sso, "mf": bool(passed), "iat": now, "exp": now + _TTL[purpose]})
 
     def set_cookie(response) -> None:
         response.set_cookie(PENDING_COOKIE, token, max_age=_TTL[purpose], httponly=True,
@@ -601,6 +788,8 @@ def pending(request, session) -> tuple[User, dict] | None:
     user = session.get(User, claims.get("sub"))
     if user is None or not user.is_active or claims.get("ver") != user.token_version:
         return None
+    if claims.get("pu") == PASSWORD:
+        return (user, claims) if authn.must_choose_password(user) else None
     # Set up (or cleared) in the meantime: start again with the password.
     if (claims.get("pu") == CODE) != enrolled(session, user):
         return None

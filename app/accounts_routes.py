@@ -383,11 +383,39 @@ def reset_submit(request: Request, token: str, password: str = Form(...),
 
 
 # --------------------------------------------------------------------------- your account
+# What the account page lists under "Recent changes to how you sign in". Where no
+# email reaches someone, this is how they find out (SPEC-17 §3.1).
+_SIGN_IN_EVENTS = {
+    "account_created": "account created", "email_changed": "email address changed",
+    "email_set": "email address set", "password_changed": "password changed",
+    "password_set": "password set", "password_reset": "password reset",
+    "sso_linked": "single sign-on linked", "mfa_set_up": "second step set up",
+    "mfa_replaced": "second step replaced", "mfa_removed": "second step removed",
+    "mfa_cleared": "second step cleared", "mfa_confirmed": "second step or address confirmed",
+    "mfa_recovery_made": "new recovery codes made", "mfa_recovery_used": "recovery code used",
+    "mfa_link_shown": "setup link handed over",
+    "mfa_codes_blocked": "too many wrong codes, after the right password",
+    "password_sign_in_on": "password sign-in turned on",
+    "password_sign_in_off": "password sign-in turned off"}
+
+
+def _sign_in_log(session: Session, user: User) -> list[dict]:
+    rows = (session.query(AccountEvent)
+            .filter(AccountEvent.user_id == user.id, AccountEvent.action.in_(_SIGN_IN_EVENTS))
+            .order_by(AccountEvent.at.desc()).limit(10).all())
+    return [{"at": e.at, "text": _SIGN_IN_EVENTS[e.action] + (
+                f" to {e.detail}" if e.action == "email_changed" and e.detail else ""),
+             "by": ("you" if e.actor_id == user.id else "an admin" if e.actor_id
+                    else "" if e.action == "mfa_codes_blocked" else "on the server")}
+            for e in rows]
+
+
 def _account_ctx(session: Session, user: User, **extra) -> dict:
     from app import demo, oauth, scope, second_step, support, themes
     return {"u": user,
             # SPEC-17: is my own second step on, and may this page offer it?
             "own_step": second_step.enrolled(session, user),
+            "sign_in_log": _sign_in_log(session, user),
             "step_available": settings.auth_required and not demo.enabled(),
             "smtp": email_configured(), "reset_note": reset_note(user),
             "support_on": scope.support_live(user), "support_until": support.until(user),
@@ -538,14 +566,15 @@ def account_set_email(request: Request, email: str = Form(""),
                       current_password: str = Form(""), code: str = Form(""),
                       user: User = Depends(authn.current_user),
                       session: Session = Depends(get_session)):
+    from app import second_step
+    proven = second_step.proven_session(session, user, user.passed_second_step)
     user = session.get(User, user.id)
     # Reset links go to this address, so changing it is as sensitive as the
     # password itself: a hijacked session must not be able to redirect them.
-    from app import second_step
     problem = second_step.reauthenticate(request, session, user, current_password, code)
     if problem:
         return RedirectResponse(f"/account?err={quote_plus(problem)}", status_code=303)
-    error = authn.set_user_email(session, user, email)
+    error = authn.set_user_email(session, user, email, actor=user, proven=proven)
     if error:
         return RedirectResponse(f"/account?err={quote_plus(error)}", status_code=303)
     return RedirectResponse("/account?msg=Email+saved", status_code=303)
@@ -568,9 +597,7 @@ def account_set_password(request: Request, current_password: str = Form(""),
     problem = second_step.reauthenticate(request, session, user, current_password, code)
     if problem:
         return RedirectResponse(f"/account?err={quote_plus(problem)}", status_code=303)
-    user.password_hash = authn.hash_password(password)
-    authn.end_sessions(session, user)  # sign out every other session…
-    session.commit()
+    authn.set_own_password(session, user, password)   # signs out every other session…
     resp = RedirectResponse("/account?msg=Password+changed", status_code=303)
     # …but keep this one signed in, with what it had passed (D-287).
     authn.set_session_cookie(resp, authn.issue_web_token(user, mfa=passed))
@@ -598,14 +625,15 @@ def email_required_submit(request: Request, email: str = Form(""),
                           session: Session = Depends(get_session)):
     """Save the address. The password is asked again, as on /account/email:
     resets go to this address, so a hijacked session must not be able to set it."""
+    from app import second_step
+    proven = second_step.proven_session(session, user, user.passed_second_step)
     user = session.get(User, user.id)
     dest = _safe_next(next)
     back = f"/account/email-required?next={quote_plus(dest)}"
-    from app import second_step
     problem = second_step.reauthenticate(request, session, user, current_password, code)
     if problem:
         return RedirectResponse(f"{back}&err={quote_plus(problem)}", status_code=303)
-    error = authn.set_user_email(session, user, email)
+    error = authn.set_user_email(session, user, email, actor=user, proven=proven)
     if error:
         return RedirectResponse(f"{back}&err={quote_plus(error)}", status_code=303)
     return RedirectResponse(dest, status_code=303)
@@ -751,7 +779,10 @@ def users_page(request: Request, msg: str = "", err: str = "", link: str = "",
         "steps": steps, "step_required": second_step.required(session),
         "step_forced": settings.mfa_required, "step_problem": secretbox.problem(),
         "step_passed": admin.passed_second_step, "step_counts": second_step.affected(session),
-        "step_mail": {u.id: second_step.link_reaches(u) for u in users},
+        "step_mail": {u.id: second_step.link_reaches(u) and not second_step.email_doubted(u)
+                      for u in users},
+        "step_without": [u for u in users if u.is_active and u.id not in steps],
+        "step_waiting": second_step.waiting(session), "mask": authn.mask_email,
         "users": users, "travelers": _travelers(session), "tmap": tmap,
         "requests": requests,
         "support": {u.id: scope.support_live(u) for u in users},
@@ -796,7 +827,7 @@ def users_create(request: Request, username: str = Form(...), password: str = Fo
     except authn.PlaceholderGuest as e:                      # D-249: promote them first
         return RedirectResponse(f"/users?err={quote_plus(str(e))}", status_code=303)
     authn.create_user(session, username, password, email=email or None,
-                      is_admin=bool(is_admin), traveler_id=tid)
+                      is_admin=bool(is_admin), traveler_id=tid, by=admin)
     return RedirectResponse(f"/users?msg=Created+{username.strip()}", status_code=303)
 
 
@@ -816,10 +847,7 @@ def users_set_password(request: Request, user_id: str, password: str = Form(...)
         return RedirectResponse("/users?err=" + quote_plus(_NO_PASSWORD), status_code=303)
     if (first := _own_change_needs_confirming(request, session, user, admin)) is not None:
         return first
-    user.password_hash = authn.hash_password(password)
-    authn.end_sessions(session, user)
-    _audit(session, user, admin, "password_set")
-    session.commit()
+    authn.set_own_password(session, user, password, "password_set")
     return RedirectResponse(f"/users?msg=Password+set+for+{user.username}", status_code=303)
 
 
@@ -860,7 +888,10 @@ def users_set_email(request: Request, user_id: str, email: str = Form(""),
             status_code=303)
     if (first := _own_change_needs_confirming(request, session, user, admin)) is not None:
         return first
-    error = authn.set_user_email(session, user, email)
+    from app import second_step                 # their own address, so as on /account/email
+    error = authn.set_user_email(
+        session, user, email, actor=admin,
+        proven=second_step.proven_session(session, admin, admin.passed_second_step))
     if error:
         return RedirectResponse(f"/users?err={quote_plus(error)}", status_code=303)
     _audit(session, user, admin, "email_set")

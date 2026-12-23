@@ -10,6 +10,7 @@
                                                       # an account that moved to SSO (D-287)
     python -m app.cli mfa-clear <username>             # D-287: remove a lost second step and
                                                       # sign the account out; prints a setup link
+    python -m app.cli mfa-confirm <username>           # D-287: its address and second step are theirs
     python -m app.cli mfa-link <username>              # D-287: a one-time link to set one up,
                                                       # for someone no email reaches
     python -m app.cli set-email <username> <email>     # blank "" clears it
@@ -141,6 +142,7 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         user = User(username=username, email=_opt(args, "--email"),
                     password_hash=authn.hash_password(pw), auth_source="local",
                     is_admin="--admin" in args, share_with_admins=False,   # D-220
+                    password_chosen_by="other",       # they choose their own (SPEC-17 §4.2)
                     traveler_id=int(traveler_id) if traveler_id else None)
         session.add(user)
         session.commit()
@@ -152,6 +154,14 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
     if user is None:
         print(f"no user {username!r}")
         return 1
+
+    if cmd == "mfa-confirm":
+        from app import second_step
+        if not second_step.vouch(session, user, actor=None):
+            print(f"{username!r} doesn't need confirming")
+            return 1
+        print(f"confirmed: the address and second step of {username!r} are theirs")
+        return 0
 
     if cmd in ("mfa-clear", "mfa-link"):
         # The operator can reach the database anyway; this is the way back in for
@@ -168,7 +178,7 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         elif second_step.enrolled(session, user):
             print(f"{username!r} already has a second step")
             return 1
-        opaque = second_step.make_link(session, user, second_step.LINK_HANDED)
+        opaque = second_step.make_link(session, user, second_step.LINK_HANDED, proven=True)
         second_step.audit(session, user, "mfa_link_shown", None, "cli")
         session.commit()
         base = settings.public_base_url or "http://<this server>"
@@ -181,6 +191,7 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         if pw is None:
             return 1
         user.password_hash = authn.hash_password(pw)
+        user.password_chosen_by = "other"   # they choose their own next (SPEC-17 §4.2)
         if user.auth_source == "oidc":      # the provider may be gone (SPEC-17 §5)
             user.auth_source, user.password_kept = "local", True
         authn.end_sessions(session, user)   # invalidate existing sessions on a reset
@@ -188,14 +199,15 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         session.add(AccountEvent(user_id=user.id, actor_id=None, action="password_set",
                                  detail="cli"))
         session.commit()
-        print(f"password updated for {username!r} (existing sessions signed out)")
+        print(f"password updated for {username!r} (existing sessions signed out); they choose "
+              "their own at the next sign-in")
         return 0
 
     if cmd == "set-email":
         if len(args) < 2:
             print('usage: set-email <username> <email>   (use "" to clear)')
             return 2
-        error = authn.set_user_email(session, user, args[1])
+        error = authn.set_user_email(session, user, args[1], actor=None, proven=True)
         if error:
             print(error)
             return 1
@@ -409,7 +421,7 @@ def main(argv: list[str]) -> int:
                 who = session.get(User, r.user_id).username if r.user_id else "—(open)"
                 print(f"{r.client_name:30} {state:8} user={who:16} last_used={r.last_used_at}")
         elif cmd in ("create-user", "set-password", "set-email", "make-admin", "list-users",
-                     "mfa-clear", "mfa-link", "link-traveler"):
+                     "mfa-clear", "mfa-link", "mfa-confirm", "link-traveler"):
             return _user_cmd(session, cmd, args)
         elif cmd == "delete-account":
             return _delete_account_cmd(session, args)

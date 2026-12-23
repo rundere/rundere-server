@@ -199,6 +199,13 @@
     <p class="why">{% if own_step %}<b>On.</b> Signing in takes your password and a code from your
       phone.{% else %}<b>Off.</b> Turn it on so that a password alone lets nobody in.{% endif %}</p>
     <p><a class="act" href="/account/second-step">{{ "Manage it" if own_step else "Set it up" }}</a></p>
+    {% if sign_in_log %}
+    <details><summary>Recent changes to how you sign in</summary>
+      <ul class="why">{% for e in sign_in_log %}
+        <li>{{ e.at.strftime("%-d %b %Y %H:%M") }}: {{ e.text }}{% if e.by %} ({{ e.by }}){% endif %}</li>{% endfor %}</ul>
+      <p class="why">If one of these wasn't you, change your password and tell whoever runs your
+        server.</p></details>
+    {% endif %}
     {% endif %}
 
     {% if export_available %}

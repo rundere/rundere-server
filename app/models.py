@@ -287,6 +287,16 @@ class User(Base):
     # turning them off again.
     password_kept: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
+    # SPEC-17 §3.1 (D-287): when the person last changed their address from a
+    # sign-in that hadn't passed a second step. A thief with only the password
+    # can do that too, so for 90 days it takes an admin's word before a setup
+    # link goes there. NULL = no such change known.
+    email_unproven_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Who may know the password besides its owner (D-211, SPEC-17 §4.2): NULL =
+    # they chose it; "other" = someone else did, so they choose their own at the
+    # next sign-in; "earlier" = from before 5.3, when nobody wrote it down.
+    password_chosen_by: Mapped[str | None] = mapped_column(String(8))
+
     # Not columns: facts about the credential that resolved this object, set by
     # app/second_step.py `passes`, and whether this request made the account. A
     # copy loaded some other way says no to both.
@@ -311,6 +321,9 @@ class UserMfa(Base):
     last_step: Mapped[int | None] = mapped_column(Integer)
     link_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     link_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Does what set this up show it was the person (§3.1), or only the password?
+    proven: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    link_proven: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class MfaRecoveryCode(Base):

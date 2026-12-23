@@ -140,6 +140,35 @@
         they are, or add a new person to the roster.</p>
 
       <h3 style="margin-top:24px" id="sign-in-security">Sign-in security</h3>
+      {% macro waiting_list() %}
+        {# SPEC-17 §3.1: a password alone may have set these up. #}
+        {% if step_waiting %}
+        <p class="why"><b>{{ step_waiting|length }} account(s) {{ "can't sign in until you've looked at them" if step_required else "will need you before they can sign in" }}.</b>
+          Ask each person, not by a message to the address shown. If it isn't them, clear the second
+          step, then hand them a setup link.</p>
+        <ul class="why" style="padding-left:18px">
+        {% for w in step_waiting %}
+          <li style="margin:8px 0"><b>{{ w.user.username }}</b>{% if w.user.email %} <span class="mono">{{ mask(w.user.email) }}</span>{% endif %}:
+            {% if w.why == "step" %}their second step was set up with only a password.
+            {% elif w.why == "email" %}their address was changed on {{ w.user.email_unproven_at.strftime("%-d %b %Y") }} with only a password.
+            {% else %}no email reaches them, and an admin may know their password. Ask them to change
+              it under Account {{ "on the web" if not step_required else "" }} first; otherwise only the server's command line can help.{% endif %}
+            {% if w.why != "password" and w.user.id != me.id %}
+            <form method="post" action="/users/{{ w.user.id }}/second-step/confirm" style="display:inline">
+              <button class="act tiny" type="submit">This is them</button></form>{% endif %}</li>
+        {% endfor %}
+        </ul>{% endif %}
+      {% endmacro %}
+      {% macro not_yet() %}
+        {% if step_without %}
+        <p class="why"><b>Not set up yet:</b> {% for u in step_without %}{{ u.username }}{% if u.email %} <span class="mono">({{ mask(u.email) }})</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.
+          Until someone has set theirs up, whoever can read their email can do it for them, with
+          their password.</p>
+        {% if smtp %}
+        <form method="post" action="/users/security/remind" style="margin-bottom:8px">
+          <button class="act tiny" type="submit">Email them a reminder</button></form>{% endif %}
+        {% endif %}
+      {% endmacro %}
       {% if step_required %}
         <p class="why"><b>A second step is required.</b> Everyone needs a code from their phone, or
           a sign-in provider known to ask for one.{% if step_counts.kept %} {{ step_counts.kept }}
@@ -148,6 +177,8 @@
         <form method="post" action="/users/security/revoke-tokens">
           <button class="act tiny" type="submit">Revoke those tokens</button></form>
         {% endif %}
+        {{ waiting_list() }}
+        {{ not_yet() }}
         {% if step_forced %}
         <p class="why">Set by <code>TX_MFA_REQUIRED</code>, so it can't be turned off here.</p>
         {% else %}
@@ -164,6 +195,10 @@
         <p class="why">Turning this on signs out everyone who signed in without one, and they set
           it up at their next sign-in. {{ step_counts.people }} active account(s) have none yet;
           {{ step_counts.apps }} app sign-in(s) and connected app(s) will end.</p>
+        {{ waiting_list() }}
+        {{ not_yet() }}
+        <p class="why">Address changes from before version 5.3 weren't recorded. Setup links go to
+          the addresses above, so look through them first.</p>
         <form method="post" action="/users/security/require">
           {% if step_counts.tokens %}
           <label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0"><input type="checkbox" name="end_tokens" value="1" checked style="width:auto">

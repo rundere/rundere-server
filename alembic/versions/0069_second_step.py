@@ -7,6 +7,11 @@
   row. Nothing requires one until an admin turns it on, so an upgrade signs
   nobody out.
 - `personal_api_tokens.mfa_waived`: tokens an admin chose to keep.
+- `users.email_unproven_at` and `user_mfa.proven`/`link_proven` (§3.1): what a
+  password alone may have set up. Nothing is known about earlier changes.
+- `users.password_chosen_by` (§4.2): "earlier" for every password whose owner
+  the records can't show chose it. That limits what admins can do to the
+  account; it changes nothing about signing in.
 - `users.password_kept` (§5). No account's password is turned off here: that
   happens at its next SSO sign-in.
 
@@ -29,8 +34,43 @@ FLAGS = (("refresh_tokens", "mfa"), ("oauth_codes", "mfa"), ("oauth_grants", "mf
          ("users", "password_kept"))
 
 
+def _who_chose_the_passwords(bind) -> None:
+    """Mark the passwords an admin may know. Two things show that the owner chose
+    it: a reset link used since anyone else last set it, or being the admin who
+    set the server up. Sign-ups and own changes were never written down, so
+    they are marked too; the next own change or reset clears it."""
+    meta = sa.MetaData()
+    users = sa.Table("users", meta, autoload_with=bind)
+    resets = sa.Table("password_reset_tokens", meta, autoload_with=bind)
+    events = sa.Table("account_events", meta, autoload_with=bind)
+    own, other = {}, {}
+    for uid, at in bind.execute(sa.select(resets.c.user_id, resets.c.used_at)
+                                .where(resets.c.used_at.isnot(None))):
+        own[uid] = max(at, own.get(uid, at))
+    for uid, actor, at in bind.execute(
+            sa.select(events.c.user_id, events.c.actor_id, events.c.at)
+            .where(events.c.action == "password_set", events.c.user_id.isnot(None))):
+        by = own if actor == uid else other
+        by[uid] = max(at, by.get(uid, at))
+    first = bind.execute(sa.select(users.c.id, users.c.is_admin)
+                         .order_by(users.c.created_at).limit(1)).first()
+    if first is not None and first.is_admin and first.id not in other:
+        own.setdefault(first.id, None)
+    for (uid,) in bind.execute(sa.select(users.c.id).where(
+            users.c.password_hash.isnot(None))).all():
+        if uid in own and (uid not in other or own[uid] > other[uid]):
+            continue
+        bind.execute(users.update().where(users.c.id == uid).values(password_chosen_by="earlier"))
+
+
 def upgrade() -> None:
     insp = sa.inspect(op.get_bind())
+    columns = {c["name"] for c in insp.get_columns("users")}
+    if "email_unproven_at" not in columns:
+        op.add_column("users", sa.Column("email_unproven_at", sa.DateTime(timezone=True)))
+    if "password_chosen_by" not in columns:          # once: later runs know better
+        op.add_column("users", sa.Column("password_chosen_by", sa.String(8)))
+        _who_chose_the_passwords(op.get_bind())
     for table, column in FLAGS:
         if column not in {c["name"] for c in insp.get_columns(table)}:
             op.add_column(table, sa.Column(column, sa.Boolean(), nullable=False,
@@ -46,6 +86,8 @@ def upgrade() -> None:
             sa.Column("last_step", sa.Integer()),
             sa.Column("link_hash", sa.String(64)),
             sa.Column("link_expires_at", sa.DateTime(timezone=True)),
+            sa.Column("proven", sa.Boolean(), nullable=False, server_default=sa.false()),
+            sa.Column("link_proven", sa.Boolean(), nullable=False, server_default=sa.false()),
         )
         op.create_index("ix_user_mfa_user_id", "user_mfa", ["user_id"], unique=True)
         op.create_index("ix_user_mfa_link_hash", "user_mfa", ["link_hash"])
@@ -67,3 +109,6 @@ def downgrade() -> None:
     for table, column in FLAGS:
         with op.batch_alter_table(table) as batch:
             batch.drop_column(column)
+    with op.batch_alter_table("users") as batch:
+        batch.drop_column("password_chosen_by")
+        batch.drop_column("email_unproven_at")

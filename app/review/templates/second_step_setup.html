@@ -11,7 +11,13 @@
     key (<code>TX_SECRETS_KEYS</code>) isn't set up.</div>
   {% elif not link_ok %}
     {# A password alone mustn't be enough to get here first (§4). #}
-    {% if emailed %}
+    {% if held %}
+    <p class="sub">To check it's really you, this takes a one-time link too. Your email address was
+      changed not long ago with only a password, so we don't send it there. <b>Ask an admin of this
+      server</b> to confirm it's you, then sign in again, or for a setup link to open in this
+      browser.</p>
+    <div class="links"><a href="/second-step/link">Paste the link</a></div>
+    {% elif emailed %}
     <p class="sub">To check it's really you, we've emailed you a link. Open it
       <b>in this browser</b> to go on. It works for an hour.</p>
     <form method="post" action="/second-step/setup/link">

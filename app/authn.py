@@ -32,7 +32,7 @@ from fastapi import Request
 from sqlalchemy import func
 
 from app.config import settings
-from app.models import PasswordResetToken, RefreshToken, TravelerIdentity, User
+from app.models import AccountEvent, PasswordResetToken, RefreshToken, TravelerIdentity, User
 
 # A process-stable fallback key so dev/first-run works before TX_JWT_SECRET is
 # set. Prod MUST set the secret (else tokens die on every restart).
@@ -107,7 +107,7 @@ def jwt_decode(token: str) -> dict | None:
         return None
     expected = hmac.new(_secret().encode(), f"{header}.{payload}".encode(),
                         hashlib.sha256).digest()
-    if not hmac.compare_digest(_b64u(expected), sig):
+    if not hmac.compare_digest(_b64u(expected).encode(), sig.encode("utf-8", "replace")):
         return None
     try:
         claims = json.loads(_b64u_dec(payload))
@@ -349,6 +349,25 @@ def provision_oidc_user(session, *, sub: str, username: str, email: str | None =
     """Find-or-provision the User for an OIDC subject (Phase 1b, D-118). Matches
     on external_subject `oidc:<sub>` (or a same-named local account being adopted
     by SSO). Returns None if the user is unknown and auto-create is off."""
+    user = find_oidc_user(session, sub=sub, username=username)
+    if user is not None:
+        return link_oidc_user(session, user, sub=sub, email=email, is_admin=is_admin)
+    if not settings.oidc_auto_create:
+        return None
+    # Signed themselves up via SSO: private (D-220), and asked at first
+    # sign-in whether to opt in to sharing with admins (4.1).
+    user = User(username=username, email=email, auth_source="oidc",
+                external_subject=f"oidc:{sub}", is_admin=is_admin, sharing_prompt=True,
+                share_with_admins=False)
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    user.just_created = True
+    return user
+
+
+def find_oidc_user(session, *, sub: str, username: str) -> User | None:
+    """The account an SSO sign-in is for. Changes nothing."""
     subject = f"oidc:{sub}"
     # Subject first: once linked, the IdP subject is the identity (YONDER-143).
     # Only then fall back to adopting a same-named account — and never one that
@@ -359,24 +378,25 @@ def provision_oidc_user(session, *, sub: str, username: str, email: str | None =
         user = session.query(User).filter_by(username=username).one_or_none()
         if user is not None and (user.external_subject or "").startswith("oidc:"):
             raise SSOLinkConflict(username)
-    if user is None:
-        if not settings.oidc_auto_create:
-            return None
-        # Signed themselves up via SSO: private (D-220), and asked at first
-        # sign-in whether to opt in to sharing with admins (4.1).
-        user = User(username=username, email=email, auth_source="oidc",
-                    external_subject=subject, is_admin=is_admin, sharing_prompt=True,
-                    share_with_admins=False)
-        session.add(user)
-        session.commit()
-        session.refresh(user)
-        user.just_created = True
-        return user
+    return user
+
+
+def link_oidc_user(session, user: User, *, sub: str, email: str | None = None,
+                   is_admin: bool = False) -> User:
+    """What an SSO sign-in changes on an account that was already here. Call it
+    only once that sign-in is complete, any second step included (SPEC-17 §5)."""
+    subject = f"oidc:{sub}"
+    owner = session.query(User).filter_by(external_subject=subject).one_or_none()
+    if ((owner is not None and owner.id != user.id)
+            or (user.external_subject or subject).startswith("oidc:")
+            and user.external_subject not in (None, subject)):
+        raise SSOLinkConflict(user.username)               # linked elsewhere meanwhile
     # Existing account: adopt the SSO subject, fill a missing email, and allow an
     # UP-grade to admin from the mapped group — never an automatic downgrade.
     # A proxy-header link came from the same IdP username, so SSO takes it over.
-    if user.external_subject is None or user.external_subject.startswith("proxy:"):
+    if user.external_subject != subject:
         user.external_subject = subject
+        session.add(AccountEvent(user_id=user.id, actor_id=user.id, action="sso_linked"))
     # SPEC-17 §5 (D-287): this account signs in with SSO now, so the password it
     # had before stops working, on every address: it would go around the
     # provider's second step. Done here, at an SSO sign-in that worked, never by
@@ -385,7 +405,7 @@ def provision_oidc_user(session, *, sub: str, username: str, email: str | None =
     if user.auth_source == "local" and not user.password_kept:
         user.auth_source = "oidc"
     if email and not user.email:
-        user.email = email
+        user.email, user.email_unproven_at = email, None
     if is_admin and not user.is_admin:
         user.is_admin = True
     session.commit()
@@ -404,9 +424,9 @@ def resolve_proxy_user(session, request) -> User | None:
     passed = settings.auth_proxy_mfa_trusted
     user = proxy_account(session, request,
                          create=passed or not second_step.required(session))
-    if user is None or not second_step.passes(session, user, passed):
+    if user is None or must_choose_password(user):
         return None
-    return user
+    return user if second_step.passes(session, user, passed) else None
 
 
 def proxy_account(session, request, *, create: bool = True) -> User | None:
@@ -461,6 +481,18 @@ def set_session_cookie(response, token: str) -> None:
 
 def clear_session_cookie(response) -> None:
     response.delete_cookie(settings.auth_cookie_name, path="/")
+
+
+def web_session_user(session, request) -> User | None:
+    """Who is signed in in this BROWSER: the web session, or the trusted proxy.
+    Never a bearer credential, which would let one token make another (D-287)."""
+    if request.headers.get("authorization"):
+        return None
+    cookie = request.cookies.get(settings.auth_cookie_name)
+    user = user_from_token(session, cookie, kinds=("web",)) if cookie else None
+    if user is None and settings.auth_proxy_header_trust:
+        user = resolve_proxy_user(session, request)
+    return user
 
 
 def current_user_optional(request: "Request") -> "User | None":
@@ -583,15 +615,21 @@ def create_user(session, username: str, password: str | None = None, *,
                 email: str | None = None, is_admin: bool = False,
                 auth_source: str = "local", traveler_id: int | None = None,
                 external_subject: str | None = None,
-                sharing_prompt: bool = False) -> User:
+                sharing_prompt: bool = False, by: User | None = None) -> User:
+    """`by`: the admin making it for someone. They know this password, so the
+    person chooses their own at the first sign-in (SPEC-17 §4.2)."""
     # Every new account starts private, whoever creates it (D-220).
     user = User(username=username.strip(), email=(email or "").strip() or None,
                 password_hash=hash_password(password) if password else None,
                 is_admin=is_admin, auth_source=auth_source,
                 traveler_id=traveler_id, external_subject=external_subject,
                 sharing_prompt=sharing_prompt, share_with_admins=False)
+    user.password_chosen_by = "other" if by is not None and password else None
     session.add(user)
     session.commit()
+    if by is not None:
+        session.add(AccountEvent(user_id=user.id, actor_id=by.id, action="account_created"))
+        session.commit()
     session.refresh(user)
     return user
 
@@ -625,10 +663,15 @@ def needs_email(user) -> bool:
     return not (demo.enabled() and user.username == settings.demo_username.strip())
 
 
-def set_user_email(session, user: User, email: str | None) -> str | None:
+def set_user_email(session, user: User, email: str | None, *, actor: User | None,
+                   proven: bool) -> str | None:
     """Set (or clear, with an empty value) a user's email. Returns an error
     message instead of saving when it's malformed or already taken. A local
-    account can change its address but not remove it (D-220)."""
+    account can change its address but not remove it (D-220).
+
+    Resets and setup links go to this address, so a change is written down and
+    the OLD address is told (SPEC-17 §3.1, D-287). `proven`: more than the
+    password shows it was the person, or the operator did it."""
     email = (email or "").strip() or None
     if email is None and user.auth_source == "local":
         return "Your account needs an email address for password resets: change it, don't remove it."
@@ -637,9 +680,53 @@ def set_user_email(session, user: User, email: str | None) -> str | None:
             return problem
         if email_in_use(session, email, exclude_id=user.id):
             return "That email is already used by another account."
+    old = user.email
+    if email == old:
+        return None
     user.email = email
+    user.email_unproven_at = None if proven else _now()
+    session.add(AccountEvent(user_id=user.id, actor_id=actor.id if actor else None,
+                             action="email_changed", detail=mask_email(email)))
     session.commit()
+    if old:
+        from app.email import send_email
+        send_email(old, "Your Run·dere email address was changed",
+                   f"The email address of the account {user.username} was "
+                   f"{'changed' if email else 'removed'}. Password resets no longer come to "
+                   "this address.\n\nIf this wasn't you, someone may know your password. Tell "
+                   "whoever runs your server now: they can put your address back and sign "
+                   "everyone out of the account.")
     return None
+
+
+def must_choose_password(user: User) -> bool:
+    """Someone else chose this password, so its owner chooses their own before
+    anything opens (SPEC-17 §4.2). Only where it is what signs them in."""
+    return user.password_chosen_by == "other" and user.auth_source == "local"
+
+
+def mask_email(email: str | None) -> str | None:
+    """`m…@e….test`: enough to recognise your own, not enough to learn one."""
+    name, _, host = (email or "").partition("@")
+    first, _, rest = host.rpartition(".")
+    return f"{name[:1]}…@{first[:1]}….{rest}" if host else None
+
+
+def set_own_password(session, user: User, password: str, action: str = "password_changed") -> None:
+    """The person chose a new password. Nobody else knows it now (D-211), and
+    every session ends. Commits, and tells them."""
+    if not verify_password(password, user.password_hash):
+        user.password_chosen_by = None        # the same one again is still known
+    user.password_hash = hash_password(password)
+    end_sessions(session, user)
+    session.add(AccountEvent(user_id=user.id, actor_id=user.id, action=action))
+    session.commit()
+    if user.email:
+        from app.email import send_email
+        send_email(user.email, "Your Run·dere password was changed",
+                   f"The password of the account {user.username} was changed, and every device "
+                   "was signed out.\n\nIf this wasn't you, reset it from the sign-in page and "
+                   "tell whoever runs your server.")
 
 
 class PlaceholderGuest(ValueError):
@@ -719,8 +806,6 @@ def consume_reset_token(session, opaque: str, new_password: str) -> User | None:
     user = session.get(User, row.user_id)
     if user is None or user.auth_source != "local":
         return None
-    user.password_hash = hash_password(new_password)
-    end_sessions(session, user)
     row.used_at = _now()
-    session.commit()
+    set_own_password(session, user, new_password, "password_reset")
     return user
