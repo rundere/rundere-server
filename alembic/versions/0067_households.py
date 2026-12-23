@@ -55,7 +55,8 @@ def upgrade() -> None:
             _when("cancelled_at"),
             _when("created_at", nullable=False),
             _when("expires_at", nullable=False),
-            sa.UniqueConstraint("household_id", "typed", name="uq_household_invite"),
+            sa.UniqueConstraint("household_id", "typed", "created_by",
+                                name="uq_household_invite"),
         )
         for col in ("household_id", "created_by", "user_id", "expires_at"):
             op.create_index(f"ix_household_invites_{col}", "household_invites", [col])

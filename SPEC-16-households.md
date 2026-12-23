@@ -37,7 +37,10 @@ Families already plan together by being on the same trips. Two things are missin
   A name on a booking or typed as a guest never puts a member on a trip; ticking them does
   (§4). A manager can't remove or demote another manager, but any manager can close the
   household. An account leaves one household before it joins another. A manager never learns
-  whether the person they invite has an account (§6).
+  whether the person they invite has an account (§6). In review, only the capture's owner sees
+  their household, and only a member's shown name is compared. Each manager who invites someone
+  has a row of their own, so a "no" outlasts any one of them. When a manager's account is deleted
+  and no other manager can act, the longest-standing member who can takes over.
 
 This replaces the idea of a workspace that owns its members' data, which would have
 rewritten ownership on every personal table.
@@ -70,7 +73,9 @@ another server uses a linked trip (SPEC-14).
     (which adds people you already travel with, D-270), and not a guest typed by name. In
     review a member is listed under Who flew, unticked, with a note when the booking names them,
     and joins the trip when ticked. Once
-    you are on a trip together, D-270 applies as for anyone.
+    you are on a trip together, D-270 applies as for anyone. Only the member's shown name is
+    compared, never their other names, and only the capture's owner sees members there: an
+    admin with support access doesn't (D-211).
 - **Acting for someone.** A manager can open the home, travel, packing and discovery
   profiles of a person without a login, the pages an admin uses today (`?for=`). An
   admin of the server gets no new access.
@@ -161,11 +166,16 @@ shown to anyone outside it.
   - **The manager never learns whether an account exists**, or that someone is in another
     household. As for a trip's share request (D-285): the same row and answer for any text,
     a "no" keeps showing as waiting and outlasts asking again, and nothing is emailed.
+    The server does the same work either way, so the time taken doesn't tell.
     The person sees who asks and the household's name, not who is in it. All managers see
     what was typed. Members don't.
   - **7 days, and 20 at a time** per household, counting cancelled and answered ones. Closing
     a household and starting another resets neither the count nor a "no".
   - **An invitation ends** when its sender stops being a manager, or their account is closed.
+  - **Each manager who asks has their own row**, and the list shows the text once. A "no"
+    stays with every manager who asked, so none of them can ask again by starting another
+    household. When a sender's account is deleted, their rows are cancelled and pass to
+    another manager without the text, so the household can't ask again either.
   - **The link** is `https://<server>/household/join#<code>`: 256 random bits after the `#`,
     shown once and stored as a hash. Opening it uses nothing up. Someone signed in brings the
     code, sees who invites them, and answers. It works for whoever holds it until someone
@@ -178,7 +188,7 @@ shown to anyone outside it.
   account is deleted (D-242), the longest-standing member becomes manager, or the
   household closes if there is none. A managed account never becomes manager this way.
   - A manager whose account is closed or waiting to be deleted doesn't count as another
-    manager, and takes over only when nobody else can.
+    manager: a member who can act takes over beside them. With no such member, they keep it.
   - **A manager can't remove another manager**, or take the role away. Each steps down or
     leaves themself, so neither parent can put the other out. Any manager can close the
     household.
@@ -212,7 +222,7 @@ settles it per region before opening one.
 |---|---|
 | `households` | `id`, `name`, `created_at` |
 | `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `joined_at` |
-| `household_invites` | `household_id`, `created_by`, `typed` (or `code_hash` for a link), `user_id` (the account it matched), `answer`, `cancelled_at`, `created_at`, `expires_at` |
+| `household_invites` | `household_id`, `created_by` (one row per manager who asked), `typed` (or `code_hash` for a link), `user_id` (the account it matched), `answer`, `cancelled_at`, `created_at`, `expires_at` |
 | `traveler_identities` | adds `household_id`: a person without a login who belongs to one |
 | `users` | adds `share_with_household`, off by default |
 | `trip_members` | adds `via_household`: shares to remove when someone leaves |

@@ -1000,7 +1000,8 @@ def _reresolve(session: Session, item: TravelItem) -> None:
 
 def _passenger_context(session: Session, payload: dict, me: int | None = None,
                        owner_id: str | None = None,
-                       item: TravelItem | None = None) -> dict | None:
+                       item: TravelItem | None = None,
+                       viewer_id: str | None = None) -> dict | None:
     """Who-flew choices for a flight, drawn from the configured Travellers — NOT
     free text (owner, 2026-08-05). Each identity is offered as a checkbox,
     pre-checked when it matches a name the document listed; any document name
@@ -1011,11 +1012,14 @@ def _passenger_context(session: Session, payload: dict, me: int | None = None,
     from app.resolving import load_identities, with_picked
     from resolve.identity import match_identity
     # Only the capture owner's people (D-265), not every traveller on the server.
-    identities = load_identities(session, owner_id, scoped=True, household=True)
+    # Who is in their household is for them alone: an admin looking under support
+    # access (D-211) sees what they would for someone in none.
+    own = owner_id is not None and viewer_id == owner_id
+    identities = load_identities(session, owner_id, scoped=True, household=own)
     # A household member is offered, and ticked only once someone ticks them
     # (SPEC-16 §4).
     matching = load_identities(session, owner_id, scoped=True)
-    if item is not None:
+    if item is not None and own:
         matching = with_picked(session, item, matching)
     doc_names = [t.get("raw_name") for t in (payload.get("travelers") or [])
                  if t.get("raw_name")]
@@ -1153,7 +1157,8 @@ def _detail_response(request: Request, session: Session, item: TravelItem,
     ctx = {"i": view, "violations": violations, "saved": saved, "bucket": bucket,
            "approve_refused": approve_refused,
            "pax": _passenger_context(session, view["payload"], default_traveler(session, item),
-                                     item.owner_id, item),
+                                     item.owner_id, item,
+                                     getattr(scope.user_of(request), "id", None)),
            "who": _who_context(session, item, view["payload"]),
            "costs": costs_context(session, item, view["payload"]),
            # Two independent trip pickers (2.1.2): the AdventureLog collection the
