@@ -37,7 +37,10 @@ Families already plan together by being on the same trips. Two things are missin
   A name on a booking or typed as a guest never puts a member on a trip; ticking them does
   (§4). A manager can't remove or demote another manager, but any manager can close the
   household. An account leaves one household before it joins another. A manager never learns
-  whether the person they invite has an account (§6).
+  whether the person they invite has an account (§6). In review, only the capture's owner sees
+  their household, and only a member's shown name is compared. Each manager who invites someone
+  has a row of their own, so a "no" outlasts any one of them. When a manager's account is deleted
+  and no other manager can act, the longest-standing member who can takes over.
 
 This replaces the idea of a workspace that owns its members' data, which would have
 rewritten ownership on every personal table.
