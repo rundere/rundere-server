@@ -20,7 +20,8 @@ plus a weaker content-anchored form always, gives collapse without guessing.
 **Storage:** alternates are resolver-internal. They live in an `item_keys`
 table (`item_id, key, kind`), NOT in the payload schema — no schema change,
 consistent with the A4 outcome. Matching = `SELECT` on incoming keys against
-that table.
+that table, among the same owner's items only (D-270): two people holding one
+booking each have their own.
 
 ## Key grammar
 

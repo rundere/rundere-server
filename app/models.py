@@ -93,8 +93,8 @@ class TravelItem(Base):
     # A5 identity; null until resolution. NOT unique: several rows legitimately
     # share one key over time — a recapture (no_change), an update, a
     # cancellation superseding its confirmation — chained via
-    # revision.prior_item_id (D-13) and kept forever (D-15). Uniqueness of
-    # identity lives in item_keys.key, which maps a key to one owning item.
+    # revision.prior_item_id (D-13) and kept forever (D-15). Identity
+    # lives in item_keys, which maps a key to one item per owner (D-270).
     canonical_key: Mapped[str | None] = mapped_column(String(512), index=True)
     item_type: Mapped[str | None] = mapped_column(String(32), index=True)
     segment_index: Mapped[int | None] = mapped_column(Integer)
@@ -125,9 +125,11 @@ class TravelItem(Base):
 
 
 class ItemKey(Base):
-    """A5 key set: primary + alternates. Matching = lookup on incoming keys."""
+    """A5 key set: primary + alternates. Matching = lookup on incoming keys,
+    within one owner's captures (D-270). The same key may therefore sit on
+    several people's items; per owner, the resolver keeps it on one."""
     __tablename__ = "item_keys"
-    __table_args__ = (UniqueConstraint("key", name="uq_item_keys_key"),)
+    __table_args__ = (Index("uq_item_keys_item_key", "item_id", "key", unique=True),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     item_id: Mapped[str] = mapped_column(
