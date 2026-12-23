@@ -33,7 +33,7 @@ if DEPS:
     from app.config import settings
     from app.db import SessionLocal, engine
     from app.main import app
-    from app.models import AiCall, Base, IngestBatch, TravelItem, User
+    from app.models import AiCall, ApiKey, Base, IngestBatch, TravelItem, User
     from app.processing import process_batch
     from extract.llm import LLMExtractor
 
@@ -64,6 +64,7 @@ if DEPS:
     def _captured(user_id, llm=None) -> str:
         """A plain email captured by `user_id` and processed; returns the item id."""
         with SessionLocal() as s:
+            s.merge(ApiKey(id="x", client_name="test x", key_hash="test-x"))
             b = IngestBatch(api_key_id="x", user_id=user_id, status="received",
                             payload={"capture_channel": "email",
                                      "raw_message_base64": _email()})

@@ -16,7 +16,7 @@ except ImportError:
 
 if DEPS:
     from app.db import SessionLocal, engine
-    from app.models import Base, IngestBatch, TravelItem
+    from app.models import ApiKey, Base, IngestBatch, TravelItem
     from app.processing import process_pending
     Base.metadata.create_all(engine)
 
@@ -48,6 +48,7 @@ def _skip_or(fn):
 def test_ical_batch_becomes_travel_item():
     def run():
         with SessionLocal() as s:
+            s.merge(ApiKey(id="k1", client_name="test k1", key_hash="test-k1"))
             b = IngestBatch(api_key_id="k1", payload={
                 "capture_channel": "gmail", "message_id": "m-1", "thread_id": "t-1",
                 "raw_message_base64": _email_b64(ical_text=INVITE),
@@ -76,6 +77,7 @@ def test_ical_batch_becomes_travel_item():
 def test_unparseable_batch_gets_review_placeholder():
     def run():
         with SessionLocal() as s:
+            s.merge(ApiKey(id="k1", client_name="test k1", key_hash="test-k1"))
             b = IngestBatch(api_key_id="k1", payload={
                 "capture_channel": "gmail", "message_id": "m-2",
                 "raw_message_base64": _email_b64(html="<p>opaque booking</p>")})

@@ -25,8 +25,8 @@ if DEPS:
     from app.config import settings
     from app.db import SessionLocal, engine
     from app.main import app
-    from app.models import (AccountEvent, Base, JournalEntry, TravelerIdentity,
-                            TravelItem, Trip, TripTraveler, User)
+    from app.models import (AccountEvent, Base, JournalEntry, PasswordResetToken,
+                            RefreshToken, TravelerIdentity, TravelItem, Trip, TripTraveler, User)
 
     Base.metadata.create_all(engine)
     settings.auth_cookie_secure = False
@@ -67,6 +67,8 @@ if DEPS:
         s.query(JournalEntry).filter_by(body="as-her-diary").delete()
         uids = [u.id for u in s.query(User).filter(User.username.like("as-%")).all()]
         s.query(AccountEvent).filter(AccountEvent.user_id.in_(uids)).delete(synchronize_session=False)
+        for model in (RefreshToken, PasswordResetToken):
+            s.query(model).filter(model.user_id.in_(uids)).delete(synchronize_session=False)
         s.query(User).filter(User.id.in_(uids)).delete(synchronize_session=False)
         s.query(TravelerIdentity).filter(TravelerIdentity.display_name.like("AS %")).delete(
             synchronize_session=False)

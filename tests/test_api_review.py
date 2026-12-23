@@ -446,10 +446,12 @@ if DEPS:
         """YONDER-113: Alice's run extracts only her own (and open) batches and
         resolves only her own (and open) items — never Bob's."""
         from app import processing, resolving, scope
-        from app.models import IngestBatch
+        from app.models import ApiKey, Artifact, IngestBatch
         from app.review.routes import _run_extract_resolve
         with SessionLocal() as s:
+            s.merge(ApiKey(id="k", client_name="test k", key_hash="test-k"))
             for uid in (w["alice"], w["bob"]):
+                s.merge(Artifact(sha256=f"rv57-{uid}"))
                 s.add(IngestBatch(user_id=uid, status="received", payload={"subject": "RV57"},
                                   artifact_sha256=f"rv57-{uid}", api_key_id="k"))
             s.get(TravelItem, w["bob_item"]).status = {"extract": "ok", "resolve": "pending"}
@@ -476,9 +478,12 @@ if DEPS:
         """YONDER-139: Alice's Reprocess resets and rebuilds only her own
         captures. Bob's unlogged (approved!) item and his batch survive."""
         from app import scope
-        from app.models import IngestBatch
+        from app.models import ApiKey, Artifact, IngestBatch
         from app.review import routes
         with SessionLocal() as s:
+            s.merge(ApiKey(id="k", client_name="test k", key_hash="test-k"))
+            s.merge(Artifact(sha256="rv139-a"))
+            s.merge(Artifact(sha256="rv139-b"))
             ba = IngestBatch(user_id=w["alice"], status="extracted", payload={"subject": "a"},
                              artifact_sha256="rv139-a", api_key_id="k")
             bb = IngestBatch(user_id=w["bob"], status="extracted", payload={"subject": "b"},
@@ -519,6 +524,8 @@ if DEPS:
                 assert s.get(IngestBatch, bb_id).status == "extracted"
         finally:
             with SessionLocal() as s:
+                s.query(TravelItem).filter(TravelItem.batch_id.in_([ba_id, bb_id])).update(
+                    {"batch_id": None}, synchronize_session=False)
                 s.query(IngestBatch).filter(IngestBatch.artifact_sha256.like("rv139-%")).delete(
                     synchronize_session=False)
                 s.commit()

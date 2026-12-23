@@ -18,8 +18,8 @@ try:
     from app.config import settings
     from app.db import SessionLocal, engine
     from app.main import app
-    from app.models import (AccountEvent, Base, IngestBatch, JournalEntry, TravelItem, Trip,
-                            TripActivity, User)
+    from app.models import (AccountEvent, ApiKey, Base, IngestBatch, JournalEntry, PasswordResetToken,
+                            RefreshToken, TravelItem, Trip, TripActivity, User)
     Base.metadata.create_all(engine)
     settings.auth_cookie_secure = False
     client = TestClient(app)
@@ -37,6 +37,8 @@ def _wipe(s):
     s.query(IngestBatch).filter(IngestBatch.api_key_id == "k-sa").delete(synchronize_session=False)
     s.query(JournalEntry).filter(JournalEntry.body.like("sa-%")).delete(synchronize_session=False)
     s.query(AccountEvent).filter(AccountEvent.user_id.in_(uids)).delete(synchronize_session=False)
+    for model in (RefreshToken, PasswordResetToken):
+        s.query(model).filter(model.user_id.in_(uids)).delete(synchronize_session=False)
     s.query(User).filter(User.id.in_(uids)).delete(synchronize_session=False)
     s.commit()
 
@@ -58,6 +60,7 @@ def world(monkeypatch):
         act = TripActivity(trip_id=trip.id, type="note", starts_at="",
                            values={"title": "SA note"})
         cap = TravelItem(owner_id=sis.id, canonical_key="sa:cap", source={}, status={})
+        s.merge(ApiKey(id="k-sa", client_name="test k-sa", key_hash="test-k-sa"))
         batch = IngestBatch(api_key_id="k-sa", user_id=sis.id, payload={}, status="received")
         note = JournalEntry(owner_id=sis.id, entry_date="2031-05-14", body="sa-her-diary",
                             source="web")
