@@ -201,6 +201,7 @@ ISSUERS = {
     "deletion_routes.delete_submit": KEEPS,
     "oidc_routes.oidc_callback": IDP, "oidc_routes.oidc_login": NOT_ONE,
     "confirm.grant": NOT_ONE, "confirm.confirm_sso": NOT_ONE,
+    "household_routes.household_link": NOT_ONE,       # joining takes a session of your own
     "oauth_routes.authorize_page": OAUTH, "oauth_routes.authorize_decide": OAUTH,
     "oauth_routes._issue_code": OAUTH, "oauth.create_code": OAUTH,
     "oauth.exchange_code": STORED, "oauth.issue_access": STORED, "oauth._token_response": STORED,
@@ -488,6 +489,38 @@ def test_signing_in_with_a_code_or_a_recovery_code_each_once(mail):
     _enrol(_user("st-ben"))
     c, r = _sign_in_code("st-ben", codes[1])
     assert r.status_code == 401 and not _inside(c)
+
+
+def test_a_household_link_is_no_way_round_the_second_step():
+    from app import household_routes, households
+    from app.models import Household, HouseholdInvite, HouseholdMember
+    ana, ben = _user("st-ana"), _user("st-ben")
+    with SessionLocal() as s:
+        households.create(s, s.get(User, ana), "St home")
+        code = households.make_link(s, s.get(User, ana))
+    try:
+        _require()
+        c = _browser()
+        _password(c, "st-ben")                       # half signed in
+        for browser in (c, _signed_in(ben, mfa=False)):
+            r = browser.post(household_routes.PAGE + "/claim", data={"code": code})
+            assert r.status_code in (303, 401, 403)
+            assert not r.headers.get("location", "").startswith(household_routes.PAGE)
+        with SessionLocal() as s:
+            assert s.get(HouseholdMember, ben) is None
+            assert s.query(HouseholdInvite).filter_by(user_id=ben).count() == 0
+        r = _signed_in(ben, mfa=True).post(household_routes.PAGE + "/claim",
+                                           data={"code": code})
+        assert r.status_code == 303
+        with SessionLocal() as s:
+            assert s.query(HouseholdInvite).filter_by(user_id=ben).count() == 1
+    finally:
+        with SessionLocal() as s:
+            home = s.get(HouseholdMember, ana).household_id
+            s.query(HouseholdInvite).filter_by(household_id=home).delete()
+            s.query(HouseholdMember).filter_by(household_id=home).delete()
+            s.query(Household).filter_by(id=home).delete()
+            s.commit()
 
 
 @pytest.mark.parametrize("off_site", ["https://evil.example/x", "//evil.example",

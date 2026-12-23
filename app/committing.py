@@ -1502,7 +1502,7 @@ def commit_pending(session: Session, adventurelog=None, airtrail=None, *,
                         airtrail=airtrail if external else None)
         clients_for = lambda _owner: fixed      # noqa: E731
     refs: dict[int, tuple] = {}                 # per Clients: (airports, airlines)
-    from app.resolving import identities_for_owner
+    from app.resolving import identities_for_owner, with_picked
     people: dict = {} if identities is None else {None: identities}
 
     def references(c) -> tuple:
@@ -1540,7 +1540,8 @@ def commit_pending(session: Session, adventurelog=None, airtrail=None, *,
         c = clients_for(item.owner_id)
         airports, airlines = references(c)
         env = commit_item(session, item, c.adventurelog, c.airtrail,
-                          identities=identities_for_owner(session, people, item.owner_id),
+                          identities=with_picked(session, item, identities_for_owner(
+                              session, people, item.owner_id)),
                           airports=airports,
                           airlines=airlines, dry_run=dry_run, external=c.external,
                           self_uid=c.airtrail_user_id)

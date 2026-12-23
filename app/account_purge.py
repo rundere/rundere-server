@@ -85,6 +85,9 @@ _STEPS: dict[str, str] = {
     # profiles and the traveller
     "traveler_identities": "traveller", "home_profiles": "traveller",
     "packing_profiles": "traveller", "discovery_profiles": "traveller",
+    # the household
+    "households": "household", "household_members": "household",
+    "household_invites": "household",
     # sign-in rows
     "refresh_tokens": "sign_in", "password_reset_tokens": "sign_in",
     "oauth_codes": "sign_in", "oauth_grants": "sign_in", "personal_api_tokens": "sign_in",
@@ -215,6 +218,7 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
     _captures(session, uid, res)
     _traveller(session, tid, doomed_guests, res)
     _owned_travellers(session, uid, res)
+    _household(session, uid, res)
     _sign_in(session, uid, res)
     _unlink(session, uid, res, by_admin)
 
@@ -460,6 +464,13 @@ def _owned_travellers(session: Session, uid: str, res: Result) -> None:
         session.delete(row)
         res.add("traveler_identities", 1)
     session.flush()
+
+
+# --- the household (SPEC-16 §6) ---------------------------------------------------------
+def _household(session: Session, uid: str, res: Result) -> None:
+    from app import households
+    for table, n in households.account_deleted(session, uid).items():
+        res.add(table, n)
 
 
 # --- sign-in rows (§1.2) ---------------------------------------------------------------
