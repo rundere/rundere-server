@@ -6,6 +6,12 @@
     python -m app.cli list-keys
     python -m app.cli create-user <username> [--admin] [--password PW]  # 4.0 auth
     python -m app.cli set-password <username> [--password PW]
+                                                      # also turns password sign-in back on for
+                                                      # an account that moved to SSO (D-287)
+    python -m app.cli mfa-clear <username>             # D-287: remove a lost second step and
+                                                      # sign the account out; prints a setup link
+    python -m app.cli mfa-link <username>              # D-287: a one-time link to set one up,
+                                                      # for someone no email reaches
     python -m app.cli set-email <username> <email>     # blank "" clears it
     python -m app.cli make-admin <username> [--revoke [--force]]
                                                       # D-242: --revoke refuses to remove the
@@ -147,11 +153,36 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         print(f"no user {username!r}")
         return 1
 
+    if cmd in ("mfa-clear", "mfa-link"):
+        # The operator can reach the database anyway; this is the way back in for
+        # the last admin (SPEC-17 §4.1). It never replaces the password.
+        from app import second_step
+        from app.config import settings
+        if cmd == "mfa-clear":
+            if not second_step.clear(session, user, actor=None):
+                print(f"{username!r} has no second step")
+                return 1
+            print(f"second step removed for {username!r} (existing sessions signed out)")
+            if not second_step.required(session):
+                return 0
+        elif second_step.enrolled(session, user):
+            print(f"{username!r} already has a second step")
+            return 1
+        opaque = second_step.make_link(session, user, second_step.LINK_HANDED)
+        second_step.audit(session, user, "mfa_link_shown", None, "cli")
+        session.commit()
+        base = settings.public_base_url or "http://<this server>"
+        print("one-time link to set up a new one, for 24 hours; it still takes the password:\n  "
+              + second_step.link_url(base, opaque))
+        return 0
+
     if cmd == "set-password":
         pw = _read_password(_opt(args, "--password"))
         if pw is None:
             return 1
         user.password_hash = authn.hash_password(pw)
+        if user.auth_source == "oidc":      # the provider may be gone (SPEC-17 §5)
+            user.auth_source, user.password_kept = "local", True
         authn.end_sessions(session, user)   # invalidate existing sessions on a reset
         from app.models import AccountEvent   # audit: the operator, via the CLI
         session.add(AccountEvent(user_id=user.id, actor_id=None, action="password_set",
@@ -378,7 +409,7 @@ def main(argv: list[str]) -> int:
                 who = session.get(User, r.user_id).username if r.user_id else "—(open)"
                 print(f"{r.client_name:30} {state:8} user={who:16} last_used={r.last_used_at}")
         elif cmd in ("create-user", "set-password", "set-email", "make-admin", "list-users",
-                     "link-traveler"):
+                     "mfa-clear", "mfa-link", "link-traveler"):
             return _user_cmd(session, cmd, args)
         elif cmd == "delete-account":
             return _delete_account_cmd(session, args)
@@ -503,9 +534,9 @@ def main(argv: list[str]) -> int:
             for name in integrations.deprecated_env():
                 print(f"  deprecated: {name} is still set (SPEC-8 D-150)")
         elif cmd == "secrets-rotate":
-            from app import integrations, secretbox
+            from app import integrations, second_step, secretbox
             try:
-                n = integrations.rotate(session)
+                n = integrations.rotate(session) + second_step.rotate(session)
             except (integrations.ConnectionProblem, secretbox.SecretError) as err:
                 print(f"secrets-rotate: {err}")
                 return 1

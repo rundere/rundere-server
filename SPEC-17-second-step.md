@@ -1,6 +1,7 @@
 # SPEC-17 — A second step at sign-in (MFA)
 
-Status: **agreed in outline with the owner 2026-12-23. Nothing here is built.**
+Status: **agreed in outline with the owner 2026-12-23; built for 5.3.** What the build
+settled is marked *(build)*.
 Release: **5.3**, before managed accounts (SPEC-16 §4.1).
 
 ## 1. Why
@@ -36,6 +37,14 @@ They resist phishing, but belong to one address, and a home server often has two
 - **Personal API tokens** act without a person there, so they can't ask for a code. The page
   counts those made without a second step. They are revoked too, unless the admin
   unticks that. Making one always needs a session that passed the second step.
+  *(build)* The ones kept are marked at that moment, so a token made later never is, and
+  can be revoked from the same page. A person who sets up their own second step ends their
+  own older tokens with their other sessions, except those kept here.
+- *(build)* **What was ended stays ended**, even if the requirement is lifted later.
+- *(build)* **`TX_MFA_REQUIRED`** does the same at the first start with it on, API tokens
+  included, and is logged. The server refuses to start with it on and no encryption key.
+- *(build)* On a **new server** the requirement starts once the first admin's own second
+  step works, so stopping halfway locks nobody out.
 - **No exception by address or network.** The host name and a forwarded address come from
   the request, so a rule based on them could be talked around.
 - **Turning it off** needs a fresh confirmation with a code. Each change is logged, and
@@ -52,6 +61,14 @@ They resist phishing, but belong to one address, and a home server often has two
   one-time link sent to the account's email. If the server can't send email, or the account
   has no address, an admin hands the person the link; the link doesn't replace the
   password. A new account sets it up as part of being created.
+- *(build)* **The link** works once, for an hour by email and 24 hours handed over. Its
+  secret follows a `#`, which browsers don't send, so it reaches no log. At most three are
+  emailed in 15 minutes. The email says that someone has the password. Someone turning it
+  on by choice opens an emailed link too, where email reaches them. An admin is only ever
+  shown a link for someone no email reaches.
+- *(build)* Setting up can mean installing an app, so its signed cookie lasts 30 minutes,
+  not five. It opens nothing but these pages. Whoever is half signed in can only set up a
+  first second step, never replace one.
 - **Signing in:** the password, then a page for the code. Between the two there is no
   session, only a five-minute signed cookie good for nothing else.
 - **A code works once.** Wrong codes are limited per account and per address, together with
@@ -69,7 +86,8 @@ They resist phishing, but belong to one address, and a home server often has two
   emailed to the person, who sets it up again with an emailed link. It gives the admin no
   way in: they still can't set or see that person's password (D-211).
 - A **household manager** can do the same for an account they manage (D-286), never another.
-- The **last admin** uses the command line on the server: `rundere mfa-clear <username>`.
+- The **last admin** uses the command line on the server:
+  `python -m app.cli mfa-clear <username>`. `mfa-link <username>` prints a setup link.
 
 ## 5. Identity providers
 
@@ -77,6 +95,9 @@ They resist phishing, but belong to one address, and a home server often has two
   the provider's token says one was used (`amr`). Many don't say, so an admin can state
   "This provider requires a second step" (`TX_OIDC_MFA_TRUSTED=true`). Otherwise Run·dere
   asks for its own as well. It never assumes.
+  *(build)* The values are those of RFC 8176 §2. `mfa` counts, and so does `pwd` together
+  with `otp`, `hwk` or `sc`. Nothing else does: not one method alone, not `sms` or `mca`,
+  not a value the RFC doesn't list, and not `amr` as text instead of a list.
 - **A trusted proxy header:** the same, with `TX_AUTH_PROXY_MFA_TRUSTED`.
 - **An address that requires SSO** refuses the apps' password sign-in too, from 5.3.
   `TX_OIDC_FORCE_API_LOGIN` becomes **on** by default; it was off only until the apps could
@@ -85,6 +106,11 @@ They resist phishing, but belong to one address, and a home server often has two
   had before. An admin can turn passwords back on for that account, in case the provider is
   lost. This applies whether or not a second step is required, and the upgrade never
   removes the only way in: an account keeps its password until its next SSO sign-in.
+  *(build)* A password an admin turned back on stays on through later SSO sign-ins. The
+  operator can do it with `python -m app.cli set-password`. A reset link sent before the
+  account moved stops working.
+- *(build)* **Confirming it's you with SSO** (SPEC-13 §3.2) counts when the provider's token
+  shows a second step, or takes the person's own code after the round trip.
 
 ## 6. Every way in
 
@@ -108,7 +134,9 @@ second step on follows the same table when the server doesn't require one.
 ## 7. Data
 
 `user_mfa`: `user_id` (unique), `secret_enc`, `confirmed_at`, `last_step` (so a code works
-once). `mfa_recovery_codes`: `user_id`, `code_hash`, `used_at`. Web sessions, refresh
+once), and *(build)* `pending_enc` (a key being set up; the old one works until it is proven)
+and `link_hash`, `link_expires_at` (the setup link). *(build)* `users.password_kept` and
+`personal_api_tokens.mfa_waived` record an admin's choices in §5 and §3. `mfa_recovery_codes`: `user_id`, `code_hash`, `used_at`. Web sessions, refresh
 tokens, grants and personal tokens record whether a second step was passed. Never exported
 (SPEC-13 §2), never logged, removed with the account. One small new dependency draws the
 QR code.

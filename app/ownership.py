@@ -94,6 +94,10 @@ _ENTRIES: tuple[Entry, ...] = (
     Entry("oauth_codes", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id")),
     Entry("oauth_grants", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id")),
     Entry("personal_api_tokens", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id")),
+    Entry("user_mfa", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id"),
+          export_note="the authenticator key (SPEC-17)",
+          deletion_note="ciphertext included (D-151)"),
+    Entry("mfa_recovery_codes", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id")),
     Entry("api_keys", ACCOUNT, EXPORT_NEVER, CONDITIONAL, _u("user_id"),
           deletion_note="deleted; a key that a batch of another owner still points at is "
                         "revoked and unlinked instead"),

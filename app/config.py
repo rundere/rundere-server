@@ -177,6 +177,13 @@ class Settings(BaseSettings):
     # unless this is turned on. Admins always create accounts from Administer →
     # Users regardless.
     auth_registration_open: bool = False
+    # SPEC-17 (D-287): everyone needs a second step at sign-in. True here can't be
+    # turned off in the app; unset, an admin decides under Users › Sign-in
+    # security. Needs a secrets key: start-up refuses to run without one.
+    mfa_required: bool = False
+    # The trusted proxy in front asks for a second step itself (SPEC-17 §5).
+    # Off: Run·dere asks for its own after the proxy's sign-in.
+    auth_proxy_mfa_trusted: bool = False
     password_reset_ttl_seconds: int = 3600          # reset-link validity (1 hour)
     # Password sign-in throttle (YONDER-293): failed attempts allowed per client
     # address AND per username in the window, web and API alike; then 429 until
@@ -268,6 +275,10 @@ class Settings(BaseSettings):
     oidc_username_claim: str = "preferred_username"
     oidc_auto_create: bool = True            # provision a User on first SSO login
     oidc_admin_group: str = ""               # a `groups` claim value that grants admin (optional)
+    # "This provider requires a second step" (SPEC-17 §5), for a provider whose
+    # tokens don't say so (`amr`). Off: Run·dere asks for its own when a second
+    # step is needed and the token doesn't say one was used.
+    oidc_mfa_trusted: bool = False
     # Per-hostname SSO (YONDER-164). Comma-separated host names, matched exactly
     # against the request's Host. Listing hosts also makes the OIDC callback URL
     # follow the host the user came in on (leave TX_OIDC_REDIRECT_URL empty).
@@ -278,10 +289,10 @@ class Settings(BaseSettings):
     # still works when the IdP is down.
     oidc_hosts: str = ""
     oidc_force_hosts: str = ""
-    # Also refuse the app's password sign-in (/api/v1/auth/login) on forced
-    # hosts. Off by default: the iOS app signs in with a password until it
-    # can use SSO (YONDER-104), so turning this on locks it out away from home.
-    oidc_force_api_login: bool = False
+    # Also refuse the apps' password sign-in (/api/v1/auth/login) on forced
+    # hosts. On since 5.3 (SPEC-17 §5, D-287, amending D-194): both apps sign in
+    # through the browser, so a password there would only go around the provider.
+    oidc_force_api_login: bool = True
 
     # Yonder as an OAuth 2.1 authorization server (YONDER-107) — for the
     # claude.ai connector and other OAuth clients. Yonder always issues these

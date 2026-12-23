@@ -163,6 +163,13 @@ def login_form(request: Request, next: str = "/", error: str | None = None,
     if authn.resolve_user(session, request) is not None:
         return RedirectResponse(_safe_next(next), status_code=303)
     from app import oidc
+    if settings.auth_proxy_header_trust:
+        # The trusted proxy says who this is, but not that a second step was
+        # used, and one is needed (D-287): its header is the first step.
+        user = authn.proxy_account(session, request)
+        if user is not None:
+            from app.second_step_routes import sign_in
+            return sign_in(request, session, user, next)
     forced = oidc.forced_on(request)
     # SSO-only host (YONDER-164): straight to the IdP. After a failed attempt
     # (error set) show the page instead, with just a retry, so it can't loop.
@@ -209,12 +216,8 @@ def login_submit(request: Request, username: str = Form(...), password: str = Fo
             request, "login.html",
             {"next": _safe_next(next), "error": "Incorrect username or password.",
              "username": username, **_login_options(request)}, status_code=401)
-    from datetime import datetime, timezone
-    user.last_login_at = datetime.now(timezone.utc)
-    session.commit()
-    resp = RedirectResponse(_safe_next(next), status_code=303)
-    authn.set_session_cookie(resp, authn.issue_web_token(user))
-    return resp
+    from app.second_step_routes import sign_in
+    return sign_in(request, session, user, next)
 
 
 @router.post("/logout")
@@ -225,6 +228,8 @@ def logout(request: Request):
     resp = RedirectResponse("/login", status_code=303)
     authn.clear_session_cookie(resp)
     confirm.clear(resp)
+    from app import second_step
+    second_step.clear_cookies(resp)
     return resp
 
 
@@ -244,6 +249,9 @@ class SignInRefused(BaseModel):
     `<server>/account/delete`, where the person can cancel or export."""
     detail: str
     deletion_pending: bool = False
+    # D-287: a second step is needed, so a password alone gets no tokens. The app
+    # signs in through the browser instead.
+    mfa_required: bool = False
 
 
 def _deletion_pending_response() -> JSONResponse:
@@ -252,10 +260,16 @@ def _deletion_pending_response() -> JSONResponse:
                         status_code=403)
 
 
+def _mfa_required_response(status: int = 403) -> JSONResponse:
+    from app import oauth
+    return JSONResponse({"detail": oauth.MFA_REQUIRED, "mfa_required": True}, status_code=status)
+
+
 _REFUSED = {403: {"model": SignInRefused,
-                  "description": "No tokens: password sign-in is off on this address, or "
+                  "description": "No tokens: password sign-in is off on this address, "
                                  "the account is waiting to be deleted "
-                                 "(`deletion_pending`)."}}
+                                 "(`deletion_pending`), or a second step is needed "
+                                 "(`mfa_required`)."}}
 
 
 class AuthMethodsOut(BaseModel):
@@ -272,6 +286,9 @@ class AuthMethodsOut(BaseModel):
     sso_name: str | None = None
     sso_forced: bool = False       # SSO is the only way in on the web here
     registration_open: bool = False
+    # D-287: everyone here needs a second step, so `password` is false and the
+    # app signs in through the browser (`oauth`).
+    mfa_required: bool = False
     server_name: str = "Run·dere"
     # D-198: a read-only demo server. The app shows its banner and hides edit
     # controls (every trip also reports can_edit=false).
@@ -289,7 +306,7 @@ def api_auth_methods(request: Request):
     (_login_options, YONDER-164). The host is the one the request was made to —
     never a forwarded or proxy-supplied identity header. An older server
     answers 404, which the app reads as "password only"."""
-    from app import capabilities, demo, oauth, oidc
+    from app import capabilities, demo, oauth, oidc, second_step
     from app.config import settings
     from app.db import SessionLocal
     if demo.enabled():
@@ -304,7 +321,9 @@ def api_auth_methods(request: Request):
     with SessionLocal() as session:
         clients = {platform: cid if oauth.app_client_ready(session, cid) else None
                    for platform, cid in oauth.APP_CLIENT_PLATFORMS.items()}
-    return {"password": not (settings.oidc_force_api_login and forced),
+        mfa = second_step.required(session)
+    return {"password": not (settings.oidc_force_api_login and forced) and not mfa,
+            "mfa_required": mfa,
             "oauth": True,
             "oauth_client_id": clients["ios"],
             "oauth_clients": clients,
@@ -318,11 +337,13 @@ def api_auth_methods(request: Request):
 
 @router.post("/api/v1/auth/login", response_model=TokenOut, responses=_REFUSED)
 def api_login(body: LoginBody, request: Request, session: Session = Depends(get_session)):
-    from app import oidc
+    from app import oidc, second_step
     from app.config import settings
     if settings.oidc_force_api_login and oidc.forced_on(request):
         return JSONResponse({"detail": "password sign-in is disabled on this address; "
                                        "use single sign-on"}, status_code=403)
+    if second_step.required(session):
+        return _mfa_required_response()
     if login_throttled(request, body.username):
         return JSONResponse({"detail": _TOO_MANY}, status_code=429)
     user = authn.authenticate_local(session, body.username, body.password)
@@ -333,11 +354,15 @@ def api_login(body: LoginBody, request: Request, session: Session = Depends(get_
         # D-242: said only once the password has been verified, so it tells a
         # stranger nothing about which accounts are pending.
         return _deletion_pending_response()
+    if not second_step.passes(session, user, False):
+        # Their own second step (D-287), said only once the password was right.
+        return _mfa_required_response()
     from datetime import datetime, timezone
     user.last_login_at = datetime.now(timezone.utc)
     session.commit()
-    refresh = authn.create_refresh_token(session, user, request.headers.get("user-agent"))
-    return {"access": authn.issue_access_token(user), "refresh": refresh,
+    refresh = authn.create_refresh_token(session, user, request.headers.get("user-agent"),
+                                         mfa=False)
+    return {"access": authn.issue_access_token(user, mfa=False), "refresh": refresh,
             "token_type": "bearer", "expires_in": _access_ttl(), "user": _user_public(user)}
 
 
@@ -349,9 +374,13 @@ def api_refresh(body: RefreshBody, request: Request, session: Session = Depends(
             # D-242: the holder of a refresh token of a locked account learns why
             # it stopped working. Still no tokens.
             return _deletion_pending_response()
+        if authn.refresh_needs_second_step(session, body.refresh):
+            return _mfa_required_response(401)
         return JSONResponse({"detail": "invalid or expired refresh token"}, status_code=401)
-    refresh = authn.create_refresh_token(session, user, request.headers.get("user-agent"))
-    return {"access": authn.issue_access_token(user), "refresh": refresh,
+    passed = user.passed_second_step                 # copied, never upgraded (D-287)
+    refresh = authn.create_refresh_token(session, user, request.headers.get("user-agent"),
+                                         mfa=passed)
+    return {"access": authn.issue_access_token(user, mfa=passed), "refresh": refresh,
             "token_type": "bearer", "expires_in": _access_ttl(), "user": _user_public(user)}
 
 
@@ -428,6 +457,7 @@ class SharingBody(BaseModel):
 class EmailBody(BaseModel):
     email: str = ""                     # empty clears it
     current_password: str = ""          # required for local accounts
+    code: str = ""                      # required when you have a second step (D-287)
 
 
 @router.put("/api/v1/auth/me/sharing", response_model=UserOut)
@@ -446,16 +476,20 @@ def api_set_sharing(body: SharingBody, user: User = Depends(authn.first_party_us
 
 
 @router.put("/api/v1/auth/me/email", response_model=UserOut)
-def api_set_email(body: EmailBody, user: User = Depends(authn.first_party_user),
+def api_set_email(body: EmailBody, request: Request, user: User = Depends(authn.first_party_user),
                   session: Session = Depends(get_session)):
     """Set, change or clear your email — where password-reset links go. As on
     the web (/account/email): a local account must give its current password
     (a hijacked session must not be able to redirect resets). First-party only.
     Removing it is allowed (D-220); `reset_note` then says what that means."""
     user = session.get(User, user.id)
-    if user.auth_source == "local" and not authn.verify_password(
-            body.current_password, user.password_hash):
-        return JSONResponse({"detail": "current password is incorrect"}, status_code=403)
+    from app import second_step
+    problem = second_step.reauthenticate(request, session, user, body.current_password, body.code)
+    if problem:
+        # "current password is incorrect", or with a second step on, one answer
+        # for either being wrong (D-287).
+        return JSONResponse({"detail": problem[0].lower() + problem[1:]},
+                            status_code=429 if problem == second_step.TOO_MANY else 403)
     error = authn.set_user_email(session, user, body.email)
     if error:
         status = 409 if "already used" in error else 400

@@ -25,7 +25,7 @@
             <td class="mono">{{ u.auth_source }}</td>
             <td>{{ tmap[u.traveler_id].display_name if u.traveler_id in tmap else "—" }}</td>
             <td>{{ "admin" if u.is_admin else "user" }}{% if u.id == me.id %} (you){% endif %}</td>
-            <td>{{ "active" if u.is_active else "inactive" }}{% if u.deletion_due_at %}<div class="mono">locked; deleted on {{ u.deletion_due_at.strftime("%-d %b %Y") }}</div>{% endif %}</td>
+            <td>{{ "active" if u.is_active else "inactive" }}{% if u.id in steps %}<div class="mono">second step on</div>{% endif %}{% if u.deletion_due_at %}<div class="mono">locked; deleted on {{ u.deletion_due_at.strftime("%-d %b %Y") }}</div>{% endif %}</td>
             <td>{% if support.get(u.id) %}<span title="They let admins view their trips and Inbox, read-only (D-211)">on</span>{% else %}<span title="Admins see only what they're invited into">off</span>{% endif %}</td>
           </tr>
           <tr><td colspan="6" style="padding-top:0">
@@ -48,8 +48,26 @@
                 <button class="act tiny" type="submit">{{ "Revoke admin" if u.is_admin else "Make admin" }}</button></form>
               <form method="post" action="/users/{{ u.id }}/active" style="display:inline">
                 <button class="act tiny" type="submit">{{ "Deactivate" if u.is_active else "Activate" }}</button></form>
+              {% if u.auth_source == "local" %}
               <form method="post" action="/users/{{ u.id }}/reset-link" style="display:inline">
                 <button class="act tiny" type="submit">{{ "Email reset link" if u.id != me.id else "Reset link" }}</button></form>
+              {% endif %}
+              {# SPEC-17 §4.1: a lost phone. Neither gives the admin a way in. #}
+              {% if u.id != me.id and u.id in steps %}
+              <form method="post" action="/users/{{ u.id }}/second-step/clear" style="display:inline">
+                <button class="act tiny" type="submit" title="For a lost phone. Signs them out; their password still stands.">Clear second step</button></form>
+              {% elif u.id != me.id and step_required and not step_mail[u.id] %}
+              <form method="post" action="/users/{{ u.id }}/second-step/link" style="display:inline">
+                <button class="act tiny" type="submit" title="No email reaches them, so hand them the link">Second-step setup link</button></form>
+              {% endif %}
+              {# SPEC-17 §5: an account that moved to SSO keeps its old password, turned off. #}
+              {% if u.auth_source == "oidc" and u.password_hash %}
+              <form method="post" action="/users/{{ u.id }}/password-sign-in" style="display:inline">
+                <button class="act tiny" type="submit" title="In case the sign-in provider is lost">Turn password sign-in back on</button></form>
+              {% elif u.password_kept %}
+              <form method="post" action="/users/{{ u.id }}/password-sign-in" style="display:inline">
+                <button class="act tiny" type="submit">Turn password sign-in off</button></form>
+              {% endif %}
             </div>
             {% if deletion_available and u.id != me.id %}
             {% if u.deletion_due_at %}
@@ -120,6 +138,39 @@
       </form>
       <p class="why" style="margin-top:12px">Each account maps to one traveller — pick who
         they are, or add a new person to the roster.</p>
+
+      <h3 style="margin-top:24px" id="sign-in-security">Sign-in security</h3>
+      {% if step_required %}
+        <p class="why"><b>A second step is required.</b> Everyone needs a code from their phone, or
+          a sign-in provider known to ask for one.{% if step_counts.kept %} {{ step_counts.kept }}
+          API token(s) made without one were kept.{% endif %}</p>
+        {% if step_counts.kept %}
+        <form method="post" action="/users/security/revoke-tokens">
+          <button class="act tiny" type="submit">Revoke those tokens</button></form>
+        {% endif %}
+        {% if step_forced %}
+        <p class="why">Set by <code>TX_MFA_REQUIRED</code>, so it can't be turned off here.</p>
+        {% else %}
+        <form method="post" action="/users/security/stop" style="margin-top:8px">
+          <button class="act tiny danger" type="submit">Stop requiring it</button></form>
+        <p class="why" style="margin-top:8px">You'll be asked to confirm it's you, with a code.</p>
+        {% endif %}
+      {% elif step_problem %}
+        <p class="why">A second step can't be required yet: {{ step_problem }}</p>
+      {% elif not step_passed %}
+        <p class="why">You can require a second step from everyone. Set up
+          <a href="/account/second-step">your own</a> first.</p>
+      {% else %}
+        <p class="why">Turning this on signs out everyone who signed in without one, and they set
+          it up at their next sign-in. {{ step_counts.people }} active account(s) have none yet;
+          {{ step_counts.apps }} app sign-in(s) and connected app(s) will end.</p>
+        <form method="post" action="/users/security/require">
+          {% if step_counts.tokens %}
+          <label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0"><input type="checkbox" name="end_tokens" value="1" checked style="width:auto">
+            <span>Also revoke {{ step_counts.tokens }} API token(s) made without one</span></label>
+          {% else %}<input type="hidden" name="end_tokens" value="1">{% endif %}
+          <button class="act primary" type="submit">Require a second step</button></form>
+      {% endif %}
 
       <h3 style="margin-top:24px">Email delivery</h3>
       <p class="why">Status, a connection check and the email-forward inbox are on <a href="/settings/mail">Server mail</a>.</p>

@@ -119,24 +119,28 @@ def jwt_decode(token: str) -> dict | None:
     return claims
 
 
-def _token(user: User, typ: str, ttl: int) -> str:
+# `mfa` (D-287): did this sign-in pass a second step? Every issuer says so
+# explicitly; one that doesn't issues a session that opens nothing where a second
+# step is needed.
+def _token(user: User, typ: str, ttl: int, mfa: bool = False) -> str:
     now = int(time.time())
     return jwt_encode({"sub": user.id, "username": user.username,
                        "adm": bool(user.is_admin), "ver": user.token_version,
-                       "typ": typ, "iat": now, "exp": now + ttl})
+                       "typ": typ, "mfa": bool(mfa), "iat": now, "exp": now + ttl})
 
 
-def issue_access_token(user: User) -> str:
-    return _token(user, "access", settings.jwt_access_ttl_seconds)
+def issue_access_token(user: User, *, mfa: bool = False) -> str:
+    return _token(user, "access", settings.jwt_access_ttl_seconds, mfa)
 
 
-def issue_web_token(user: User) -> str:
+def issue_web_token(user: User, *, mfa: bool = False) -> str:
     # A random id makes each web session's token unique, so signing one out
     # (below) never ends another issued in the same second.
     now = int(time.time())
     return jwt_encode({"sub": user.id, "username": user.username,
                        "adm": bool(user.is_admin), "ver": user.token_version,
-                       "typ": "web", "iat": now, "exp": now + settings.jwt_web_ttl_seconds,
+                       "typ": "web", "mfa": bool(mfa), "iat": now,
+                       "exp": now + settings.jwt_web_ttl_seconds,
                        "jti": secrets.token_urlsafe(12)})
 
 
@@ -204,9 +208,14 @@ def user_from_token(session, token: str, kinds: tuple[str, ...] = ("access", "we
         from app import oauth
         if audiences is not None and claims.get("aud") not in audiences:
             return None
-        if not oauth.grant_allows(session, claims, user):
+        grant = oauth.live_grant(session, claims, user)
+        if grant is None:
             return None
-    return user
+        passed, began = grant.mfa, grant.created_at      # the row decides, not the token
+    else:
+        passed, began = claims.get("mfa") is True, claims.get("iat")
+    from app import second_step
+    return user if second_step.passes(session, user, passed, began=began or 0) else None
 
 
 def user_from_bearer(session, token: str, request=None) -> User | None:
@@ -236,12 +245,13 @@ def _hash_opaque(s: str) -> str:
     return hashlib.sha256(s.encode()).hexdigest()
 
 
-def create_refresh_token(session, user: User, user_agent: str | None = None) -> str:
+def create_refresh_token(session, user: User, user_agent: str | None = None, *,
+                         mfa: bool = False) -> str:
     opaque = "ytr_" + secrets.token_hex(32)
     session.add(RefreshToken(
         user_id=user.id, token_hash=_hash_opaque(opaque),
         expires_at=_now() + timedelta(seconds=settings.jwt_refresh_ttl_seconds),
-        user_agent=(user_agent or "")[:256] or None,
+        user_agent=(user_agent or "")[:256] or None, mfa=bool(mfa),
     ))
     session.commit()
     return opaque
@@ -249,8 +259,9 @@ def create_refresh_token(session, user: User, user_agent: str | None = None) -> 
 
 def consume_refresh_token(session, opaque: str) -> User | None:
     """Validate AND rotate: the presented token is revoked; the caller issues a
-    fresh one. Returns the owning user, or None if invalid/expired/revoked or
-    the user is gone/inactive. Refresh rows carry no token_version: every bump
+    fresh one, copying `user.passed_second_step` (D-287). Returns the owning
+    user, or None if invalid/expired/revoked, the user is gone/inactive, or a
+    second step is needed and this sign-in began without one. Refresh rows carry no token_version: every bump
     goes through end_sessions(), which revokes them."""
     row = session.query(RefreshToken).filter_by(token_hash=_hash_opaque(opaque)).one_or_none()
     if row is None or row.revoked_at is not None:
@@ -260,9 +271,21 @@ def consume_refresh_token(session, opaque: str) -> User | None:
     user = session.get(User, row.user_id)
     if user is None or not user.is_active or deletion_pending(user):   # locked: D-242
         return None
+    from app import second_step
+    if not second_step.passes(session, user, row.mfa, began=row.issued_at):
+        return None
     row.revoked_at = _now()
     session.commit()
     return user
+
+
+def refresh_needs_second_step(session, opaque: str) -> bool:
+    """Is a second step why this refresh token stopped working (D-287)? Only
+    someone holding the token can ask."""
+    from app import second_step
+    row = session.query(RefreshToken).filter_by(token_hash=_hash_opaque(opaque)).one_or_none()
+    user = session.get(User, row.user_id) if row is not None and not row.mfa else None
+    return user is not None and user.is_active and not second_step.passes(session, user, False)
 
 
 def refresh_owner_pending(session, opaque: str) -> bool:
@@ -346,12 +369,20 @@ def provision_oidc_user(session, *, sub: str, username: str, email: str | None =
         session.add(user)
         session.commit()
         session.refresh(user)
+        user.just_created = True
         return user
     # Existing account: adopt the SSO subject, fill a missing email, and allow an
     # UP-grade to admin from the mapped group — never an automatic downgrade.
     # A proxy-header link came from the same IdP username, so SSO takes it over.
     if user.external_subject is None or user.external_subject.startswith("proxy:"):
         user.external_subject = subject
+    # SPEC-17 §5 (D-287): this account signs in with SSO now, so the password it
+    # had before stops working, on every address: it would go around the
+    # provider's second step. Done here, at an SSO sign-in that worked, never by
+    # the upgrade, so nobody loses their only way in. The hash stays: an admin
+    # can turn passwords back on (`password_kept`).
+    if user.auth_source == "local" and not user.password_kept:
+        user.auth_source = "oidc"
     if email and not user.email:
         user.email = email
     if is_admin and not user.is_admin:
@@ -364,7 +395,21 @@ def resolve_proxy_user(session, request) -> User | None:
     """D-113: trust the reverse proxy's identity header (Authentik etc.) and
     auto-provision/link a User. Only reached when auth_proxy_header_trust is on
     — and it must only be enabled where the proxy sets the header and strips any
-    client-supplied copy, or a client could spoof any identity."""
+    client-supplied copy, or a client could spoof any identity.
+
+    Where a second step is needed and an admin hasn't said the proxy asks for
+    one (D-287), the header is only the first step: /login takes it from there."""
+    from app import second_step
+    passed = settings.auth_proxy_mfa_trusted
+    user = proxy_account(session, request,
+                         create=passed or not second_step.required(session))
+    if user is None or not second_step.passes(session, user, passed):
+        return None
+    return user
+
+
+def proxy_account(session, request, *, create: bool = True) -> User | None:
+    """The account the proxy's header names, second step or not."""
     name = _proxy_identity(request)
     if not name:
         return None
@@ -374,11 +419,14 @@ def resolve_proxy_user(session, request) -> User | None:
     user = (session.query(User).filter_by(external_subject=subject).one_or_none()
             or session.query(User).filter_by(username=name).one_or_none())
     if user is None:
+        if not create:
+            return None
         user = User(username=name, auth_source="proxy", external_subject=subject,
                     is_active=True, is_admin=settings.auth_proxy_auto_admin, sharing_prompt=True,
                     share_with_admins=False)                     # private (D-220)
         session.add(user)
         session.commit()
+        user.just_created = True
     # A deactivated account stays out even when the proxy vouches for the name
     # (YONDER-293): every other sign-in path checks is_active too.
     return user if user.is_active else None
@@ -656,7 +704,9 @@ def peek_reset_token(session, opaque: str) -> User | None:
     row = session.query(PasswordResetToken).filter_by(token_hash=_hash_opaque(opaque)).one_or_none()
     if row is None or row.used_at is not None or _now() > _as_aware(row.expires_at):
         return None
-    return session.get(User, row.user_id)
+    user = session.get(User, row.user_id)
+    # Moved to SSO since the link was sent: there is no password to reset (D-287).
+    return user if user is not None and user.auth_source == "local" else None
 
 
 def consume_reset_token(session, opaque: str, new_password: str) -> User | None:
@@ -666,7 +716,7 @@ def consume_reset_token(session, opaque: str, new_password: str) -> User | None:
     if row is None or row.used_at is not None or _now() > _as_aware(row.expires_at):
         return None
     user = session.get(User, row.user_id)
-    if user is None:
+    if user is None or user.auth_source != "local":
         return None
     user.password_hash = hash_password(new_password)
     end_sessions(session, user)

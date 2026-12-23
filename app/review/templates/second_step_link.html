@@ -1,0 +1,14 @@
+{% extends "authcard.html" %}
+{% block title %}Your setup link{% endblock %}
+{% block body %}
+<form class="card" method="post" action="/second-step/link">
+  <div class="brand"><h1><span class="rd-lockup-stacked" role="img" aria-label="Run·dere"></span></h1><span>setup link</span></div>
+  <p class="sub">This shows it's you before a second step is set up. You'll need your password as
+    well. Use the same browser you're signing in with.</p>
+  {% if error %}<div class="err">{{ error }}</div>{% endif %}
+  <label for="setup-link">Setup link</label>
+  <input id="setup-link" name="link" autocomplete="off" spellcheck="false" autocapitalize="none" required>
+  <button type="submit">Continue</button>
+  <div class="links"><a href="/login">Sign in</a></div>
+</form>
+{% endblock %}

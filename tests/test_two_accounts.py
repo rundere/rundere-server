@@ -152,6 +152,8 @@ class Person:
         link = add(m.UserIntegration, user_id=uid, kind="airtrail", enabled=False,
                    base_url=f"https://{name}-flights.example.test")
         token = add(m.PersonalApiToken, user_id=uid, name=f"{k} token", token_hash=f"{k}-pat")
+        add(m.UserMfa, user_id=uid)
+        add(m.MfaRecoveryCode, user_id=uid, code_hash=f"{k}-recovery")
         client = add(m.OAuthClient, id=f"{k}-client", name=f"{k} app", redirect_uris=[],
                      created_by=uid)
         grant = add(m.OAuthGrant, client_id=client.id, user_id=uid,

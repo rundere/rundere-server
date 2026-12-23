@@ -103,6 +103,13 @@ class RateLimiter:
         self._sweep(now)
         self._hits[key_id] = self._recent(key_id, now) + [now]
 
+    def forgive(self, key_id: str) -> None:
+        """Take back the latest hit: an attempt counted before it was checked
+        (so parallel guesses can't outrun the limit) turned out to be right."""
+        hits = self._hits.get(key_id)
+        if hits:
+            hits.pop()
+
 
 def client_ip(request) -> str:
     """The address the nearest proxy saw (the RIGHTMOST X-Forwarded-For hop —

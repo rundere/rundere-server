@@ -1,0 +1,486 @@
+"""The second step at sign-in: its pages (SPEC-17, D-287; app/second_step.py).
+
+- **/second-step**               the code, after the password (or the identity
+                                 provider, or the proxy) was right.
+- **/second-step/setup**         setting one up before anything else opens, where
+                                 it is required. Takes the half-signed-in cookie
+                                 AND the one-time link.
+- **/second-step/link**          where that link lands. The secret is after the
+                                 `#`, so the page's script (or the person) puts it
+                                 in the form.
+- **/account/second-step**       your own: turn it on, replace it, new recovery
+                                 codes, remove it. Web only, behind a fresh
+                                 confirmation (app/confirm.py).
+- **/users/security/…**          an admin requires one from everyone; clears a
+                                 lost one; hands over a setup link.
+
+`sign_in` is the one place a browser session starts, so each way in (password,
+SSO, proxy, first-run setup, registration) gets the same second step.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote, quote_plus
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from sqlalchemy.orm import Session
+
+from app import authn, confirm, secretbox, second_step
+from app.authn_routes import _safe_next
+from app.config import settings
+from app.db import get_session
+from app.models import User
+
+router = APIRouter()
+templates = Jinja2Templates(directory=str(Path(__file__).parent / "review" / "templates"))
+from app.icons import install as _install_icons  # noqa: E402
+_install_icons(templates)
+
+ACCOUNT = "/account/second-step"
+
+
+def _page(request: Request, name: str, ctx: dict, status: int = 200):
+    """Keys, recovery codes and links are on these pages: none is ever stored
+    by the browser or a proxy."""
+    resp = templates.TemplateResponse(request, name, ctx, status_code=status)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def _to(path: str, nxt: str | None = None) -> RedirectResponse:
+    query = f"?next={quote(_safe_next(nxt), safe='')}" if nxt is not None else ""
+    return RedirectResponse(path + query, status_code=303)
+
+
+# --------------------------------------------------------------------------- starting a session
+def _open_session(response, session: Session, user: User, passed: bool):
+    user.last_login_at = datetime.now(timezone.utc)
+    session.commit()
+    authn.set_session_cookie(response, authn.issue_web_token(user, mfa=passed))
+    return response
+
+
+def sign_in(request: Request, session: Session, user: User, nxt: str, *,
+            passed: bool = False, turn_on: bool = False, landing=None):
+    """The first step was right. Start the web session, or go to the second step
+    when one is still needed. `passed`: this sign-in already included one.
+    `landing`: a page to show instead of `nxt` when the session starts now."""
+    if second_step.passes(session, user, passed) and not turn_on:
+        return _open_session(_plain(nxt) if landing is None else landing, session, user, passed)
+    fresh = user.just_created
+    purpose, set_cookie = second_step.start(session, user, fresh=fresh, turn_on=turn_on)
+    if purpose == second_step.CODE:
+        resp = _to("/second-step", nxt)
+    else:
+        if (not fresh and not _link_here(request, session, user)
+                and not second_step.link_waiting(session, user)):
+            # One already on its way still works: signing in twice doesn't end it.
+            second_step.email_link(session, user)
+        resp = _to("/second-step/setup", nxt)
+    set_cookie(resp)
+    return resp
+
+
+def _plain(nxt: str) -> RedirectResponse:
+    return RedirectResponse(_safe_next(nxt), status_code=303)
+
+
+def _link_here(request: Request, session: Session, user: User) -> str | None:
+    """This browser opened `user`'s own setup link, and it still works."""
+    opaque = request.cookies.get(second_step.LINK_COOKIE)
+    owner = second_step.link_user(session, opaque)
+    return opaque if owner is not None and owner.id == user.id else None
+
+
+# --------------------------------------------------------------------------- the code
+def _code_page(request: Request, nxt: str, error: str = "", status: int = 200):
+    return _page(request, "second_step.html", {"next": _safe_next(nxt), "error": error}, status)
+
+
+@router.get("/second-step", response_class=HTMLResponse)
+def code_page(request: Request, next: str = "/", session: Session = Depends(get_session)):
+    who = second_step.pending(request, session)
+    if who is None:
+        return _to("/login", next)
+    if who[1].get("pu") == second_step.SETUP:
+        return _to("/second-step/setup", next)
+    return _code_page(request, next)
+
+
+@router.post("/second-step")
+def code_submit(request: Request, code: str = Form(""), next: str = Form("/"),
+                session: Session = Depends(get_session)):
+    who = second_step.pending(request, session)
+    if who is None or who[1].get("pu") != second_step.CODE:
+        return _to("/login", next)
+    user = who[0]
+    ok = second_step.attempt(request, session, user,
+                             lambda: second_step.verify(session, user, code))
+    if ok is None:
+        return _code_page(request, next, second_step.TOO_MANY, 429)
+    if not ok:
+        return _code_page(request, next, "That code didn't work. Wait for the next one and "
+                                         "try again.", 401)
+    resp = _open_session(_plain(next), session, user, True)
+    second_step.clear_cookies(resp)
+    return resp
+
+
+# --------------------------------------------------------------------------- setting it up before anything opens
+def _setting_up(request: Request, session: Session):
+    """(user, claims, link) for someone half signed in who has to set one up.
+    `link` is None while the one-time link hasn't been opened in this browser,
+    and "" when none is needed: this very request chain made the account."""
+    who = second_step.pending(request, session)
+    if who is None or who[1].get("pu") != second_step.SETUP:
+        return None
+    user, claims = who
+    return user, claims, ("" if claims.get("fr") else _link_here(request, session, user))
+
+
+def _setup_page(request: Request, user: User, nxt: str, link, *, error: str = "",
+                key: dict | None = None, status: int = 200):
+    return _page(request, "second_step_setup.html", {
+        "u": user, "next": _safe_next(nxt), "error": error, "key": key,
+        "link_ok": link is not None, "emailed": second_step.link_reaches(user),
+        "key_problem": secretbox.problem()}, status)
+
+
+@router.get("/second-step/setup", response_class=HTMLResponse)
+def setup_page(request: Request, next: str = "/", session: Session = Depends(get_session)):
+    found = _setting_up(request, session)
+    if found is None:
+        return _to("/login", next)
+    return _setup_page(request, found[0], next, found[2])
+
+
+@router.post("/second-step/setup/link")
+def setup_send_link(request: Request, next: str = Form("/"),
+                    session: Session = Depends(get_session)):
+    """Send the setup link again."""
+    found = _setting_up(request, session)
+    if found is None:
+        return _to("/login", next)
+    sent = second_step.email_link(session, found[0]) if found[2] is None else "sent"
+    error = {"recent": "We've sent a few already. Check your inbox and spam folder, or try "
+                       "again in a quarter of an hour.",
+             "failed": "The email couldn't be sent. Ask whoever runs this server.",
+             "none": ""}.get(sent, "")
+    if error:
+        return _setup_page(request, found[0], next, found[2], error=error, status=400)
+    return _to("/second-step/setup", next)
+
+
+@router.post("/second-step/setup/key", response_class=HTMLResponse)
+def setup_key(request: Request, next: str = Form("/"), session: Session = Depends(get_session)):
+    """Make a key and show it, once."""
+    found = _setting_up(request, session)
+    if found is None:
+        return _to("/login", next)
+    user, _, link = found
+    if link is None or not secretbox.available():
+        return _setup_page(request, user, next, link, status=403)
+    return _setup_page(request, user, next, link, key=second_step.begin(session, user))
+
+
+@router.post("/second-step/setup")
+def setup_finish(request: Request, code: str = Form(""), next: str = Form("/"),
+                 session: Session = Depends(get_session)):
+    found = _setting_up(request, session)
+    if found is None:
+        return _to("/login", next)
+    user, claims, link = found
+    if link is None:
+        return _setup_page(request, user, next, link, status=403)
+    codes = second_step.finish(session, user, code, replacing=False, link=link or None)
+    if codes is None:
+        return _setup_page(request, user, next, link, error=_WRONG_FIRST, status=400)
+    if claims.get("on") and user.is_admin:
+        # The first admin asked for it on /setup; theirs works now (§3).
+        second_step.turn_on(session, user)
+    resp = _codes_page(request, codes, _safe_next(next))
+    second_step.clear_cookies(resp)
+    return _open_session(resp, session, user, True)
+
+
+_WRONG_FIRST = ("That code didn't match. Check your phone's clock is set automatically, remove "
+                "the entry from the app and start again with a new key.")
+
+
+def _codes_page(request: Request, codes: list[str], nxt: str):
+    return _page(request, "second_step_codes.html", {"codes": codes, "next": nxt})
+
+
+# --------------------------------------------------------------------------- the one-time link
+def _link_page(request: Request, error: str = "", status: int = 200):
+    return _page(request, "second_step_link.html", {"error": error}, status)
+
+
+@router.get("/second-step/link", response_class=HTMLResponse)
+def link_page(request: Request):
+    return _link_page(request)
+
+
+@router.post("/second-step/link")
+def link_open(request: Request, link: str = Form(""), session: Session = Depends(get_session)):
+    """Remember, in this browser only, that the link was opened. It signs nobody
+    in: setting up still takes the password."""
+    link = link.strip().rsplit("#", 1)[-1]          # the whole link, or just its secret
+    owner = second_step.link_user(session, link)
+    if owner is None:
+        return _link_page(request, "That link has been used or has expired. Sign in to get a "
+                                   "new one.", 400)
+    who = second_step.pending(request, session)
+    signed_in = authn.resolve_user(session, request)
+    if who is not None and who[0].id == owner.id:
+        resp = _to("/second-step/setup")
+    elif signed_in is not None and signed_in.id == owner.id:
+        resp = _to(ACCOUNT)
+    else:
+        resp = _to("/login")
+    resp.set_cookie(second_step.LINK_COOKIE, link, max_age=second_step.LINK_EMAILED,
+                    httponly=True, secure=settings.auth_cookie_secure, samesite="lax", path="/")
+    return resp
+
+
+# --------------------------------------------------------------------------- your own, under Account
+def _available() -> None:
+    from app import demo
+    if demo.enabled():
+        raise HTTPException(status_code=404, detail="not found")
+
+
+def _own_page(request: Request, session: Session, user: User, *, error: str = "",
+              msg: str = "", key: dict | None = None, status: int = 200):
+    on = second_step.enrolled(session, user)
+    return _page(request, "account_second_step.html", {
+        "u": user, "on": on, "left": second_step.recovery_left(session, user) if on else 0,
+        "required": second_step.required(session), "key": key, "error": error, "msg": msg,
+        "needs_link": not on and second_step.link_reaches(user)
+        and not _link_here(request, session, user),
+        "confirmed": confirm.is_fresh(request, user),
+        "key_problem": secretbox.problem()}, status)
+
+
+@router.get("/account/second-step", response_class=HTMLResponse)
+def own_page(request: Request, user: User = Depends(confirm.web_user),
+             session: Session = Depends(get_session)):
+    _available()
+    return _own_page(request, session, user)
+
+
+def _confirmed(request: Request, session: Session, user: User) -> User | None:
+    """The person, attached to this session, once they have confirmed it's them."""
+    _available()
+    return session.get(User, user.id) if confirm.is_fresh(request, user) else None
+
+
+@router.post("/account/second-step/link")
+def own_link(request: Request, user: User = Depends(confirm.web_user),
+             session: Session = Depends(get_session)):
+    """Someone with only the password could otherwise sign in and get there
+    first, before the server asks everyone for a second step (§4)."""
+    person = _confirmed(request, session, user)
+    if person is None:
+        return RedirectResponse(confirm.page_url(ACCOUNT), status_code=303)
+    if second_step.enrolled(session, person):
+        return _to(ACCOUNT)
+    sent = second_step.email_link(session, person)
+    if sent == "failed":
+        return _own_page(request, session, person, error="The email couldn't be sent.", status=400)
+    return _own_page(request, session, person, msg=(
+        "We've emailed you a link. Open it in this browser to go on." if sent == "sent" else
+        "We've sent a few links already. Check your inbox and spam folder."))
+
+
+@router.post("/account/second-step/key", response_class=HTMLResponse)
+def own_key(request: Request, user: User = Depends(confirm.web_user),
+            session: Session = Depends(get_session)):
+    person = _confirmed(request, session, user)
+    if person is None:
+        return RedirectResponse(confirm.page_url(ACCOUNT), status_code=303)
+    if not secretbox.available() or _own_link(request, session, person) is None:
+        return _own_page(request, session, person, status=403)
+    return _own_page(request, session, person, key=second_step.begin(session, person))
+
+
+def _own_link(request: Request, session: Session, person: User) -> str | None:
+    """As `_setting_up`: None = the emailed link is still to be opened. Replacing
+    one takes a code (the fresh confirmation), so no link."""
+    if second_step.enrolled(session, person) or not second_step.link_reaches(person):
+        return ""
+    return _link_here(request, session, person)
+
+
+@router.post("/account/second-step")
+def own_finish(request: Request, code: str = Form(""), user: User = Depends(confirm.web_user),
+               session: Session = Depends(get_session)):
+    person = _confirmed(request, session, user)
+    if person is None:
+        return RedirectResponse(confirm.page_url(ACCOUNT), status_code=303)
+    link = _own_link(request, session, person)
+    if link is None:
+        return _own_page(request, session, person, status=403)
+    codes = second_step.finish(session, person, code, link=link or None,
+                               replacing=second_step.enrolled(session, person))
+    if codes is None:
+        return _own_page(request, session, person, error=_WRONG_FIRST, status=400)
+    # Every session ended, this one too; the browser that did it gets a new one.
+    resp = _codes_page(request, codes, ACCOUNT)
+    authn.set_session_cookie(resp, authn.issue_web_token(person, mfa=True))
+    second_step.clear_cookies(resp)
+    confirm.clear(resp)
+    return resp
+
+
+@router.post("/account/second-step/codes", response_class=HTMLResponse)
+def own_codes(request: Request, user: User = Depends(confirm.web_user),
+              session: Session = Depends(get_session)):
+    person = _confirmed(request, session, user)
+    if person is None:
+        return RedirectResponse(confirm.page_url(ACCOUNT), status_code=303)
+    if not second_step.enrolled(session, person):
+        return _to(ACCOUNT)
+    return _codes_page(request, second_step.new_recovery_codes(session, person), ACCOUNT)
+
+
+@router.post("/account/second-step/remove")
+def own_remove(request: Request, user: User = Depends(confirm.web_user),
+               session: Session = Depends(get_session)):
+    person = _confirmed(request, session, user)
+    if person is None:
+        return RedirectResponse(confirm.page_url(ACCOUNT), status_code=303)
+    if second_step.required(session):
+        return _own_page(request, session, person, status=400, error=(
+            "This server requires a second step. You can replace yours, not remove it."))
+    second_step.clear(session, person, actor=person)
+    resp = RedirectResponse(f"/account?msg={quote_plus('Second step removed')}", status_code=303)
+    authn.set_session_cookie(resp, authn.issue_web_token(person, mfa=user.passed_second_step))
+    confirm.clear(resp)
+    return resp
+
+
+# --------------------------------------------------------------------------- admin: Users › Sign-in security
+def _users(msg: str = "", err: str = "") -> RedirectResponse:
+    q = f"msg={quote_plus(msg)}" if msg else f"err={quote_plus(err)}"
+    return RedirectResponse(f"/users?{q}", status_code=303)
+
+
+def _confirm_first() -> RedirectResponse:
+    """As for deleting an account: the admin confirms, then asks again."""
+    return RedirectResponse(confirm.page_url("/users"), status_code=303)
+
+
+@router.post("/users/security/require")
+def security_require(request: Request, end_tokens: str = Form(""),
+                     admin: User = Depends(authn.require_admin),
+                     session: Session = Depends(get_session)):
+    if second_step.required(session):
+        return _users(msg="A second step is already required.")
+    if not secretbox.available():
+        return _users(err=f"{secretbox.problem()} The codes' secrets are stored encrypted.")
+    if not admin.passed_second_step:
+        return _users(err="Set up your own second step first, under Account.")
+    second_step.turn_on(session, session.get(User, admin.id), keep_tokens=end_tokens != "1")
+    return _users(msg="Everyone now needs a second step to sign in.")
+
+
+@router.post("/users/security/stop")
+def security_stop(request: Request, admin: User = Depends(authn.require_admin),
+                  session: Session = Depends(get_session)):
+    if settings.mfa_required:
+        return _users(err="TX_MFA_REQUIRED is set for this server, so it can't be turned off here.")
+    if not second_step.required(session):
+        return _users(msg="A second step isn't required.")
+    if not confirm.is_fresh(request, admin):
+        return _confirm_first()
+    second_step.turn_off(session, session.get(User, admin.id))
+    return _users(msg="A second step is no longer required.")
+
+
+@router.post("/users/security/revoke-tokens")
+def security_revoke_tokens(admin: User = Depends(authn.require_admin),
+                           session: Session = Depends(get_session)):
+    """End the personal tokens that were kept when it was turned on."""
+    n = second_step.revoke_open_tokens(session) if second_step.required(session) else 0
+    second_step.audit(session, admin, "mfa_tokens_ended", admin, str(n))
+    session.commit()
+    return _users(msg=f"{n} API token(s) revoked.")
+
+
+@router.post("/users/security/dismiss")
+def security_dismiss(admin: User = Depends(authn.require_admin),
+                     session: Session = Depends(get_session)):
+    second_step.dismiss_notice(session, admin)
+    return _users(msg="You can still require a second step here at any time.")
+
+
+def _someone_else(session: Session, user_id: str, admin: User) -> User:
+    target = session.get(User, user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="not found")
+    if target.id == admin.id:
+        raise HTTPException(status_code=400, detail="look after your own second step under Account")
+    return target
+
+
+@router.post("/users/{user_id}/second-step/clear")
+def users_clear(request: Request, user_id: str, admin: User = Depends(authn.require_admin),
+                session: Session = Depends(get_session)):
+    """A lost phone and no recovery codes (§4.1)."""
+    target = _someone_else(session, user_id, admin)
+    if not confirm.is_fresh(request, admin):
+        return _confirm_first()
+    if not second_step.clear(session, target, actor=admin):
+        return _users(err=f"{target.username} has no second step.")
+    return _users(msg=f"{target.username}'s second step was cleared. They were signed out"
+                      + (" and told by email." if second_step.link_reaches(target) else "."))
+
+
+@router.post("/users/{user_id}/second-step/link", response_class=HTMLResponse)
+def users_setup_link(request: Request, user_id: str,
+                     admin: User = Depends(authn.require_admin),
+                     session: Session = Depends(get_session)):
+    """Hand over a setup link, only to someone no email reaches (§4). It is shown
+    in this answer, never in an address, and doesn't replace their password."""
+    from app.accounts_routes import _base_url
+    target = _someone_else(session, user_id, admin)
+    if second_step.enrolled(session, target):
+        return _users(err=f"{target.username} already has a second step.")
+    if second_step.link_reaches(target):
+        return _users(err=f"{target.username} is emailed their link when they sign in.")
+    opaque = second_step.make_link(session, target, second_step.LINK_HANDED)
+    second_step.audit(session, target, "mfa_link_shown", admin)
+    session.commit()
+    return _page(request, "second_step_handover.html", {
+        "u": target, "link": second_step.link_url(_base_url(request), opaque),
+        "hours": second_step.LINK_HANDED // 3600})
+
+
+@router.post("/users/{user_id}/password-sign-in")
+def users_password_sign_in(request: Request, user_id: str,
+                           admin: User = Depends(authn.require_admin),
+                           session: Session = Depends(get_session)):
+    """Turn the Run·dere password of an account that has moved to SSO back on,
+    in case the provider is lost, or off again (§5)."""
+    from app.accounts_routes import _notify_private
+    target = session.get(User, user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="not found")
+    if not confirm.is_fresh(request, admin):
+        return _confirm_first()
+    if target.auth_source == "oidc" and target.password_hash:
+        target.auth_source, target.password_kept = "local", True
+        action, said = "password_sign_in_on", "turned password sign-in back on"
+    elif target.password_kept and (target.external_subject or "").startswith("oidc:"):
+        target.auth_source, target.password_kept = "oidc", False
+        action, said = "password_sign_in_off", "turned password sign-in off"
+    else:
+        return _users(err=f"{target.username} hasn't moved from a password to single sign-on.")
+    second_step.audit(session, target, action, admin)
+    session.commit()
+    _notify_private(target, said)
+    return _users(msg=f"Updated {target.username}")

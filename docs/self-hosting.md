@@ -68,10 +68,42 @@ the plain setting, and an unreadable one stops the server from starting.
 - **Single sign-on (optional):** any OIDC provider. Register
   `https://<your host>/oidc/callback` as the redirect URI. SSO can be forced on
   the public host (`TX_OIDC_FORCE_HOSTS`) while the LAN host stays password-only.
+  An account that has signed in with SSO can't use its old Run·dere password any more,
+  on any address. Keep a way in for when the provider is down: see
+  [configuration](configuration.md#single-sign-on-oidc-eg-authentik).
 - **Behind a proxy:** strip identity headers coming from outside (the example's
   `rundere-strip-ident` middleware). Nobody outside may assert who they are.
 - **Exposure:** only the reverse proxy should reach the app (`expose:`, not
   `ports:`). That's what makes `TX_FORWARDED_ALLOW_IPS: "*"` safe.
+
+### A second step at sign-in
+
+Run·dere knows where people will be and when their homes are empty, so require a second
+step on any server the internet can reach. It is a code from an authenticator app.
+
+1. Set `TX_SECRETS_KEY` (the codes' keys are stored encrypted) and, if you can, email.
+2. Sign in as an admin and set up your own under **Account › Second step at sign-in**. Save
+   the ten recovery codes somewhere other than your phone.
+3. Under **Users › Sign-in security**, turn on **Require a second step**. A new server's
+   setup page offers this, ticked. `TX_MFA_REQUIRED=true` does it from outside the app.
+
+Turning it on signs out everyone who signed in without one, in browsers and apps, and
+disconnects connected assistants. API tokens go too, unless you untick that. Each person
+sets theirs up at their next sign-in, with a one-time link emailed to them, so that
+knowing someone's password isn't enough to get there first. If no email reaches a person,
+the Users page has a **Second-step setup link** to give them in person.
+
+**Single sign-on:** if your provider asks everyone for a second step but doesn't say so in
+its token, set `TX_OIDC_MFA_TRUSTED=true`. Otherwise Run·dere asks for its own code as well.
+
+**A lost phone:**
+
+- Use a recovery code instead of the app's code, then set up the new phone under Account.
+- No recovery codes left: an admin uses **Clear second step** on the Users page. The person
+  is signed out, and sets it up again with their password and an emailed link.
+- The only admin: on the server, run `python -m app.cli mfa-clear <username>`. It prints a
+  setup link where one is needed; you still need your password.
+- For someone no email reaches: `python -m app.cli mfa-link <username>` prints a setup link.
 
 ## 5. Optional services
 

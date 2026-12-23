@@ -281,6 +281,47 @@ class User(Base):
     # KINDS), the same on every trip, device and app. What's hidden, not what's
     # shown, so a kind added later starts out shown. NULL = everything shown.
     trip_map_hidden: Mapped[list | None] = mapped_column(JsonCol)
+    # SPEC-17 §5 (D-287): an account that signs in with SSO stops being `local`,
+    # so the password it had before no longer works. An admin (or the operator)
+    # can turn passwords back on for it; this keeps the next SSO sign-in from
+    # turning them off again.
+    password_kept: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+
+    # Not columns: facts about the credential that resolved this object, set by
+    # app/second_step.py `passes`, and whether this request made the account. A
+    # copy loaded some other way says no to both.
+    passed_second_step = False
+    just_created = False
+
+
+class UserMfa(Base):
+    """A person's second step at sign-in (SPEC-17, D-287): the key their
+    authenticator app holds, AES-256-GCM like D-151's credentials and bound to
+    this row. It counts only once `confirmed_at` is set. `pending_enc` is a key
+    being set up, so a replacement leaves the old one working until a code from
+    the new one has been typed. `last_step` is the last code used, so a code
+    works once. `link_hash` is the one-time setup link (§4)."""
+    __tablename__ = "user_mfa"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), unique=True, index=True)
+    secret_enc: Mapped[str | None] = mapped_column(Text)
+    pending_enc: Mapped[str | None] = mapped_column(Text)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_step: Mapped[int | None] = mapped_column(Integer)
+    link_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    link_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MfaRecoveryCode(Base):
+    """A code for a lost phone (SPEC-17 §4.1). Shown once, stored hashed, used once."""
+    __tablename__ = "mfa_recovery_codes"
+    __table_args__ = (UniqueConstraint("user_id", "code_hash", name="uq_mfa_recovery_code"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class UserIntegration(Base):
@@ -347,6 +388,9 @@ class RefreshToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     user_agent: Mapped[str | None] = mapped_column(String(256))
+    # D-287: a second step was passed when this began. Copied on every hand-over
+    # (code, grant, refresh), never upgraded: app/second_step.py `passes`.
+    mfa: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class OAuthClient(Base):
@@ -388,6 +432,8 @@ class OAuthCode(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     grant_id: Mapped[str | None] = mapped_column(String(36))
+    # D-287: as RefreshToken.mfa.
+    mfa: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class OAuthGrant(Base):
@@ -411,6 +457,8 @@ class OAuthGrant(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # D-287: as RefreshToken.mfa.
+    mfa: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class PersonalApiToken(Base):
@@ -428,6 +476,10 @@ class PersonalApiToken(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # D-287: as RefreshToken.mfa.
+    mfa: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # An admin chose to keep this one when they required a second step (SPEC-17 §3).
+    mfa_waived: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class PasswordResetToken(Base):

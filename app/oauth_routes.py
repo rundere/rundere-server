@@ -54,6 +54,8 @@ def _oauth_error(e: oauth.OAuthError) -> JSONResponse:
         body["error_description"] = e.description
     if e.deletion_pending:                    # D-242: the apps say why, and link to the page
         body["deletion_pending"] = True
+    if e.mfa_required:                        # D-287: sign in again, with a second step
+        body["mfa_required"] = True
     headers = dict(_NO_STORE)
     if e.status == 401:
         headers["WWW-Authenticate"] = 'Basic realm="yonder"'
@@ -201,7 +203,8 @@ def _issue_code(session, request: Request, client: OAuthClient, user, p: dict):
     code = oauth.create_code(session, client=client, user=user,
                              redirect_uri=p["redirect_uri"],
                              code_challenge=p["code_challenge"],
-                             scope=p.get("scope"), resource=p.get("resource"))
+                             scope=p.get("scope"), resource=p.get("resource"),
+                             mfa=user.passed_second_step)               # D-287
     oauth._audit(session, user.id, "oauth_sign_in" if client.first_party else "oauth_consent",
                  client.name, actor_id=user.id)
     session.commit()

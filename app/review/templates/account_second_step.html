@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Second step{% endblock %}
+{% block content %}
+<div class="app">
+  <div class="ops"><div class="ops-row"><span class="pagetitle">Second step at sign-in</span></div></div>
+  {% if msg %}<div class="saved-note">{{ msg }}</div>{% endif %}
+  {% if error %}<div class="violations">{{ error }}</div>{% endif %}
+  <div style="padding:16px;max-width:640px">
+    <p class="why">{% if on %}<b>On.</b> Signing in takes your password and a code from your
+      authenticator app. You have {{ left }} recovery code{{ "" if left == 1 else "s" }} left.
+      {% else %}<b>Off.</b> With it on, signing in also takes a code from an app on your phone, so
+      a password alone lets nobody in.{% endif %}
+      {% if required %}This server requires one.{% endif %}</p>
+
+    {% if key_problem %}
+      <p class="why">This server can't store a second step yet: {{ key_problem }}</p>
+    {% elif not confirmed %}
+      <p><a class="act" href="/account/confirm?next=%2Faccount%2Fsecond-step">Confirm it's you to {{ "change it" if on else "turn it on" }}</a></p>
+    {% elif key %}
+      {% include "_second_step_key.html" %}
+      <form method="post" action="/account/second-step">
+        <div class="field"><label for="code">Code</label>
+          <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" autofocus required></div>
+        <button class="act primary" type="submit" style="margin-top:12px">Turn it on</button>
+      </form>
+      <p class="why" style="margin-top:12px">This signs out your other devices and apps, and ends
+        your personal API tokens.</p>
+    {% elif needs_link %}
+      <p class="why">First we email you a link, to be sure it's you and not someone who has your
+        password. Open it in this browser.</p>
+      <form method="post" action="/account/second-step/link">
+        <button class="act primary" type="submit">Email me the link</button></form>
+    {% else %}
+      <form method="post" action="/account/second-step/key">
+        <button class="act{{ '' if on else ' primary' }}" type="submit">{{ "Use a different phone or app" if on else "Set it up" }}</button></form>
+      {% if on %}
+      <form method="post" action="/account/second-step/codes" style="margin-top:12px">
+        <button class="act" type="submit">Make new recovery codes</button>
+        <span class="why">The old ones stop working.</span></form>
+      {% if not required %}
+      <form method="post" action="/account/second-step/remove" style="margin-top:12px">
+        <button class="act danger" type="submit">Remove my second step</button></form>
+      {% endif %}
+      {% endif %}
+    {% endif %}
+    <p style="margin-top:20px"><a href="/account">Back to Account</a></p>
+  </div>
+</div>
+{% endblock %}

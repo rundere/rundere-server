@@ -42,7 +42,7 @@ from app.models import (AccountDeletion, AccountEvent, AiCall, AlertState, ApiKe
                         ArchiveExport, Artifact, Bag, CommitAttempt, DiscoveryExclusion,
                         DiscoveryFinding, DiscoveryItem, DiscoveryProfile, DiscoveryRun,
                         Document, HomeProfile, InboxAddress, InboxMessage, IngestBatch,
-                        InventoryItem, ItemKey, JournalEntry, NotificationTarget,
+                        InventoryItem, ItemKey, JournalEntry, MfaRecoveryCode, NotificationTarget,
                         OAuthClient, OAuthCode, OAuthGrant, Origin, PackingItem, PackingPlan,
                         PackingProfile, PackingTemplate, PackingTemplateItem,
                         PasswordResetToken, PersonalApiToken, PlaceList, PlaceListMember,
@@ -51,7 +51,7 @@ from app.models import (AccountDeletion, AccountEvent, AiCall, AlertState, ApiKe
                         TripBudgetItem, TripBudgetTraveler, TripExpense,
                         TripExpenseComment, TripExpenseShare, TripMember, TripRate,
                         TripShareRequest,
-                        TripTraveler, User, UserIntegration)
+                        TripTraveler, User, UserIntegration, UserMfa)
 
 log = logging.getLogger("yonder.account_purge")
 
@@ -88,6 +88,7 @@ _STEPS: dict[str, str] = {
     # sign-in rows
     "refresh_tokens": "sign_in", "password_reset_tokens": "sign_in",
     "oauth_codes": "sign_in", "oauth_grants": "sign_in", "personal_api_tokens": "sign_in",
+    "user_mfa": "sign_in", "mfa_recovery_codes": "sign_in",
     "user_integrations": "sign_in", "inbox_addresses": "sign_in",
     "archive_exports": "sign_in", "origins": "sign_in",
     # rows that stay, without the person
@@ -464,7 +465,8 @@ def _owned_travellers(session: Session, uid: str, res: Result) -> None:
 # --- sign-in rows (§1.2) ---------------------------------------------------------------
 def _sign_in(session: Session, uid: str, res: Result) -> None:
     for model in (RefreshToken, PasswordResetToken, OAuthCode, OAuthGrant,
-                  PersonalApiToken, UserIntegration, InboxAddress, ArchiveExport, Origin):
+                  PersonalApiToken, UserIntegration, InboxAddress, ArchiveExport, Origin,
+                  UserMfa, MfaRecoveryCode):
         _delete(session, res, model, model.user_id == uid)   # D-151: ciphertext included
 
 

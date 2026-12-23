@@ -57,9 +57,10 @@ class OAuthError(Exception):
     """An RFC 6749 error: `error` is the wire code, `description` the text."""
 
     def __init__(self, error: str, description: str = "", status: int = 400,
-                 deletion_pending: bool = False):
+                 deletion_pending: bool = False, mfa_required: bool = False):
         super().__init__(description or error)
         self.error, self.description, self.status = error, description, status
+        self.mfa_required = mfa_required
         self.deletion_pending = deletion_pending
 
 
@@ -244,12 +245,15 @@ def pkce_ok(verifier: str | None, challenge: str) -> bool:
 
 
 def create_code(session, *, client: OAuthClient, user: User, redirect_uri: str,
-                code_challenge: str, scope: str | None, resource: str | None) -> str:
+                code_challenge: str, scope: str | None, resource: str | None,
+                mfa: bool = False) -> str:
+    """`mfa`: the session that asked passed a second step (D-287). The grant and
+    every refresh of it carry the same answer."""
     opaque = "yac_" + secrets.token_urlsafe(32)
     session.add(OAuthCode(
         code_hash=_hash(opaque), client_id=client.id, user_id=user.id,
         redirect_uri=redirect_uri, code_challenge=code_challenge,
-        scope=normalize_scope(scope), resource=resource or None,
+        scope=normalize_scope(scope), resource=resource or None, mfa=bool(mfa),
         expires_at=_now() + timedelta(seconds=settings.oauth_code_ttl_seconds)))
     session.commit()
     return opaque
@@ -303,6 +307,15 @@ def revoke_grant(session, grant: OAuthGrant, *, action: str = "oauth_revoked",
     session.commit()
 
 
+MFA_REQUIRED = "a second step is needed: sign in again in the browser"
+
+
+def _passes(session, user: User, grant: OAuthGrant) -> bool:
+    """D-287: a grant works only if it began with a second step, where one is needed."""
+    from app import second_step
+    return second_step.passes(session, user, grant.mfa, began=grant.created_at)
+
+
 def _user_ok(user: User | None, grant: OAuthGrant) -> bool:
     return (user is not None and user.is_active
             and user.deletion_due_at is None                     # locked: D-242
@@ -342,8 +355,11 @@ def exchange_code(session, *, client: OAuthClient, code: str | None,
         # D-242: no tokens for a locked account. The app reads the flag and
         # links to the web page (SPEC-13 §3.3).
         raise OAuthError("invalid_grant", DELETION_PENDING, deletion_pending=True)
+    from app import second_step
+    if not second_step.passes(session, user, row.mfa):            # turned on meanwhile
+        raise OAuthError("invalid_grant", MFA_REQUIRED, mfa_required=True)
     grant = OAuthGrant(client_id=client.id, user_id=user.id, scope=row.scope,
-                       resource=row.resource, token_version=user.token_version,
+                       resource=row.resource, token_version=user.token_version, mfa=row.mfa,
                        last_used_at=_now(), expires_at=_now())
     session.add(grant)
     session.flush()
@@ -382,6 +398,9 @@ def refresh(session, *, client: OAuthClient, refresh_token: str | None,
     if grant.revoked_at is not None and held and _locked(session, grant):
         raise OAuthError("invalid_grant", DELETION_PENDING, deletion_pending=True)
     if grant.revoked_at is not None:
+        owner = session.get(User, grant.user_id) if held else None
+        if owner is not None and _user_ok(owner, grant) and not _passes(session, owner, grant):
+            raise OAuthError("invalid_grant", MFA_REQUIRED, mfa_required=True)
         raise OAuthError("invalid_grant", "grant revoked")
     if grant.refresh_hash is None or not hmac.compare_digest(h, grant.refresh_hash):
         if h in (grant.prev_refresh_hashes or []):
@@ -397,6 +416,9 @@ def refresh(session, *, client: OAuthClient, refresh_token: str | None,
             # D-242: this is how the apps learn why they were signed out.
             raise OAuthError("invalid_grant", DELETION_PENDING, deletion_pending=True)
         raise OAuthError("invalid_grant", "user signed out or deactivated")
+    if not _passes(session, user, grant):
+        revoke_grant(session, grant, action="oauth_revoked_signout")
+        raise OAuthError("invalid_grant", MFA_REQUIRED, mfa_required=True)
     new = _new_refresh(grant)
     grant.last_used_at = _now()
     session.commit()
@@ -416,18 +438,19 @@ def revoke_token(session, *, client: OAuthClient, token: str | None) -> None:
         revoke_grant(session, grant)
 
 
-def grant_allows(session, claims: dict, user: User) -> bool:
-    """Is the grant behind an oauth access token still live?"""
+def live_grant(session, claims: dict, user: User) -> OAuthGrant | None:
+    """The grant behind an oauth access token, while it is live. Whether it may
+    be used without a second step is `authn.user_from_token`'s to ask (D-287)."""
     grant = session.get(OAuthGrant, claims.get("gid") or "")
     if grant is None or grant.revoked_at is not None or grant.user_id != user.id:
-        return False
+        return None
     if _now() > _aware(grant.expires_at):
-        return False
+        return None
     last = _aware(grant.last_used_at)
     if last is None or _now() - last > _LAST_USED_EVERY:
         grant.last_used_at = _now()
         session.commit()
-    return True
+    return grant
 
 
 def credential_label(session, token: str) -> str | None:
@@ -463,11 +486,11 @@ PAT_PREFIX = "ypat_"
 
 
 def create_pat(session, user: User, name: str,
-               days: int | None = None) -> tuple[PersonalApiToken, str]:
+               days: int | None = None, *, mfa: bool = False) -> tuple[PersonalApiToken, str]:
     opaque = PAT_PREFIX + secrets.token_urlsafe(32)
     row = PersonalApiToken(
         user_id=user.id, name=(name or "").strip()[:128] or "API token",
-        token_hash=_hash(opaque), token_version=user.token_version,
+        token_hash=_hash(opaque), token_version=user.token_version, mfa=bool(mfa),
         expires_at=(_now() + timedelta(days=days)) if days else None)
     session.add(row)
     _audit(session, user.id, "pat_created", row.name, actor_id=user.id)
@@ -485,6 +508,10 @@ def pat_user(session, opaque: str) -> User | None:
     if user is None or not user.is_active or user.token_version != row.token_version:
         return None
     if user.deletion_due_at is not None:                         # locked: D-242
+        return None
+    from app import second_step
+    if not second_step.passes(session, user, row.mfa, began=row.created_at,
+                              waived=row.mfa_waived):            # D-287
         return None
     last = _aware(row.last_used_at)
     if last is None or _now() - last > _LAST_USED_EVERY:

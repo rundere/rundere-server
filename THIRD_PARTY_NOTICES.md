@@ -84,6 +84,7 @@ each one is compatible with the AGPL-3.0.
 | python-multipart | 0.0.32 | Apache-2.0 |
 | referencing | 0.37.0 | MIT |
 | rpds-py | 2026.6.3 | MIT |
+| segno | 1.6.6 | BSD-3-Clause |
 | sqladmin | 0.31.0 | BSD-3-Clause |
 | SQLAlchemy | 2.0.52 | MIT |
 | sse-starlette | 3.5.0 | BSD-3-Clause |

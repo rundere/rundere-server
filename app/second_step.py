@@ -1,0 +1,665 @@
+"""Run·dere — a second step at sign-in (SPEC-17, D-287).
+
+An admin can require one from everyone, and anyone can turn one on for
+themselves. It is a code from an authenticator app (RFC 6238), with recovery
+codes for a lost phone. This module is the service; the pages are
+app/second_step_routes.py.
+
+**The one check is `passes`.** Every credential that reaches a page, the API or
+MCP is resolved by `authn.user_from_token`, `authn.resolve_proxy_user` or
+`oauth.pat_user`, and each of them asks it. The fact it reads ("this began with
+a second step") is in the signed web or app token (`mfa`), or on the stored
+refresh token, code, grant or personal token. It is copied when one is
+exchanged for another and never upgraded, and leaving it out means no.
+
+**Half signed in** (the password was right, the code is still to come) is a
+cookie of its own kind (`typ="second_step"`). It opens nothing: no resolver
+takes that kind, and only the /second-step pages read it.
+
+Nothing here logs, stores in the clear or puts in an account event a key, a
+code or a link.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import logging
+import re
+import secrets
+import struct
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote, urlencode
+
+from sqlalchemy import or_, update
+
+from app import secretbox
+from app.auth import RateLimiter, client_ip
+from app.config import settings
+from app.models import (AccountEvent, MfaRecoveryCode, OAuthGrant, PersonalApiToken,
+                        RefreshToken, ServerSetting, User, UserMfa)
+
+log = logging.getLogger("rundere.second_step")
+
+RECOVERY_CODES = 10
+LINK_EMAILED = 3600                # seconds an emailed setup link works
+LINK_HANDED = 24 * 3600            # …and one an admin hands over in person
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _epoch(at) -> float | None:
+    if at is None or isinstance(at, (int, float)):
+        return at
+    return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+# --------------------------------------------------------------------------- is one required
+_REQUIRED, _SINCE = "second_step_required", "second_step_since"
+_ENV, _NOTICE = "second_step_env", "second_step_notice"
+
+
+class Misconfigured(RuntimeError):
+    """TX_MFA_REQUIRED is on and nobody could set a second step up."""
+
+
+def _values(session) -> dict[str, str]:
+    return {r.key: r.value for r in session.query(ServerSetting).filter(
+        ServerSetting.key.in_((_REQUIRED, _SINCE, _ENV, _NOTICE))).all()}
+
+
+def _put(session, key: str, value: str, actor: User | None = None) -> None:
+    row = session.get(ServerSetting, key) or ServerSetting(key=key)
+    row.value, row.updated_at = value, _now()
+    row.updated_by = actor.id if actor is not None else None
+    session.add(row)
+    session.flush()
+
+
+def _off() -> bool:
+    from app import demo
+    return demo.enabled()          # D-198: a demo holds nothing real and changes nothing
+
+
+def required(session) -> bool:
+    """Does everyone on this server need a second step?"""
+    return not _off() and (settings.mfa_required or _values(session).get(_REQUIRED) == "1")
+
+
+def enrolled(session, user) -> bool:
+    """Has this person their own second step, set up and working?"""
+    return session.query(UserMfa.id).filter(
+        UserMfa.user_id == user.id, UserMfa.confirmed_at.isnot(None)).first() is not None
+
+
+def passes(session, user: User, passed: bool, *, began=None, waived: bool = False) -> bool:
+    """May this credential be used? `passed`: it began with a second step.
+    `began`: when it was made. A credential without one that is older than the
+    moment a second step was last required stays ended, even after the
+    requirement is lifted. `waived`: a personal token an admin chose to keep."""
+    user.passed_second_step = bool(passed)
+    if passed or waived or _off():
+        return True
+    values = _values(session)
+    if settings.mfa_required or values.get(_REQUIRED) == "1":
+        return False
+    since = int(values.get(_SINCE) or 0)
+    if began is not None and since and int(_epoch(began)) <= since:
+        return False
+    return not enrolled(session, user)
+
+
+def notice_due(session) -> bool:
+    """Should admins still be told that a second step can be required (§3)?"""
+    if _off() or settings.mfa_required:
+        return False
+    values = _values(session)
+    return values.get(_REQUIRED) != "1" and values.get(_NOTICE) != "dismissed"
+
+
+def notice_for(user) -> bool:
+    """`notice_due` for the page header, which has no database session. Admins only."""
+    if user is None or not getattr(user, "is_admin", False):
+        return False
+    try:
+        from app.db import SessionLocal
+        with SessionLocal() as session:
+            return notice_due(session)
+    except Exception:  # noqa: BLE001 - the page must render without it
+        return False
+
+
+def dismiss_notice(session, admin: User | None) -> None:
+    _put(session, _NOTICE, "dismissed", admin)
+    session.commit()
+
+
+# Credentials that began without a second step and still work.
+def _open(model, *extra):
+    return (model.mfa.is_(False), model.revoked_at.is_(None), *extra)
+
+
+def affected(session) -> dict[str, int]:
+    """What requiring one would end, for the page: people without a second step
+    of their own, app sign-ins and connected apps, and personal tokens."""
+    now = _now()
+    return {
+        "people": session.query(User).filter(
+            User.is_active.is_(True), ~User.id.in_(
+                session.query(UserMfa.user_id).filter(UserMfa.confirmed_at.isnot(None)))).count(),
+        "apps": sum(session.query(m).filter(*_open(m, m.expires_at > now)).count()
+                    for m in (RefreshToken, OAuthGrant)),
+        "tokens": session.query(PersonalApiToken).filter(
+            *_open(PersonalApiToken, or_(PersonalApiToken.expires_at.is_(None),
+                                         PersonalApiToken.expires_at > now))).count(),
+        "kept": session.query(PersonalApiToken).filter(
+            *_open(PersonalApiToken, PersonalApiToken.mfa_waived.is_(True))).count(),
+    }
+
+
+def _end_open(session, *, keep_tokens: bool) -> None:
+    """End every credential that began without a second step. Web and app
+    sessions are signed tokens with no row, so the moment is recorded and
+    `passes` refuses the older ones."""
+    _put(session, _SINCE, str(int(time.time())))
+    for model in (RefreshToken, OAuthGrant):
+        session.query(model).filter(*_open(model)).update(
+            {model.revoked_at: _now()}, synchronize_session=False)
+    if not keep_tokens:
+        revoke_open_tokens(session)
+
+
+def revoke_open_tokens(session) -> int:
+    return session.query(PersonalApiToken).filter(*_open(PersonalApiToken)).update(
+        {PersonalApiToken.revoked_at: _now()}, synchronize_session=False)
+
+
+def turn_on(session, admin: User, *, keep_tokens: bool = False) -> None:
+    """Require a second step from everyone (§3). The caller has checked that
+    `admin`'s own session passed one."""
+    if required(session):
+        return
+    if keep_tokens:
+        session.query(PersonalApiToken).filter(*_open(PersonalApiToken)).update(
+            {PersonalApiToken.mfa_waived: True}, synchronize_session=False)
+    _end_open(session, keep_tokens=keep_tokens)
+    _put(session, _REQUIRED, "1", admin)
+    audit(session, admin, "mfa_required_on", admin, "API tokens kept" if keep_tokens else "")
+    session.commit()
+    _tell_admins(session, f"{admin.username} turned on “Require a second step”. "
+                          "Everyone now needs one to sign in.")
+
+
+def turn_off(session, admin: User) -> None:
+    _put(session, _REQUIRED, "0", admin)
+    audit(session, admin, "mfa_required_off", admin)
+    session.commit()
+    _tell_admins(session, f"{admin.username} turned off “Require a second step”. "
+                          "A password alone signs people in again, unless they have "
+                          "their own second step.")
+
+
+def _tell_admins(session, text: str) -> None:
+    from app import notify
+    from app.email import send_email
+    try:
+        notify.dispatch("accounts", "Sign-in security changed", text)
+    except Exception:                                  # never fail the change itself
+        log.warning("sign-in security: admin notification failed")
+    for admin in session.query(User).filter(User.is_admin.is_(True), User.is_active.is_(True),
+                                            User.email.isnot(None)).all():
+        send_email(admin.email, "Run·dere: sign-in security changed",
+                   f"{text}\n\nIf you didn't expect this, check Users › Sign-in security.")
+
+
+def startup(session) -> None:
+    """TX_MFA_REQUIRED changes outside the app, so notice it here: turning it on
+    ends the same sessions as the button, and either change is logged and told."""
+    if _off():
+        return
+    if settings.mfa_required and not secretbox.available():
+        # Falling back to passwords would hide the problem, and running would
+        # lock everyone out.
+        raise Misconfigured("TX_MFA_REQUIRED needs an encryption key for the codes' secrets "
+                            f"(D-151): {secretbox.problem()}")
+    values = _values(session)
+    if values.get(_REQUIRED) == "1" and not secretbox.available():
+        log.error("a second step is required, but its secrets can't be read: %s Only recovery "
+                  "codes work until the key is back.", secretbox.problem())
+    was = values.get(_ENV) == "1"
+    if settings.mfa_required == was:
+        return
+    if settings.mfa_required:
+        session.query(PersonalApiToken).filter(*_open(
+            PersonalApiToken, PersonalApiToken.mfa_waived.is_(False))).update(
+            {PersonalApiToken.revoked_at: _now()}, synchronize_session=False)
+        _end_open(session, keep_tokens=True)           # the waived ones: an admin's choice
+    _put(session, _ENV, "1" if settings.mfa_required else "0")
+    state = "on" if settings.mfa_required else "off"
+    session.add(AccountEvent(user_id=None, actor_id=None, action=f"mfa_required_{state}",
+                             detail="TX_MFA_REQUIRED"))
+    session.commit()
+    log.warning("TX_MFA_REQUIRED is now %s", state)
+    _tell_admins(session, f"TX_MFA_REQUIRED was turned {state} by whoever runs the server.")
+
+
+# --------------------------------------------------------------------------- codes (RFC 6238)
+STEP = 30
+
+
+def totp(key: bytes, step: int, digits: int = 6) -> str:
+    mac = hmac.new(key, struct.pack(">Q", step), hashlib.sha1).digest()
+    at = mac[-1] & 0x0F
+    return str((struct.unpack(">I", mac[at:at + 4])[0] & 0x7FFFFFFF) % 10 ** digits).zfill(digits)
+
+
+def _clean(code: str) -> str:
+    return re.sub(r"[\s-]", "", (code or "")[:64]).upper()
+
+
+def _match(key: str, code: str, now: float | None = None) -> int | None:
+    """The time step `code` belongs to, or None: this one, or one either side
+    for a phone whose clock is a little off."""
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return None
+    raw, current, found = base64.b32decode(key), int((now or time.time()) // STEP), None
+    for step in (current - 1, current, current + 1):
+        if hmac.compare_digest(totp(raw, step), code):
+            found = step
+    return found
+
+
+def _aad(row: UserMfa) -> bytes:
+    return secretbox.aad_for(row.id, row.user_id, "mfa")
+
+
+def _row(session, user) -> UserMfa | None:
+    return session.query(UserMfa).filter_by(user_id=user.id).populate_existing().one_or_none()
+
+
+def _row_or_new(session, user) -> UserMfa:
+    from sqlalchemy.exc import IntegrityError
+    row = _row(session, user)
+    if row is None:
+        session.add(UserMfa(user_id=user.id))
+        try:
+            session.commit()
+        except IntegrityError:                         # made by a parallel request
+            session.rollback()
+        row = _row(session, user)
+    return row
+
+
+def _recovery_hash(user_id: str, code: str) -> str:
+    return _hash(f"{user_id}:{code}")
+
+
+def _new_recovery_codes(session, user) -> list[str]:
+    """Ten new ones; the old ones stop working. 80 random bits each, so a hash
+    from a leaked database can't be worked backwards."""
+    session.query(MfaRecoveryCode).filter_by(user_id=user.id).delete(synchronize_session=False)
+    out = []
+    for _ in range(RECOVERY_CODES):
+        code = base64.b32encode(secrets.token_bytes(10)).decode()
+        session.add(MfaRecoveryCode(user_id=user.id, code_hash=_recovery_hash(user.id, code)))
+        out.append("-".join(code[i:i + 4] for i in range(0, 16, 4)).lower())
+    return out
+
+
+def recovery_left(session, user) -> int:
+    return session.query(MfaRecoveryCode).filter_by(user_id=user.id, used_at=None).count()
+
+
+def verify(session, user, code: str) -> bool:
+    """Spend a code from the app, or a recovery code. Each works once: the
+    conditional UPDATE is what decides, so of two requests with the same code
+    at the same moment only one gets in (Postgres re-checks the WHERE after the
+    row lock; SQLite has one writer). Commits."""
+    code = _clean(code)
+    row = _row(session, user)
+    if row is None or row.confirmed_at is None:
+        return False
+    if re.fullmatch(r"[A-Z2-7]{16}", code):
+        used = session.execute(update(MfaRecoveryCode).where(
+            MfaRecoveryCode.user_id == user.id, MfaRecoveryCode.used_at.is_(None),
+            MfaRecoveryCode.code_hash == _recovery_hash(user.id, code)).values(
+                used_at=_now()).execution_options(synchronize_session=False)).rowcount == 1
+        if used:
+            audit(session, user, "mfa_recovery_used", user)
+        session.commit()
+        if used:
+            left = recovery_left(session, user)
+            _mail(user, "A recovery code was used on your Run·dere account",
+                  f"Someone used a recovery code to confirm it was you. {left} of them are left.")
+        return used
+    try:
+        step = _match(secretbox.decrypt(row.secret_enc or "", _aad(row)), code)
+    except secretbox.SecretError as err:
+        log.error("a second step can't be checked: %s", err)
+        return False
+    if step is None:
+        return False
+    spent = session.execute(update(UserMfa).where(
+        UserMfa.id == row.id, UserMfa.secret_enc == row.secret_enc,
+        or_(UserMfa.last_step.is_(None), UserMfa.last_step < step)).values(
+            last_step=step).execution_options(synchronize_session=False)).rowcount == 1
+    session.commit()
+    return spent
+
+
+# Wrong codes count with wrong passwords, per account and per address (§4).
+_counting = threading.Lock()
+TOO_MANY = "Too many attempts. Wait a few minutes and try again."
+
+
+def attempt(request, session, user, check) -> bool | None:
+    """Run `check` as one sign-in attempt: True, False, or None when there have
+    been too many. It is counted before it runs and taken back if it was right,
+    so parallel guesses can't get past the limit."""
+    from app.authn_routes import _login_by_ip, _login_by_user
+    counters = ((_login_by_ip, client_ip(request)), (_login_by_user, user.username.lower()))
+    with _counting:
+        if any(limiter.blocked(key) for limiter, key in counters):
+            return None
+        for limiter, key in counters:
+            limiter.record(key)
+    ok = bool(check())
+    if ok:
+        with _counting:
+            for limiter, key in counters:
+                limiter.forgive(key)
+    return ok
+
+
+def reauthenticate(request, session, user, password: str, code: str) -> str:
+    """Before changing a password, an email or anything like it: the current
+    password (a local account) and, for someone with a second step, a code.
+    Returns what to tell them, or "" when it's them. With a second step on, the
+    answer doesn't say which of the two was wrong (§4)."""
+    from app import authn
+    local = user.auth_source == "local"
+
+    def password_ok() -> bool:
+        return not local or authn.verify_password(password, user.password_hash)
+    if not enrolled(session, user):
+        return "" if password_ok() else "Current password is incorrect"
+    ok = attempt(request, session, user,
+                 lambda: password_ok() and verify(session, user, code))
+    if ok is None:
+        return TOO_MANY
+    if ok:
+        return ""
+    return ("That password or code is incorrect" if local else "That code is incorrect")
+
+
+# --------------------------------------------------------------------------- setting it up
+def begin(session, user) -> dict:
+    """A new key for `user`, to show once: {key, svg}. The one they have now, if
+    any, works until `finish`."""
+    import segno
+    row = _row_or_new(session, user)
+    key = base64.b32encode(secrets.token_bytes(20)).decode()
+    row.pending_enc = secretbox.encrypt(key, _aad(row))
+    session.commit()
+    label = quote(f"Run·dere:{user.username}", safe=":")
+    uri = f"otpauth://totp/{label}?" + urlencode({"secret": key, "issuer": "Run·dere"},
+                                                 quote_via=quote)
+    # Drawn here, in the page: no outside service sees the key (§4).
+    svg = segno.make(uri, error="m").svg_inline(
+        border=4, dark="#000", light="#fff", omitsize=True)
+    return {"key": " ".join(key[i:i + 4] for i in range(0, 32, 4)), "svg": svg}
+
+
+def finish(session, user, code: str, *, replacing: bool, link: str | None = None) -> list[str] | None:
+    """Turn on the key from `begin` once `code` proves the app holds it; returns
+    the recovery codes, or None when the code is wrong. `link`: the one-time
+    setup link this set-up needs, spent in the same statement. Ends every
+    session: the caller starts a new one, which has passed a second step."""
+    from app import authn
+    row = _row(session, user)
+    if row is None or not row.pending_enc:
+        return None
+    try:
+        step = _match(secretbox.decrypt(row.pending_enc, _aad(row)), _clean(code))
+    except secretbox.SecretError as err:
+        log.error("a second step can't be set up: %s", err)
+        return None
+    if step is None:
+        return None
+    where = [UserMfa.id == row.id, UserMfa.pending_enc == row.pending_enc]
+    # Someone half signed in can only ever set up a FIRST second step.
+    where.append(UserMfa.confirmed_at.isnot(None) if replacing else UserMfa.confirmed_at.is_(None))
+    if link is not None:
+        where += [UserMfa.link_hash == _hash(link), UserMfa.link_expires_at > _now()]
+    done = session.execute(update(UserMfa).where(*where).values(
+        secret_enc=row.pending_enc, pending_enc=None, confirmed_at=_now(), last_step=step,
+        link_hash=None, link_expires_at=None).execution_options(
+            synchronize_session=False)).rowcount == 1
+    if not done:
+        session.rollback()
+        return None
+    codes = _new_recovery_codes(session, user)
+    before = user.token_version
+    authn.end_sessions(session, user)
+    if required(session):
+        # The tokens an admin chose to keep (§3) outlive this sign-out too.
+        session.query(PersonalApiToken).filter(
+            PersonalApiToken.user_id == user.id, PersonalApiToken.mfa_waived.is_(True),
+            PersonalApiToken.token_version == before).update(
+            {PersonalApiToken.token_version: user.token_version}, synchronize_session=False)
+    audit(session, user, "mfa_replaced" if replacing else "mfa_set_up", user)
+    session.commit()
+    _mail(user, "A second step was set up on your Run·dere account",
+          "Signing in now also needs a code from the authenticator app that was just set up. "
+          "Every other device was signed out.")
+    return codes
+
+
+def new_recovery_codes(session, user) -> list[str]:
+    codes = _new_recovery_codes(session, user)
+    audit(session, user, "mfa_recovery_made", user)
+    session.commit()
+    return codes
+
+
+def clear(session, user, *, actor: User | None) -> bool:
+    """Remove `user`'s second step and end their sessions (§4.1). It gives
+    whoever does it no way in: the password still stands, and where a second
+    step is required, setting it up again takes the one-time link as well.
+    WHO may do this is the caller's to check: the person, an admin, the
+    operator (`actor` None), or the manager of a managed account (D-286)."""
+    from app import authn
+    n = session.query(UserMfa).filter(
+        UserMfa.user_id == user.id, UserMfa.confirmed_at.isnot(None)).delete(
+        synchronize_session=False)
+    session.query(MfaRecoveryCode).filter_by(user_id=user.id).delete(synchronize_session=False)
+    if not n:
+        session.rollback()
+        return False
+    authn.end_sessions(session, user)
+    own = actor is not None and actor.id == user.id
+    audit(session, user, "mfa_removed" if own else "mfa_cleared", actor)
+    session.commit()
+    _mail(user, "The second step was removed from your Run·dere account",
+          ("You removed it." if own else
+           "Someone who looks after this server removed it, usually because of a lost phone.")
+          + " Every device was signed out. If a second step is required here, you'll be asked "
+            "to set it up again when you next sign in.")
+    return True
+
+
+# --------------------------------------------------------------------------- the one-time setup link
+def link_reaches(user) -> bool:
+    """Can the setup link be emailed to this person?"""
+    from app.email import email_configured
+    return bool(email_configured() and user.email)
+
+
+_links = RateLimiter(3, 900)       # setup emails per account, so a sign-in can't flood a mailbox
+
+
+def make_link(session, user, seconds: int) -> str:
+    """A new one-time setup link's secret; an earlier one stops working. It
+    never replaces the password: /second-step asks for both."""
+    row = _row_or_new(session, user)
+    opaque = secrets.token_urlsafe(32)
+    row.link_hash, row.link_expires_at = _hash(opaque), _now() + timedelta(seconds=seconds)
+    session.commit()
+    return opaque
+
+
+def link_url(base: str, opaque: str) -> str:
+    """The secret rides after the `#`, which browsers don't send: it is in no
+    request line, so in no server or proxy log."""
+    return f"{base.rstrip('/')}/second-step/link#{opaque}"
+
+
+def email_link(session, user) -> str:
+    """Email the setup link. "sent", "recent" (enough were sent lately),
+    "failed", or "none" when no email reaches this person."""
+    from app.email import send_email
+    if not link_reaches(user):
+        return "none"
+    if not _links.allow(user.id):
+        return "recent"
+    opaque = make_link(session, user, LINK_EMAILED)
+    # Never built from the request: whoever has the password could send a false
+    # Host header and have this email point at a server of theirs.
+    if settings.public_base_url:
+        how = f"Open this link in the browser you're signing in with:\n\n" \
+              f"{link_url(settings.public_base_url, opaque)}"
+    else:
+        how = ("In the browser you're signing in with, go to /second-step/link on your "
+               f"Run·dere server's address and paste this in:\n\n{opaque}")
+    ok = send_email(user.email, "Set up your second step for Run·dere",
+                    f"Someone signed in to Run·dere as {user.username} with the right password, "
+                    f"and needs to set up a second step.\n\n{how}\n\nIt works once, for an hour, "
+                    "and only together with your password.\n\nIf this wasn't you, don't open or "
+                    "share it: someone knows your password. Change it now.")
+    return "sent" if ok else "failed"
+
+
+def link_waiting(session, user) -> bool:
+    """Has this person an unused, unexpired setup link already?"""
+    return session.query(UserMfa.id).filter(
+        UserMfa.user_id == user.id, UserMfa.link_hash.isnot(None),
+        UserMfa.link_expires_at > _now()).first() is not None
+
+
+def link_user(session, opaque: str | None) -> User | None:
+    """Whose unused, unexpired setup link this is."""
+    if not opaque:
+        return None
+    row = session.query(UserMfa).filter(UserMfa.link_hash == _hash(opaque[:200]),
+                                        UserMfa.link_expires_at > _now()).one_or_none()
+    return session.get(User, row.user_id) if row is not None else None
+
+
+# --------------------------------------------------------------------------- half signed in
+PENDING_COOKIE, PENDING_TYP = "rundere_second_step", "second_step"
+LINK_COOKIE = "rundere_setup_link"
+CODE, SETUP = "code", "setup"
+# Five minutes to type a code. Setting up can mean installing an app and
+# finding an email first, so it gets longer; it opens nothing either way.
+_TTL = {CODE: 300, SETUP: 1800}
+
+
+def start(session, user, *, fresh: bool = False, turn_on: bool = False):
+    """The first step was right: hand over the half-signed-in cookie. Returns
+    (purpose, set_cookie). `fresh`: this request just made the account, so
+    nobody else can hold its password and no link is needed. `turn_on`: the
+    first admin asked for a second step from everyone; it starts once theirs
+    works."""
+    from app import authn
+    purpose = CODE if enrolled(session, user) else SETUP
+    now = int(time.time())
+    token = authn.jwt_encode({
+        "typ": PENDING_TYP, "sub": user.id, "ver": user.token_version, "pu": purpose,
+        "fr": bool(fresh), "on": bool(turn_on), "iat": now, "exp": now + _TTL[purpose]})
+
+    def set_cookie(response) -> None:
+        response.set_cookie(PENDING_COOKIE, token, max_age=_TTL[purpose], httponly=True,
+                            secure=settings.auth_cookie_secure, samesite="lax",
+                            path="/second-step")
+    return purpose, set_cookie
+
+
+def pending(request, session) -> tuple[User, dict] | None:
+    """Who is half signed in on this browser, and what is left to do."""
+    from app import authn
+    claims = authn.jwt_decode(request.cookies.get(PENDING_COOKIE, "") or "")
+    if not claims or claims.get("typ") != PENDING_TYP or _off():
+        return None
+    user = session.get(User, claims.get("sub"))
+    if user is None or not user.is_active or claims.get("ver") != user.token_version:
+        return None
+    # Set up (or cleared) in the meantime: start again with the password.
+    if (claims.get("pu") == CODE) != enrolled(session, user):
+        return None
+    return user, claims
+
+
+def clear_cookies(response) -> None:
+    response.delete_cookie(PENDING_COOKIE, path="/second-step")
+    response.delete_cookie(LINK_COOKIE, path="/")
+
+
+# --------------------------------------------------------------------------- identity providers
+# `amr` values from RFC 8176 §2 (Authentication Method Reference Values). Only
+# `mfa` says by itself that more than one factor was used. A provider may list
+# the methods instead: a password and something the person has counts, one
+# method alone doesn't. The rest (`mca`, `rba`, `geo`, `user`, `sms`, …) don't
+# prove a second factor, and an unknown value never counts.
+_AMR_MULTI = "mfa"
+_AMR_PASSWORD = "pwd"
+_AMR_HAS = frozenset({"otp",       # one-time password (RFC 4226, RFC 6238)
+                      "hwk",       # proof of possession of a hardware-secured key
+                      "sc"})       # smart card
+
+
+def provider_used_one(claims: dict) -> bool:
+    """Did the provider ask for a second step? Its token says so, or an admin
+    states that it always does (TX_OIDC_MFA_TRUSTED). Never assumed (§5)."""
+    if settings.oidc_mfa_trusted:
+        return True
+    amr = claims.get("amr")
+    if not isinstance(amr, list):
+        return False
+    used = {v for v in amr if isinstance(v, str)}
+    return _AMR_MULTI in used or (_AMR_PASSWORD in used and bool(used & _AMR_HAS))
+
+
+# --------------------------------------------------------------------------- log, mail, keys
+def audit(session, user: User, action: str, actor: User | None, detail: str = "") -> None:
+    session.add(AccountEvent(user_id=user.id, actor_id=actor.id if actor else None,
+                             action=action, detail=detail or None))
+
+
+def _mail(user: User, subject: str, body: str) -> None:
+    from app.email import send_email
+    if user.email:
+        send_email(user.email, subject,
+                   f"{body}\n\nAccount: {user.username}\n\nIf this wasn't you, change your "
+                   "password and tell whoever runs your server.")
+
+
+def rotate(session) -> int:
+    """Re-encrypt every key with the newest TX_SECRETS_KEYS key (D-151)."""
+    newest, n = secretbox.keyring()[0][0], 0
+    for row in session.query(UserMfa).all():
+        for column in ("secret_enc", "pending_enc"):
+            value = getattr(row, column)
+            if value and secretbox.key_id(value) != newest:
+                setattr(row, column, secretbox.encrypt(secretbox.decrypt(value, _aad(row)),
+                                                       _aad(row)))
+                n += 1
+    session.flush()
+    return n

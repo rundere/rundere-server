@@ -107,12 +107,11 @@ def oidc_callback(request: Request, code: str = "", state: str = "", error: str 
             return _fail("username linked to another SSO account")
         if user is None:
             return _fail("account not provisioned")
-        from datetime import datetime, timezone
-        user.last_login_at = datetime.now(timezone.utc)
-        session.commit()
-        token = authn.issue_web_token(user)
-
-    resp = RedirectResponse(_safe_next(saved.get("nx", "/")), status_code=HTTP_303_SEE_OTHER)
-    authn.set_session_cookie(resp, token)
+        # D-287: the provider's own second step counts when its token says one
+        # was used, or an admin states it always asks. Otherwise Run·dere asks.
+        from app.second_step import provider_used_one
+        from app.second_step_routes import sign_in
+        resp = sign_in(request, session, user, saved.get("nx", "/"),
+                       passed=provider_used_one(claims))
     resp.delete_cookie(_STATE_COOKIE, path="/")
     return resp

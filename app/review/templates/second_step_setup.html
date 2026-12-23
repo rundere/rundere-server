@@ -1,0 +1,44 @@
+{% extends "authcard.html" %}
+{% block title %}Set up your second step{% endblock %}
+{% block body %}
+<div class="card">
+  <div class="brand"><h1><span class="rd-lockup-stacked" role="img" aria-label="Run·dere"></span></h1><span>set up your second step</span></div>
+  <p class="sub">Signed in as <b>{{ u.username }}</b>, almost. This server needs a second step
+    as well as your password: a code from an authenticator app on your phone.</p>
+  {% if error %}<div class="err">{{ error }}</div>{% endif %}
+  {% if key_problem %}
+  <div class="err">This server can't store a second step yet. Ask whoever runs it: its encryption
+    key (<code>TX_SECRETS_KEYS</code>) isn't set up.</div>
+  {% elif not link_ok %}
+    {# A password alone mustn't be enough to get here first (§4). #}
+    {% if emailed %}
+    <p class="sub">To check it's really you, we've emailed you a link. Open it
+      <b>in this browser</b> to go on. It works for an hour.</p>
+    <form method="post" action="/second-step/setup/link">
+      <input type="hidden" name="next" value="{{ next }}">
+      <button type="submit">Send it again</button>
+    </form>
+    <div class="links"><a href="/second-step/link">Paste the link instead</a></div>
+    {% else %}
+    <p class="sub">To check it's really you, this takes a one-time link too, and no email from this
+      server reaches you. Ask an admin for a <b>setup link</b> and open it in this browser.</p>
+    <div class="links"><a href="/second-step/link">Paste the link</a></div>
+    {% endif %}
+  {% elif key %}
+    {% include "_second_step_key.html" %}
+    <form method="post" action="/second-step/setup">
+      <input type="hidden" name="next" value="{{ next }}">
+      <label for="code">Code</label>
+      <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" autofocus required>
+      <button type="submit">Turn it on</button>
+    </form>
+  {% else %}
+    <p class="sub">Have your authenticator app ready. Any app that does time-based codes works,
+      such as the one in your password manager. The key is shown once.</p>
+    <form method="post" action="/second-step/setup/key">
+      <input type="hidden" name="next" value="{{ next }}">
+      <button type="submit">Show the QR code</button>
+    </form>
+  {% endif %}
+</div>
+{% endblock %}

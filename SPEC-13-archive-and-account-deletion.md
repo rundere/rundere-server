@@ -14,7 +14,7 @@ removes its credentials and files, but nothing deletes an account.
 
 This spec has three parts, in the order the work depends on them:
 
-1. **The table-ownership map** (§1): what each of the 61 tables holds, how a
+1. **The table-ownership map** (§1): what each of the 63 tables holds, how a
    row is tied to a person, and what export and deletion do with it.
 2. **D-241, the Run·dere archive** (§2): a versioned export of a person's own
    data.
@@ -54,7 +54,7 @@ server, are left for 5.x (owner, 2026-11-13). **§7 proposes import and the trip
 The "Export" and "On deletion" columns are summaries. §2.4 and §3.5 are the
 rules.
 
-### 1.2 Account and sign-in (14 tables)
+### 1.2 Account and sign-in (16 tables)
 
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
@@ -64,6 +64,8 @@ rules.
 | `oauth_codes` | Hashes of one-time sign-in codes | `user_id` | Never | Deleted |
 | `oauth_grants` | A person's consent to a connected app | `user_id` | Never | Deleted |
 | `personal_api_tokens` | Hashes of `ypat_…` tokens | `user_id` | Never | Deleted |
+| `user_mfa` | The key for a person's second step at sign-in, encrypted (SPEC-17) | `user_id` | Never | Deleted, ciphertext included |
+| `mfa_recovery_codes` | Hashes of recovery codes for a lost phone | `user_id` | Never | Deleted |
 | `api_keys` | Hashes of ingest keys | `user_id` (nullable) | Never | Deleted. A key that a batch of another owner still points at is revoked and unlinked instead |
 | `user_integrations` | AirTrail and AdventureLog connections, with the encrypted credential | `user_id` | Never, nothing from this table (D-151) | Deleted, ciphertext included (D-151) |
 | `inbox_addresses` | The person's email-forward token | `user_id` (primary key) | Never: the token is a capability | Deleted |
@@ -196,7 +198,7 @@ YONDER-375; owner, 2026-11-13.)
   Shared trips are held to a narrower rule still (§2.4).
 - **Never a credential** (D-151). No password hash, token, token hash, API
   key, integration credential or its hint, forwarding address, SSO subject or
-  OAuth data. Nothing from the eight tables §1.2 marks "Never".
+  OAuth data. Nothing from the ten tables §1.2 marks "Never".
 - **Web only, behind a fresh sign-in.** The pages live under Account in the
   browser. There is no `/api/v1` endpoint, no MCP tool, and a personal API
   token or OAuth token can't start or download an export. The apps link to
