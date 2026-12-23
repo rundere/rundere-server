@@ -33,6 +33,12 @@ Families already plan together by being on the same trips. Two things are missin
   rights. Amends D-122, D-199 and D-211: a manager is one more way to view a trip. §4.1
   has the rules.
 
+- **D-288 — Household members are picked, never matched, and no manager outranks another.**
+  A name on a booking or typed as a guest never puts a member on a trip; ticking them does
+  (§4). A manager can't remove or demote another manager, but any manager can close the
+  household. An account leaves one household before it joins another. A manager never learns
+  whether the person they invite has an account (§6).
+
 This replaces the idea of a workspace that owns its members' data, which would have
 rewritten ownership on every personal table.
 
@@ -53,7 +59,7 @@ another server uses a linked trip (SPEC-14).
 - **Pickers** put household members first when choosing travellers and shares. They count
   as people you know (D-265, D-285).
   - **What that shows:** a member's name and username, both ways. Not who they travel with,
-    the travellers they made. An invitation makes nobody known. An account that is closed
+    or the travellers they made. An invitation makes nobody known. An account that is closed
     or waiting to be deleted drops out.
   - **What adding them to a trip then shows (open question for the owner).** A person on a
     trip counts in its combined preferences (D-251): diet, cuisines they avoid, allergies,
@@ -215,8 +221,8 @@ settles it per region before opening one.
 | `trip_members` | adds `via_household`: shares to remove when someone leaves |
 
 - **Scope:** new predicates in `app/scope.py`: `household_of`, `is_household_manager`,
-  `can_act_for`, `managed_owner_ids`. An automatic share is an ordinary share row, so it changes no
-  predicate. A manager's view of a managed account's trips does: `trip_filter`,
+  `can_act_for`, `managed_owner_ids`. An automatic share is an ordinary share row, so it
+  changes no predicate. A manager's view of a managed account's trips does: `trip_filter`,
   `can_view_trip` and `trip_role` gain §4.2's row.
 - **Export (SPEC-13 §7.2):** a member's archive holds the household's name and their role.
   A manager's also holds the people without a login, in full.
