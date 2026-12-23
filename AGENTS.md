@@ -34,7 +34,10 @@ python3 rules.py --docs > RULES.md    # regenerate after ANY change to rules.py
 - **`uv.lock` is checked in CI** (`uv lock --check`). If you change dependencies
   in `pyproject.toml`, run `uv lock` and commit the lockfile in the same PR.
 - CI (`.github/workflows/ci.yml`) runs the suite and the `validate.py` accuracy
-  line on every push and PR.
+  line on every push and PR. It runs the suite on Postgres too, which enforces
+  the foreign keys and column lengths that SQLite ignores, and upgrades the last
+  release's database (`scripts/check_upgrade.sh`). To run the suite on Postgres
+  yourself, point `TX_DATABASE_URL` at an **empty, throwaway** database.
 
 ## Where things are
 

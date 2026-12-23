@@ -139,7 +139,7 @@ def _route_or_skip(fn):
 
 def _web_batches():
     with SessionLocal() as s:
-        return [b for b in s.query(IngestBatch).all()
+        return [b for b in s.query(IngestBatch).order_by(IngestBatch.received_at)
                 if (b.payload or {}).get("capture_channel") == "web"]
 
 
@@ -197,7 +197,7 @@ def test_capture_web_rejects_private_url_ssrf():
 
 def _maps_batches():
     with SessionLocal() as s:
-        return [b for b in s.query(IngestBatch).all()
+        return [b for b in s.query(IngestBatch).order_by(IngestBatch.received_at)
                 if (b.payload or {}).get("capture_channel") == "maps_url"]
 
 
@@ -236,7 +236,7 @@ def test_capture_maps_url_without_a_date_is_kept(monkeypatch):
 
 def _apple_batches():
     with SessionLocal() as s:
-        return [b for b in s.query(IngestBatch).all()
+        return [b for b in s.query(IngestBatch).order_by(IngestBatch.received_at)
                 if (b.payload or {}).get("capture_channel") == "apple_maps_url"]
 
 

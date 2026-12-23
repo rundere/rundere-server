@@ -24,7 +24,7 @@ if DEPS:
     from app.config import settings
     from app.db import SessionLocal, engine
     from app.main import app
-    from app.models import AccountEvent, Base, OAuthGrant, PersonalApiToken, User
+    from app.models import AccountEvent, Base, OAuthGrant, PersonalApiToken, RefreshToken, User
 
     Base.metadata.create_all(engine)
     settings.auth_cookie_secure = False
@@ -36,7 +36,7 @@ if DEPS:
         monkeypatch.setattr(settings, "smtp_from", "")
         with SessionLocal() as s:
             uids = [u.id for u in s.query(User).filter(User.username.like("sh-%")).all()]
-            for m in (AccountEvent, OAuthGrant, PersonalApiToken):
+            for m in (AccountEvent, OAuthGrant, PersonalApiToken, RefreshToken):
                 s.query(m).filter(m.user_id.in_(uids)).delete(synchronize_session=False)
             s.query(User).filter(User.id.in_(uids)).delete(synchronize_session=False)
             s.commit()

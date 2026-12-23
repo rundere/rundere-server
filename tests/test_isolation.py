@@ -135,7 +135,7 @@ if DEPS:
         from app.models import TravelerIdentity, TripTraveler
         owner = _user("iso-to")
         with SessionLocal() as s:
-            trav = TravelerIdentity(display_name="iso-trav-person", kind="companion")
+            trav = TravelerIdentity(display_name="iso-trav-person", kind="guest")
             s.add(trav)
             s.commit()
             s.refresh(trav)
@@ -206,7 +206,7 @@ if DEPS:
         from planning.runner import load_profile
         from app.models import PackingProfile, TravelerIdentity
         with SessionLocal() as s:
-            tr = TravelerIdentity(display_name="pk-trav", kind="companion")
+            tr = TravelerIdentity(display_name="pk-trav", kind="guest")
             s.add(tr)
             s.commit()
             s.refresh(tr)
@@ -222,7 +222,7 @@ if DEPS:
         with no linked traveller sees the 'ask an admin' state."""
         from app.models import TravelerIdentity
         with SessionLocal() as s:
-            tr = TravelerIdentity(display_name="tp-person", kind="companion")
+            tr = TravelerIdentity(display_name="tp-person", kind="guest")
             s.add(tr)
             s.commit()
             s.refresh(tr)
