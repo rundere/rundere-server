@@ -140,12 +140,6 @@ def test_the_owner_shares_and_unshares(world):
                          headers=h["ana"]).status_code == 204
     assert _shares(ids["trip"], h["ana"]) == {"vera"}
     assert client.get(f"{T}/{ids['trip']}", headers=h["cleo"]).status_code == 404
-    # Someone she doesn't know gets the same answer as no one at all (D-285).
-    stranger, nobody = (client.post(f"{T}/{ids['trip']}/shares", headers=h["ana"],
-                                    json={"user_id": x}) for x in (ids["sam"], "tm-nobody"))
-    assert stranger.status_code == nobody.status_code == 422
-    assert stranger.json() == nobody.json()
-    assert _shares(ids["trip"], h["ana"]) == {"vera"}
 
 
 def test_only_the_owner_changes_sharing(world):

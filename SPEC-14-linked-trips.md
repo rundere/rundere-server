@@ -86,6 +86,11 @@ port. The host must be reachable from it.
     with an account here, and take longer for a real account than for a made-up one.
   - **It ends** when it is cancelled, when it expires, or when the person who asked no
     longer decides who sees the trip. No MCP tools, as for all sharing.
+  - **Known limits.** Email addresses aren't verified here, so a request by email reaches
+    the account that gives that address. A person who said no by mistake can't take it
+    back until the request expires, and cancelling and asking again renews it. Anyone with
+    an account can put a request, with their username and a trip's name, on another
+    person's Home, and a "no" covers one trip.
 
 ## 3. Invitations
 
