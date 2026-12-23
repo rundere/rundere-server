@@ -516,3 +516,59 @@ def test_a_better_or_moved_location_still_replaces_the_pin():
     assert geo.keep_better(old, better) is better
     assert geo.keep_better(old, moved) is moved            # values changed: old pin is wrong now
     assert geo.keep_better(None, moved) is moved
+
+
+def _drives(ids, n):
+    """`n` drives with a road line of five points and two pins each."""
+    from resolve.routing import encode_polyline
+    with SessionLocal() as s:
+        for k in range(n):
+            line = [(33 + k + i / 10, -112.0) for i in range(5)]
+            s.add(TripActivity(
+                trip_id=ids["trip"], type="drive", starts_at=f"2031-05-02T1{k}:00",
+                values={"when": f"2031-05-02T1{k}:00", "from": f"Stop {k}", "to": f"Stop {k + 1}"},
+                geo={"points": [{"role": r, "label": r, "lat": la, "lon": lo, "source": "photon",
+                                 "address": None}
+                                for r, (la, lo) in (("from", line[0]), ("to", line[-1]))],
+                     "route": {"polyline": encode_polyline(line)}}))
+        s.commit()
+
+
+def test_one_pdf_draws_only_so_many_drive_maps(trip, monkeypatch):
+    """Past the cap a drive is still printed, and says why it has no map."""
+    _drives(trip, 4)
+    assert _html(trip).count('class="route-map"') == 4 and pdf.NO_ROUTE_MAP not in _html(trip)
+    monkeypatch.setattr(pdf, "MAX_DRIVE_MAPS", 3)
+    html = _html(trip)
+    assert html.count('class="route-map"') == 3 and html.count(pdf.NO_ROUTE_MAP) == 1
+    assert "Stop 4" in html
+
+
+def test_every_map_in_a_pdf_shares_one_total(trip, monkeypatch):
+    from app.trips import maps
+    _drives(trip, 4)
+    drawn, real = [], maps.render_map
+
+    def count(markers, lines, **kw):
+        drawn.append(sum(len(ln.points) for ln in lines))
+        return real(markers, lines, **kw)
+    monkeypatch.setattr(maps, "render_map", count)
+    # The flight's arc (49), then per drive its line twice (5 + 5) and two pins (40).
+    monkeypatch.setattr(pdf, "MAX_DRAWN", 49 + 2 * 50)
+    html = _html(trip)
+    assert html.count('class="route-map"') == 2 and html.count(pdf.NO_ROUTE_MAP) == 2
+    assert sum(drawn) <= pdf.MAX_DRAWN
+
+
+def test_a_long_note_without_spaces_is_laid_out_quickly(trip):
+    """The table's columns are fixed, not worked out from the text."""
+    import time
+    with SessionLocal() as s:
+        note = "".join(chr(0x4E00 + i * i * 7 % 20000) for i in range(6000))
+        s.add(TripActivity(trip_id=trip["trip"], type="dining", starts_at="2031-05-02",
+                           values={"when": "2031-05-02", "name": "Example Cafe", "address": note,
+                                   "notes": note}))
+        s.commit()
+        began = time.monotonic()
+        assert pdf.render_timeline_pdf(s, s.get(Trip, trip["trip"])).startswith(b"%PDF")
+    assert time.monotonic() - began < 10

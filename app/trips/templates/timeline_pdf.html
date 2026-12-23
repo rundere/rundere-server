@@ -28,6 +28,9 @@
             color: #365f86; margin: 0 0 5pt; padding-bottom: 3pt;
             border-bottom: 1px solid #d9d9de; page-break-after: avoid; }
 
+  /* Fixed widths: the columns don't depend on the text, so laying out a long
+     note is no more work than its length. */
+  .act, .fields { table-layout: fixed; }
   .act { display: table; width: 100%; padding: 6pt 0 7pt;
          border-bottom: 1px solid #ececef; page-break-inside: avoid; }
   .act:last-child { border-bottom: none; }
@@ -42,7 +45,7 @@
   .subtitle { color: #545459; }
   .fields { margin-top: 4pt; width: 100%; border-collapse: collapse; }
   .fields td { padding: 1pt 8pt 1pt 0; vertical-align: top; font-size: 8.8pt; }
-  .fields td.k { color: #6a6a6f; white-space: nowrap; width: 30mm; }
+  .fields td.k { color: #6a6a6f; width: 30mm; }
   .fields td.v { color: #17181a; }
   .fields tr.code td.v { font-family: "DejaVu Sans Mono", monospace; font-weight: bold; }
   .long { margin-top: 3pt; font-size: 8.8pt; color: #3d3d42; white-space: pre-wrap; }
@@ -136,7 +139,7 @@
       {% for r in a.rows if r.long %}
       <div class="long"><b>{{ r.label }}:</b> {{ r.value }}</div>
       {% endfor %}
-      {% if a.route_map %}<img class="route-map" src="{{ a.route_map }}" alt="Route map">{% endif %}
+      {% if a.route_map %}<img class="route-map" src="{{ a.route_map }}" alt="Route map">{% elif a.route_note %}<div class="map">{{ a.route_note }}</div>{% endif %}
       {% if a.map_url %}<div class="map"><a href="{{ a.map_url }}">Open map ↗</a></div>{% endif %}
     </div>
   </div>

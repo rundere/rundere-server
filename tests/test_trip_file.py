@@ -240,6 +240,19 @@ if DEPS:
         ("https://goo.gl/maps/abc", True),
         ("https://maps.apple.com/?q=Kelp", True),
         ("https://maps.apple/p/abc", True),
+        ("https://www.google.com/maps/@64.1,-21.9,12z", True),
+        ("https://www.google.com/maps/dir/Harbour/Kelp%2FHouse", True),
+        ("https://www.google.com/maps/d/viewer?mid=abc", True),
+        ("https://maps.apple.com/place?place-id=I1", True),
+        ("https://google.zz/maps?c=SECRET", False),
+        ("https://www.google.com.zz/maps?c=SECRET", False),
+        ("https://www.google.com/maps/../url?q=SECRET", False),
+        ("https://www.google.com/maps/place/%2e%2E/../url?q=SECRET", False),
+        ("https://www.google.com/maps/%252e%252e/url?q=SECRET", False),
+        ("https://www.google.com/maps/place/..%2f..%2furl?q=SECRET", False),
+        ("https://www.google.com/maps/..\\url?q=SECRET", False),
+        ("https://www.google.com/maps/other/SECRET", False),
+        ("https://maps.apple.com/other/SECRET", False),
         ("https://google.evil.example/maps?c=SECRET", False),
         ("https://calendar.google.com/x?next=/maps&t=SECRET", False),
         ("https://maps.google.com.evil.example/maps?c=SECRET", False),
@@ -706,6 +719,40 @@ if DEPS:
         assert 303 in codes and codes <= {303, 409}
         assert len(list((Path(settings.export_dir) / ben.id).iterdir())) == 1
 
+    @pytest.mark.parametrize("silent, whole", [(0.2, 60), (60, 0.2)])
+    def test_an_upload_that_stops_arriving_lets_go(monkeypatch, silent, whole):
+        """Straight to the app: the client sends half a file, then nothing (or a
+        few bytes at a time, for ever)."""
+        import asyncio
+        from app.trips import file_routes
+        ben = _user("ben")
+        c = _web(ben)
+        monkeypatch.setattr(file_routes, "SILENT_SECONDS", silent)
+        monkeypatch.setattr(file_routes, "UPLOAD_SECONDS", whole)
+        body = (b'--x\r\nContent-Disposition: form-data; name="file"; filename="t.zip"\r\n'
+                b"Content-Type: application/zip\r\n\r\n" + _zip()[:200])
+        sent, answer = [body], []
+
+        async def receive():
+            if sent:
+                return {"type": "http.request", "body": sent.pop(), "more_body": True}
+            await asyncio.sleep(3600 if silent < 1 else 0.02)
+            return {"type": "http.request", "body": b"x", "more_body": True}
+
+        async def send(message):
+            answer.append(message)
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "scheme": "http",
+                 "method": "POST", "path": "/trips/import", "raw_path": b"/trips/import",
+                 "query_string": b"", "root_path": "", "server": ("testserver", 80),
+                 "client": ("testclient", 1), "headers": [
+                     (b"host", b"testserver"),
+                     (b"content-type", b"multipart/form-data; boundary=x"),
+                     (b"cookie", "; ".join(f"{k.name}={k.value}" for k in c.cookies.jar).encode())]}
+        asyncio.run(asyncio.wait_for(app(scope, receive, send), 10))
+        assert answer[0]["status"] == 408 and (b"connection", b"close") in answer[0]["headers"]
+        assert not list(Path(settings.export_dir).glob("*/*"))
+        assert _upload(c, _zip()).status_code == 303       # the next one isn't held up
+
     def test_a_failed_import_doesnt_bring_back_a_file_replaced_since():
         ben = _user("ben")
         c = _web(ben)
@@ -833,6 +880,24 @@ if DEPS:
             "many road lines": _doc(timeline=[
                 _road_item(n, trip_file.MAX_LINE)
                 for n in range(trip_file.MAX_LINES // trip_file.MAX_LINE + 1)]),
+            "too many items": _doc(timeline=[
+                _item(id=f"a-{n}") for n in range(trip_file.MAX_ITEMS + 1)]),
+            "too many fields filled in": _doc(timeline=[
+                _item(id=f"a-{n}", type="flight", values={"when": "2027-05-02", **{k: "x" for k in (
+                    "airline", "flightNumber", "from", "to", "confirmation", "notes", "sourceLink")}})
+                for n in range(trip_file.MAX_FIELDS // 8 + 1)]),
+            "too much text": _doc(timeline=[
+                _item(id=f"a-{n}", values={"notes": f"{n:05} " * 3300}) for n in range(13)]),
+            "too many lines": _doc(notes="a\n" * (trip_file.MAX_TEXT // 80 + 1)),
+            "names on every item": _doc(
+                travellers=[{"ref": f"t{n}", "name": f"{n:064}", "is_me": False} for n in range(100)],
+                timeline=[_item(id=f"a-{n}", **{"for": [f"t{k}" for k in range(100)]})
+                          for n in range(40)]),
+            "too many stops": _doc(timeline=[_item(geo={
+                "points": [pin] * (trip_file.MAX_STOPS + 1), "route": None, "complete": True})]),
+            "too many pins": _doc(timeline=[_item(id=f"a-{n}", geo={
+                "points": [pin] * trip_file.MAX_STOPS, "route": None, "complete": True})
+                for n in range(trip_file.MAX_PINS // trip_file.MAX_STOPS + 1)]),
             "no such cancellation": _doc(cancelled_at="2027-13-01T00:00:00Z"),
             "blank name": _doc(name="   "),
             "long name": _doc(name="x" * 201),
@@ -925,6 +990,19 @@ if DEPS:
         for data in (bomb, bomb.replace(real, (10).to_bytes(4, "little"))):
             with pytest.raises(BadArchive):
                 _read(data, tmp_path)
+
+    def test_a_file_unzipped_and_zipped_again_is_still_a_trip_file(tmp_path):
+        """Zip tools add a line for each folder (7-Zip, Finder, `zip -r`)."""
+        tf = _read(_zip(extra=[("trips/", b"")]), tmp_path)
+        assert tf.trip["name"] == "Tfx Sent" and tf.unknown == 0
+        for name in ("../", "/", "trips//", "C:/", "a/../"):
+            with pytest.raises(BadArchive, match="damaged"):
+                _read(_zip(extra=[(name, b"")]), tmp_path)
+        with pytest.raises(BadArchive, match="damaged"):   # a folder with something in it
+            _read(_zip(extra=[("trips/", b"x")]), tmp_path)
+        with pytest.raises(BadArchive, match="more than"):
+            with _reader(tmp_path, _zip(extra=[(f"f{n}/", b"") for n in range(20)]), max_entries=20):
+                pass
 
     def test_a_bomb_cannot_buy_room_with_padding(tmp_path):
         """The ratio is of what is read: not of a file we ignore, nor of a size

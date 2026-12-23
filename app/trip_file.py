@@ -35,7 +35,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -58,7 +58,14 @@ _PATH = re.compile(r"trips/[A-Za-z0-9_-]{1,64}\.json")
 # One trip is small. These hold whatever TX_IMPORT_MAX_MB allows an account.
 LIMITS = Limits(max_unpacked=17 * MB, max_manifest=1 * MB, max_json=16 * MB,
                 max_values=200_000, max_depth=12)
-MAX_ITEMS, MAX_PEOPLE = 5000, 200        # as in trip-file.schema.json
+# The rest is what the trip page and the PDF can lay out in a few seconds. A long
+# trip has a hundred or two items, and a directions link at most a couple dozen stops.
+MAX_ITEMS, MAX_PEOPLE, MAX_STOPS = 400, 200, 50      # as in trip-file.schema.json
+MAX_PINS = 2000                          # in one trip
+MAX_FIELDS = 1700                        # filled in, in one trip: each is a line in the PDF
+MAX_TEXT = 250_000                       # characters, all of a trip's text together
+_LINE = 80                               # and a line break takes as much room as this
+_PICTURE = re.compile("[\u2600-\u27bf\U0001f000-\U0001faff]")       # an emoji is drawn, not written
 # Every page with a map, and the PDF, decodes and draws the road lines. A line
 # from a router has a few hundred points.
 MAX_LINE, MAX_LINES = 2000, 50_000       # points in one line, and in all of them
@@ -108,7 +115,22 @@ FIELDS: dict[str, Fields] = {
 _TIMES = {"when", "endWhen"}
 _WHEN = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})?)?")
 _HTTP = re.compile(r"https?://", re.I)
-_MAP_HOST = re.compile(r"((www|maps)\.)?google\.(com(\.[a-z]{2})?|co\.[a-z]{2}|[a-z]{2}|cat)")
+# The countries Google has a site in. A name like google.<something> outside this
+# list can be anyone's.
+_GOOGLE = frozenset(f"{www}google.{tld}" for www in ("", "www.", "maps.") for tld in """
+    com ac ad ae al am as at az ba be bf bg bi bj bs bt by ca cat cc cd cf cg ch ci cl cm cn
+    co.ao co.bw co.ck co.cr co.id co.il co.in co.jp co.ke co.kr co.ls co.ma co.mz co.nz co.th co.tz
+    co.ug co.uk co.uz co.ve co.vi co.za co.zm co.zw com.af com.ag com.ai com.ar com.au com.bd com.bh
+    com.bn com.bo com.br com.bz com.co com.cu com.cy com.do com.ec com.eg com.et com.fj com.gh com.gi
+    com.gt com.hk com.jm com.kh com.kw com.lb com.ly com.mm com.mt com.mx com.my com.na com.ng com.ni
+    com.np com.om com.pa com.pe com.pg com.ph com.pk com.pr com.py com.qa com.sa com.sb com.sg com.sl
+    com.sv com.tj com.tr com.tw com.ua com.uy com.vc com.vn cv cz de dj dk dm dz ee es fi fm fr ga ge
+    gg gl gm gr gy hn hr ht hu ie im iq is it je jo kg ki kz la li lk lt lu lv md me mg mk ml mn mu mv
+    mw ne nl no nr nu pl pn ps pt ro rs ru rw sc se sh si sk sm sn so sr st td tg tl tm tn to tt vu ws
+    """.split())
+# What follows /maps/ in a link to a place, a route, a search or a shared map.
+_GOOGLE_PAGES = {"place", "dir", "search", "d"}
+_APPLE_PAGES = {"place", "directions", "search", "p"}
 # The Source field holds a link or plain text ("Re: your booking"). This is what a
 # client could take for a link that isn't to a web page.
 _OTHER_LINK = re.compile(r"\s*(?!https?:)([a-z][a-z0-9+.-]*://|(javascript|vbscript):|"
@@ -127,11 +149,27 @@ def _map_page(link: str) -> bool:
         return False
     if url.scheme.lower() not in ("http", "https") or "@" in url.netloc or port:
         return False
-    maps = url.path == "/maps" or url.path.startswith("/maps/")
-    if _MAP_HOST.fullmatch(host):
-        return maps or (host.startswith("maps.") and url.path in ("", "/"))
-    return host in ("maps.app.goo.gl", "maps.apple.com", "maps.apple") or (
-        host in ("goo.gl", "g.co") and maps)
+    # "/maps/../url" is another page. Unwrapped until it stops changing, since a
+    # server may read "%252e" as a dot too.
+    path, plain = url.path, unquote(url.path)
+    for _ in range(4):
+        if plain == path:
+            break
+        path, plain = plain, unquote(plain)
+    else:
+        return False
+    if {".", ".."} & set(re.split(r"[/\\]", plain)):
+        return False
+    parts = [p for p in url.path.split("/") if p]
+    if host in _GOOGLE:
+        if parts[:1] != ["maps"]:
+            return host.startswith("maps.") and not parts
+        return len(parts) == 1 or parts[1] in _GOOGLE_PAGES or parts[1].startswith("@")
+    if host in ("goo.gl", "g.co"):
+        return parts[:1] == ["maps"]
+    if host in ("maps.apple.com", "maps.apple"):
+        return not parts or parts[0] in _APPLE_PAGES
+    return host == "maps.app.goo.gl"
 
 
 def _year_ok(text: str | None) -> bool:
@@ -142,6 +180,24 @@ def _year_ok(text: str | None) -> bool:
 def _too_long(start: str | None, end: str | None) -> bool:
     return bool(start and end
                 and (date.fromisoformat(end) - date.fromisoformat(start)).days >= MAX_DAYS)
+
+
+def _too_much(doc: dict) -> bool:
+    """More pins, fields or text than a trip file may hold. Text counts as often as it is
+    shown: a traveller's name again on each item it is for."""
+    names = {p["ref"]: len(p["name"]) + 2 for p in doc["travellers"]}
+    pins, fields, texts = 0, 0, [doc["notes"], doc["cancel_reason"]]
+    room = sum(names.values())
+    for item in doc["timeline"]:
+        points = (item["geo"] or {}).get("points") or []
+        pins += len(points)
+        fields += len(item["values"])
+        texts += [item["cancel_reason"], *item["values"].values()]
+        texts += [t for p in points for t in (p["label"], p["address"])]
+        room += sum(names[ref] for ref in item["for"])
+    room += sum(len(t) + _LINE * (len(t.splitlines()) - 1
+                                    + len(_PICTURE.findall(t))) for t in texts if t)
+    return pins > MAX_PINS or fields > MAX_FIELDS or room > MAX_TEXT
 
 
 def _day(value) -> str | None:
@@ -271,7 +327,7 @@ class _Pins:
             label, address = self._label(a, p)
             points.append({"role": p["role"], "label": label, "lat": p["lat"], "lon": p["lon"],
                            "source": p.get("source") or "link", "address": address})
-        if not points:
+        if not points or len(points) > MAX_STOPS:
             return None
         whole = len(points) == len(self._of(a))      # a road through a missing pin shows it
         return {"points": points, "route": self._route(a.geo.get("route")) if whole else None,
@@ -338,6 +394,8 @@ def trip_document(session: Session, user: User, trip: Trip, *, notes: bool,
     doc["travellers"] = [{**p, "name": p["name"][:128]} for p in people.listing()]
     if len(doc["travellers"]) > MAX_PEOPLE:
         raise NotPossible(f"A trip file can hold {MAX_PEOPLE} people at most.")
+    if _too_much(doc):
+        raise NotPossible("This trip has more text or places than a trip file can hold.")
     return doc
 
 
@@ -465,6 +523,8 @@ def _check_trip(doc: dict, out: TripFile) -> None:
                 raise BadArchive(archive_read.TOO_BIG)
         items.append(item)
     doc["timeline"] = items
+    if _too_much(doc):
+        raise BadArchive(archive_read.TOO_BIG)
 
 
 def _instant(text: str) -> datetime | None:

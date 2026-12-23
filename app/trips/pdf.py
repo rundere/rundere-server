@@ -49,6 +49,29 @@ _BRIEFING_TOPICS = tuple(t for _, ts in _BRIEFING_GROUPS for t in ts)
 _FOUND_ENDS = {"flight", "train", "cruise"}
 
 
+# What one PDF draws, all its maps together (SPEC-13 §7.7): far past any real trip.
+MAX_DRIVE_MAPS = 100
+MAX_DRAWN = 120_000                      # points of lines; a pin is many points' work
+_PIN_COST = 20
+_CAPTION = 80                            # characters; a drive's map is 560 px wide
+NO_ROUTE_MAP = "Map left out: this PDF already has as many route maps as it can hold."
+
+
+class _Budget:
+    """Shared by every map in one PDF."""
+
+    def __init__(self):
+        self._drives, self._drawn = MAX_DRIVE_MAPS, MAX_DRAWN
+
+    def take(self, points: int, *, pins: int = 0, drive_map: bool = False) -> bool:
+        cost = points + pins * _PIN_COST
+        if cost > self._drawn or drive_map and not self._drives:
+            return False
+        self._drawn -= cost
+        self._drives -= drive_map
+        return True
+
+
 @dataclass(frozen=True)
 class Sections:
     """What goes in the PDF. The defaults are the PDF before D-233, so a link
@@ -176,8 +199,10 @@ def _add_maps(days: list[dict]) -> dict:
     """Number every located place in timeline order and draw the maps: a
     'Getting there' map for flights, a 'Trip map' for everything on the
     ground, and an A→B map on each road trip. Returns the overview context;
-    each activity dict gains `map_no` and (road trips) `route_map`."""
+    each activity dict gains `map_no` and (road trips) `route_map`, or
+    `route_note` once the PDF has all the maps it can hold."""
     from app.trips import maps
+    budget = _Budget()
     ground_markers, ground_lines = [], []
     flight_markers, flight_lines, seen_airports = [], [], set()
     legend: dict[str, str] = {}
@@ -191,9 +216,9 @@ def _add_maps(days: list[dict]) -> dict:
             if a["type"] == "flight":
                 if "from" in pts and "to" in pts:
                     f, t = pts["from"][0], pts["to"][0]
-                    flight_lines.append(maps.Line(
-                        maps.great_circle((f["lat"], f["lon"]), (t["lat"], t["lon"])),
-                        colour))
+                    arc = maps.great_circle((f["lat"], f["lon"]), (t["lat"], t["lon"]))
+                    if budget.take(len(arc)):
+                        flight_lines.append(maps.Line(arc, colour))
                     for p in (f, t):
                         key = (round(p["lat"], 3), round(p["lon"], 3))
                         if key not in seen_airports:
@@ -209,12 +234,16 @@ def _add_maps(days: list[dict]) -> dict:
                     (a.get("geo") or {}).get("points") or []) >= 2:
                 line, dashed = (_route_line(a) if a["type"] == "drive" else
                                 ([(p["lat"], p["lon"]) for p in a["geo"]["points"]], True))
-                ground_lines.append(maps.Line(line, colour, dashed=dashed))
+                if budget.take(len(line)):
+                    ground_lines.append(maps.Line(line, colour, dashed=dashed))
                 end = (pts.get("to") or [None])[0]
                 if end:
                     ground_markers.append(maps.Marker(end["lat"], end["lon"], "", colour))
                 if a["type"] == "drive":
-                    a["route_map"] = _data_uri(_drive_map(a, colour))
+                    if budget.take(len(line), pins=len(a["geo"]["points"]), drive_map=True):
+                        a["route_map"] = _data_uri(_drive_map(a, colour, line, dashed))
+                    else:
+                        a["route_note"] = NO_ROUTE_MAP
             ground_markers.append(maps.Marker(anchor["lat"], anchor["lon"], str(n), colour))
     # Sized to share page 1 with the header and the first day of the timeline.
     trip_map = (maps.render_map(ground_markers, ground_lines, width=680, height=330)
@@ -229,13 +258,12 @@ def _add_maps(days: list[dict]) -> dict:
     }
 
 
-def _drive_map(a: dict, colour: str):
+def _drive_map(a: dict, colour: str, line: list[tuple[float, float]], dashed: bool):
     """A road trip's own map: its route from A to B (stops lettered in order)."""
     from app.trips import maps
-    line, dashed = _route_line(a)
     pts = (a.get("geo") or {}).get("points") or []
     markers = [maps.Marker(p["lat"], p["lon"], chr(ord("A") + i) if i < 26 else "", colour,
-                           caption=p.get("label") or "")
+                           caption=(p.get("label") or "")[:_CAPTION])
                for i, p in enumerate(pts)]
     return maps.render_map(markers, [maps.Line(line, colour, dashed=dashed)],
                            width=560, height=190)

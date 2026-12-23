@@ -72,7 +72,10 @@ class Limits:
     max_unpacked: int = 2048 * MB        # every file together, unpacked
     # Unpacked against the packed size of the entries we read, so padding or a
     # file we ignore buys nothing. Deflate reaches 1032; real JSON stays under
-    # 30. A small file may unpack to `ratio_floor` regardless.
+    # 30. A small file may unpack to `ratio_floor` regardless. This only turns the
+    # plain bomb away early: deflate can hold blocks that say nothing, so a file
+    # can be made to look less packed than it is. What bounds the work is
+    # `max_unpacked`, `max_json` and `max_values`.
     max_ratio: int = 100
     ratio_floor: int = 1 * MB
     max_manifest: int = 8 * MB
@@ -265,10 +268,13 @@ class Reader:
         seen: set[str] = set()
         for info in self._zip.infolist():
             # orig_filename: zipfile cuts a name at a NUL, and hides the rest.
+            folder = info.orig_filename.endswith("/") and info.file_size == 0
             if (info.orig_filename in seen or info.filename in seen
-                    or _unsafe(info.orig_filename)):
+                    or _unsafe(info.orig_filename[:-1] if folder else info.orig_filename)):
                 raise BadArchive(DAMAGED)
             seen |= {info.orig_filename, info.filename}
+            if folder:
+                continue                 # what a zip tool adds; there is nothing in it
             if info.flag_bits & 0x1 or info.compress_type not in _METHODS:
                 raise BadArchive(DAMAGED)
             if info.filename == MANIFEST or self._known(info.filename):

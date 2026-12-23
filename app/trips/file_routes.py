@@ -12,7 +12,9 @@ the owner can already make that. Closed on a demo server (D-198).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 import traceback
 from collections import Counter
 from urllib.parse import quote
@@ -35,6 +37,10 @@ log = logging.getLogger("rundere.trip_file")
 router = APIRouter()
 KIND = "trip"
 IMPORT = import_store.UPLOAD_PATH
+# An upload keeps its sender from starting another, so it has to end. The whole of
+# one: 100 MB at half a megabit a second is 28 minutes. Between two pieces of it: a
+# phone changing networks is back in less.
+UPLOAD_SECONDS, SILENT_SECONDS = 30 * 60, 60
 
 
 # --------------------------------------------------------------------------- making one
@@ -93,10 +99,33 @@ async def upload(request: Request, user: User = Depends(confirm.web_user)):
                                     "to finish, then try again.", 409)
 
 
+class _Stalled(Exception):
+    """The upload stopped arriving, or took too long."""
+
+
+def _in_time(request: Request) -> Request:
+    """The request, whose body must keep coming. What was received of it is
+    closed, and so deleted, when reading it fails (starlette's form parser)."""
+    deadline = time.monotonic() + UPLOAD_SECONDS
+
+    async def receive():
+        try:
+            return await asyncio.wait_for(
+                request.receive(), min(SILENT_SECONDS, deadline - time.monotonic()))
+        except TimeoutError:
+            raise _Stalled from None
+    return Request(request.scope, receive)
+
+
 async def _take_upload(request: Request, user: User) -> Response:
     too_large = f"That file is larger than {import_store.settings.import_max_mb} MB."
     try:
-        form = await request.form(max_files=1, max_fields=1)
+        form = await _in_time(request).form(max_files=1, max_fields=1)
+    except _Stalled:
+        resp = _page(request, user, "The file stopped arriving, or took too long. "
+                                    "Check your connection, then send it again.", 408)
+        resp.headers["Connection"] = "close"         # the rest of it isn't wanted
+        return resp
     except ClientDisconnect:                         # the size cap cut it off (app/main.py)
         return _page(request, user, too_large, 413)
     try:

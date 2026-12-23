@@ -397,7 +397,7 @@ def render_map(markers: list[Marker], lines: list[Line], *, width: int, height: 
             img.save(buf, "JPEG", quality=85, optimize=True)
             mime = "image/jpeg"
         else:
-            img.save(buf, "PNG", optimize=True)
+            img.save(buf, "PNG")
             mime = "image/png"
         return MapImage(buf.getvalue(), mime, width, height,
                         attribution if canvas.tiles_ok else "")
