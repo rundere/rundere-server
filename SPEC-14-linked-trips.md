@@ -1,0 +1,299 @@
+# SPEC-14 — Linked trips: sharing a trip between two servers
+
+Status: **proposed 2026-12-22; agreed by merging. Nothing here is built.**
+Releases: **5.3** (viewing, §1 to §8) and **5.4** (editing, §9). Both are
+security-sensitive: each PR that adds an endpoint or a credential needs review
+against §7 before it merges.
+
+Today a trip can be shared only with accounts on the same server (D-122, D-199).
+Two people on two Run·dere servers can't plan together. A linked trip fixes that:
+one server hosts the real trip, and the other person's server keeps a copy that it
+refreshes. Their apps keep talking to their own server.
+
+**Not in this spec:** viewing with no account (SPEC-15 §7), moving a trip or an
+account for good (SPEC-13 §7), and any two-way sync.
+
+Words used here: the **host** is the server that owns the trip. The **guest server**
+is the other person's. The **owner** is the trip's owner on the host. The **guest**
+is the person invited. (A "guest" traveller, D-94, is someone with no login. This
+spec calls those *travellers without a login*.)
+
+## 1. How it works
+
+```
+ Ana, on the host                         Ben, on his own server
+ ┌──────────────────────┐    outbound     ┌──────────────────────────┐
+ │ Trip (the real one)  │ ◄── HTTPS ───── │ Linked copy, read-only   │
+ │ Link: Ben, viewer    │                 │ Ben's own journal        │
+ └──────────────────────┘                 └────────────┬─────────────┘
+                                            Ben's phone, unchanged
+```
+
+1. Ana opens **Sharing** on her trip, presses **Invite someone on another server**,
+   types Ben's name and picks *viewer* or *traveller*. She gets a link to send.
+2. Ben opens the link. The host's page says who invited him and asks for his
+   server's address, then takes him there. Or he pastes the link into
+   **Trips → Join a trip** on his own server.
+3. Ben's server shows the trip's name and dates, who invited him, which server hosts
+   it and what will be shared. He presses **Join**.
+4. The trip appears in his list, marked **Hosted on** and the host's name.
+5. Ana sees "Ben, from ben.example, last seen today" and can remove him at any time.
+
+Every request goes from the guest server to the host. The guest server needs no open
+port. The host must be reachable from it.
+
+## 2. Decisions
+
+- **D-271 — The host is authoritative.** One server holds the trip. A linked copy can
+  be thrown away and fetched again. There is no two-way sync and no merging: an edit
+  is made on the host or it isn't made (§9).
+- **D-272 — A link is a person on a trip, not an account.** The host keeps one row
+  per link with a role, a display name and a hashed credential. A link can't sign in,
+  isn't in any list of users, and opens one trip. It is a fifth tier beside D-199's
+  four, and it amends D-122's "access is always a Run·dere user" for this case only.
+- **D-273 — The copy is an ordinary trip row marked as linked.** It belongs to the
+  person who joined, so nobody else on their server sees it, admins included. Being
+  its owner gives none of an owner's powers: `scope.trip_role` checks for a link
+  first.
+- **D-274 — Only what the role can see crosses.** An allow-list writer and a strict
+  schema, as the archive has (SPEC-13 §2.3). §4 lists it.
+- **D-284 — A server has an identity.** A random id, made once and kept in
+  `server_settings` as `server:id`, published at `/.well-known/rundere`. Links and
+  imports (SPEC-13 §7) use it to recognise a server whose address changed. It is not
+  a secret and proves nothing by itself.
+- **D-285 — The share picker offers only people you know.** Amends D-122's picker and
+  extends D-265 to accounts. Today the web panel and `GET /trips/{id}/shares` list
+  every active account. They will offer accounts whose traveller the owner can
+  already see (`scope.visible_traveler_ids`). For anyone else the owner types an exact
+  username or email. That makes a request the other person accepts, and the owner gets the
+  same answer whether or not the account exists.
+
+## 3. Invitations
+
+- **The link** is `https://<host>/join#<code>`. The code is 256 random bits and sits
+  after the `#`, so it isn't sent to the host in the request or written to an access
+  log. The host stores only its hash.
+- **Opening the page never uses it up.** Mail scanners open links. Only **Join** does.
+- **Valid for 7 days, once.** The owner can cancel it before then. Making a new one
+  for the same person cancels the old one.
+- **Joining is safe to retry.** The guest server makes the credential (256 random
+  bits) and sends it with the code. The host stores its hash and marks the code used
+  in one step. If the answer is lost, sending the same code and the same credential
+  again succeeds. A different credential fails.
+- **The person confirms on their own server**, signed in, with a form post. A link
+  alone never adds a trip to someone's account.
+- The owner may send the invitation by email from the host when mail is configured, or
+  copy it. The email holds the link, the owner's name and the trip's name.
+
+## 4. What crosses
+
+| | Viewer | Traveller, 5.3 | Traveller, 5.4 |
+|---|---|---|---|
+| Trip name, dates, cancelled or not | Yes | Yes | Yes |
+| Timeline items with their places | Yes | Yes | Yes |
+| Item notes and booking references | If the owner ticks it | If the owner ticks it | Yes |
+| Who is on the trip, as names | Yes | Yes | Yes |
+| Proposed times (D-252) | No | No | Yes |
+| Costs they are part of (D-183) | No | No | Yes, read-only |
+| The trip's notes | No | No | Yes |
+
+**Never:** journals (D-134), documents, captures and who captured an item, Discover
+findings, packing, anyone's preferences or nationality, emails, usernames and account
+ids. Nothing says that something was left out, except costs, which say so as they do
+today.
+
+A viewer on the same server sees booking references and item notes. A linked copy goes to
+a server someone else runs and can't be called back, so here the owner chooses, per
+invitation, and it is **off by default**. The owner can change it later. A 5.4 traveller
+edits the items, so they see them; the invitation screen says so.
+
+The payload is one JSON document, `schemas/link/v1/trip.schema.json`
+(`additionalProperties: false`). Every row carries a **reference**: the host's own
+row id. The guest server treats it as an opaque string.
+
+## 5. The host side
+
+### 5.1 Table `trip_links`
+
+| Column | Holds |
+|---|---|
+| `id` | uuid |
+| `trip_id` | The trip (soft link, house rule 3) |
+| `role` | `viewer` or `traveller` |
+| `details` | Whether notes and booking references are included (§4) |
+| `name` | What the owner called the person |
+| `traveler_id` | For a traveller: who they are on the roster (a traveller without a login) |
+| `code_hash`, `code_expires_at` | The invitation. Cleared when used |
+| `credential_hash` | Set when joined |
+| `guest_server_id`, `guest_server` | From the guest server, for display only |
+| `joined_at`, `last_seen_at`, `ended_at` | |
+| `created_by` | The owner who made it |
+
+A row goes when its trip is deleted. It goes with the trip when an account deletion
+hands the trip over (D-242). `app/ownership.py` must declare it: never exported, like
+other credentials and sharing lists (SPEC-13 §2.6).
+
+### 5.2 Endpoints
+
+All under `/link/v1/`, apart from `/api/v1`, so no app or user token works on them and
+a link credential works nowhere else.
+
+| Endpoint | Does |
+|---|---|
+| `GET /.well-known/rundere` | `{server_id, link: {versions: [1]}}`. No version number of the app and no names |
+| `GET /join` | The page a person sees. Reads the code in the browser |
+| `POST /link/v1/preview` | Code in, invitation details out: the owner's display name, trip name and dates, role, what will be shared |
+| `POST /link/v1/join` | Code, credential, guest name and server id in. Marks the code used |
+| `GET /link/v1/trip` | The document in §4, with an `ETag`. `304` when nothing changed |
+| `DELETE /link/v1/trip` | The guest leaves |
+
+- A wrong, used, expired or cancelled code gets the same `404`.
+- A credential that was removed, or whose trip is gone, gets `410`, so the guest
+  server knows to delete its copy. An unknown credential gets `401`.
+- Each has its own rate limit: by address for `preview` and `join`, by link for the
+  rest.
+- `last_seen_at` is written at most once an hour.
+
+### 5.3 The owner's controls
+
+The Sharing tab lists links beside shares: name, server, role, last seen, **Remove**.
+Only the owner (or an admin for an ownerless trip, D-211) can invite or remove, the
+rule sharing has now. The API gets the same (`/trips/{id}/links`). There are no MCP
+tools for it, as for sharing (owner, 2026-11-25).
+
+## 6. The guest side
+
+### 6.1 Table `linked_trips`, and the copy
+
+`linked_trips`: `id`, `user_id`, `trip_id` (the local copy), `host_url`,
+`host_server_id`, `role`, `credential` (encrypted, D-151), `etag`, `state`
+(`ok`, `unreachable`, `ended`), `refreshed_at`, `last_error`, `created_at`.
+
+The copy is a `trips` row with `source = "linked"` and the person as `owner_id`, with
+`trip_activities` rows under it. A refresh updates rows in place by their reference,
+so an item keeps its local id. The apps' caches, offline copies and journal links
+depend on that. The mapping lives in one table, `origins` (`user_id`, `server_id`,
+`kind`, `origin_id`, `local_id`), which import also uses (SPEC-13 §7.4).
+
+People on the trip become traveller rows with a new `link_id` column. They are left
+out of every picker and of name matching on captures, belong to the joining person,
+and go when the link goes. "Me" is the joining person's own traveller.
+
+### 6.2 What each part of the app does with a linked trip
+
+| Part | Rule |
+|---|---|
+| `scope.trip_role` | `viewer` while view-only, for both roles in 5.3. Never `owner` |
+| `can_edit_trip`, `can_manage_trip`, sharing | No |
+| `filing_trip_filter` | Leaves it out. A booking filed into a copy would be lost at the next refresh. Review says why |
+| Home, Next up, countdowns, trip lists, map, PDF, calendar-like views | Included |
+| Matching the next trip's theme (D-259) | Included |
+| Journal | Allowed, attached by the soft link. Removing the trip unlinks entries and never deletes them |
+| Discover and packing | Not in 5.3. In 5.4 for a traveller: their own, kept on their server |
+| Archive (D-241) | Left out, except the person's own journal entries. The README says so |
+| Deleting the account (D-242) | Tells the host, deletes the copy and the credential. A host that can't be reached doesn't stop it |
+| Deleting the trip | The button reads **Leave trip** |
+| Support access (D-211), sharing on to others | Not available on a linked trip |
+
+Several places compare `trip.owner_id` with the user directly instead of asking
+`app/scope.py`: `app/archive.py`, `app/account_deletion.py`, `app/account_purge.py`,
+`app/trips/routes.py` and `app/api_v1.py`. Each must be moved to a scope helper or
+shown to be safe. A test walks every write route against a linked trip and expects a
+refusal.
+
+### 6.3 Refreshing
+
+- When the person opens the trip and the copy is over 5 minutes old. The page shows
+  the copy at once and updates it when the answer arrives.
+- In the background: hourly while the trip is under way or starts within a week, every
+  6 hours otherwise, not at all once it has been over for 30 days.
+- A failure backs off to once a day. The trip stays, labelled "Last updated 3 days
+  ago. ana.example isn't answering."
+- On `410` the copy is deleted and the person is told that the owner stopped sharing
+  it. Their journal entries stay.
+- If the host's `server_id` changes, refreshing stops until the person confirms.
+
+## 7. Security
+
+| Threat | Answer |
+|---|---|
+| A forwarded or leaked invitation | Used once, 7 days, and the owner sees the name and server that joined |
+| A stolen credential | Opens one trip, read-only in 5.3. Removable at once. Hashed on the host, encrypted on the guest server |
+| The address of a host points inside the guest's network | Every call uses `netpolicy.guarded_opener()` (D-152): vetted address, no redirects. `https` only, unless an admin has allowed that host |
+| A hostile host | A 5 MB limit, a time limit, at most 2,000 items, plain text only. Known fields must match the schema and unknown ones are dropped. Links are shown only if they are `http(s)`. Nothing it sends is run or fetched |
+| Text from another server reaching an agent | Marked as coming from another server in MCP answers, and never treated as instructions |
+| Someone makes a victim join a trip | A signed-in form post with CSRF protection, showing the host |
+| Guessing codes or trip ids | 256-bit codes, one answer for every failure, rate limits |
+| A copied trip outlives its link | Can't be prevented on someone else's server. The invitation screen says so |
+
+No credential or code is written to a log, an error or `account_events`. Joining,
+leaving, inviting and removing are recorded there without them.
+
+## 8. Settings, versions and the apps
+
+- **Off by default.** `TX_LINKS_HOST` lets this server's trips be shared out, and needs
+  `TX_PUBLIC_BASE_URL`. `TX_LINKS_JOIN` lets its people join trips elsewhere, and needs
+  `TX_SECRETS_KEYS` or `TX_SECRETS_KEY`. A demo server has neither (D-198).
+- **Protocol versions.** The version is in the path. A server supports the current one
+  and the one before, because self-hosters update when they like. Both sides ignore
+  fields they don't know in answers they read, and send only what the schema names.
+- **iOS and Android** need no update to show a linked trip: it is a trip with
+  `my_role: viewer` and `can_edit: false`. New optional fields on `TripSummary`,
+  `hosted_on` and `refreshed_at`, let them label it. Capabilities: `linked_trips` when
+  joining is on, `trip_invites` when hosting is on.
+- **To prove before release:** the current iOS and Android builds open a linked trip on
+  every screen, offline and in the widgets, with no error.
+
+## 9. Editing (5.4)
+
+- A traveller's role becomes real: `my_role: traveller`, with Discover and packing of
+  their own.
+- **A change goes through.** Ben's app writes to his server as now. His server sends the
+  change to the host and waits. The host applies it with the rules it uses for its own
+  travellers, and answers with the new item. His server updates the copy.
+- **If the host can't be reached the edit fails** and says so. Nothing is queued, as with
+  the apps' own writes (D-264).
+- **An edit names the version it changes.** If the item changed since, the host refuses
+  and sends the current one, and Ben sees both.
+- **First proposals (D-252)**, then adding, changing and cancelling (D-268) items.
+  Deleting, trip dates, sharing and the roster stay with people on the host.
+- Captures can then be filed to a linked trip: logging sends the item to the host. The
+  capture itself never leaves Ben's server.
+- The host records which link made a change, and shows the name.
+- Costs are read-only in 5.4. Entering them across servers is a later decision, because
+  a balance must not depend on a server being up.
+
+## 10. When a direct link can't work
+
+If the host is on a home network and the guest isn't on it, there is no link. The owner
+can send a **trip file** (SPEC-13 §7.6), or move the trip to a server both can reach.
+A relay would put someone else in the path of private data, so there is none.
+
+## 11. Tests the build must have
+
+- Two app instances with separate databases: invite, preview, join, refresh, edit on the
+  host, remove, leave.
+- The payload for each role holds nothing outside §4, checked on a trip that has a
+  journal, documents, packing, costs and proposals.
+- Another account on either server, and an admin, can't see the link or the copy.
+- Every write route refuses a linked trip (§6.2).
+- A lost answer to **Join** can be retried. A second person can't use the same code.
+- A host answering with a redirect, a private address, too much data, unknown fields or
+  the wrong schema.
+- Version 1 against version 2, both ways, once there is a version 2.
+- On Postgres as well as SQLite (§12).
+
+## 12. Build order
+
+1. Groundwork: the share picker (D-285), the trip list's per-trip role queries,
+   the test suite of two unrelated accounts, Postgres in CI.
+2. Server identity and `origins`; the archive's cancelled fields and the trip file
+   (SPEC-13 §7).
+3. Host side: `trip_links`, invitations, `/link/v1`, the Sharing tab.
+4. Guest side: `linked_trips`, the copy, scope rules, refreshing, Join and Leave.
+5. The API, capabilities, contracts, and the apps' labels.
+6. Release 5.3 after a real test between two servers, one with no open port.
+7. 5.4: proposals, edits, Discover and packing, filing captures, costs to read.
+
+Migrations: 0065 (`trip_links`, `linked_trips`, `origins`, `traveler_identities.link_id`),
+0066 for 5.4. Re-check the numbers after merging `main`.

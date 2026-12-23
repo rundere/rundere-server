@@ -22,7 +22,8 @@ This spec has three parts, in the order the work depends on them:
    model (§4).
 
 5.0 ships the export and the format. Import, and an admin export of the whole
-server, are left for 5.x (owner, 2026-11-13).
+server, are left for 5.x (owner, 2026-11-13). **§7 proposes import and the trip file
+(2026-12-22; agreed by merging, not built).**
 
 ## 1. The table-ownership map
 
@@ -258,7 +259,8 @@ documents/<sha256>.<pdf|ics|eml>
 - **Adding** a field, a file or a section keeps `format_version`. A reader
   must ignore what it doesn't know.
 - **Removing** a field, or changing what one means, raises `format_version`.
-- A future importer reads the current version and the one before it.
+- The importer (§7, proposed) reads the current version and every older one, through
+  an upgrade step per version (D-275).
 - **The schemas are the contract.** Each JSON file has a JSON Schema in
   `schemas/archive/v1/` (`manifest`, `account`, `traveller`, `discovery`,
   `packing`, `trip`, `places`, `journal`, `documents`). They are strict
@@ -817,6 +819,122 @@ Migrations: 8b added `archive_exports` (0054); 9b added the deletion record
 (`account_deletions`), the pending marker `users.deletion_due_at`, and made
 `account_events.user_id` nullable (0055).
 
+## 7. Import, moving and the trip file (proposed)
+
+Status: **proposed 2026-12-22, YONDER-274; agreed by merging. Not built.** Release 5.5,
+except the trip file and §7.2's first row, which 5.3 needs (SPEC-14).
+
+### 7.1 Decisions
+
+- **D-275 — Import an archive.** A person loads their own archive into their account on
+  any Run·dere server. They see what will happen before anything is written. Importing
+  the same archive twice adds nothing. It works the same in every direction: home to
+  home, home to a hosted server, and back.
+- **D-276 — The trip file.** One trip, in the archive's trip format, that its owner can
+  download and someone else can import as a trip of their own. It is a copy. It isn't
+  kept up to date (SPEC-14 is).
+
+Exporting is never limited by a plan or a limit. A read-only account can still do it
+(SPEC-15 §4).
+
+### 7.2 What the archive must gain first
+
+Each is an addition, so `format_version` stays 1 (§2.3).
+
+| Missing today | Without it | Add |
+|---|---|---|
+| `cancelled_at`, the reason, and who cancelled as "me" or "someone else", on trips and items (D-268, D-269) | A cancelled trip comes back as live | To `trips/<id>.json` |
+| `server_id` (D-284) | The importer can't tell a second import from a new archive | To `manifest.json` |
+| People without a login that this person set up: homes, preferences, packing profile | A parent loses what they entered for their children | `people.json`, only for travellers the person owns or manages (D-265, SPEC-16) and that no account is linked to |
+| Captures waiting in review | They are lost, as §2.6 says | `captures.json` |
+| How many costs on their own trips they can't see (D-183) | The totals drop with no explanation | A count per trip, with no amounts or names |
+
+### 7.3 What import does with each part
+
+| In the archive | Becomes |
+|---|---|
+| Owned trips, with timeline, costs, rates, Discover, packing | Trips owned by the importer |
+| Trips shared with them | Not trips. Their own additions are listed in the summary, and kept in the archive |
+| Travellers on a trip | "Me" is the importer. Each other name becomes a person without a login, or an existing one of theirs with the same name if they choose that in the preview |
+| Costs entered or paid by someone else | Kept, with that person as the payer. The importer is recorded as having entered them |
+| Journal, places and lists, packing profile and inventory, Discovery profile, homes | Theirs. Where the account already has a value, the preview asks: keep mine, or use the archive's |
+| Documents | Stored after the type check and the virus scan every upload gets. With no scanner configured they are skipped and listed |
+| Captures waiting in review | Back in review |
+| Account settings, log, admin flag, support access | Theme and scenery only. Never a right |
+
+Nothing is sent to AirTrail or AdventureLog (D-146), and no AI runs on imported data.
+
+### 7.4 The rules
+
+- **Preview first.** Counts by type, what is skipped and why, conflicts, and whether it
+  fits this server's limits (SPEC-15 §3). If it doesn't fit, nothing is imported until
+  the person picks which trips to bring.
+- **New ids everywhere.** The archive's ids are references inside it. The `origins` table
+  (SPEC-14 §6.1) maps the original server and id to the new row, per person, which is
+  what makes a second import add nothing. A row they deleted after the first import isn't
+  brought back unless they ask. An archive from before 5.3 has no `server_id`. Its trips
+  are matched by their own id, which is a random uuid.
+- **All or nothing per trip.** Each trip is one transaction. A failure leaves the others
+  in place, is reported, and can be retried.
+- **Older archives always work.** Each format version has an upgrade step to the next, and
+  a sample archive of each stays in `tests/`. A newer version than the server knows is
+  refused, naming the release to update to. (YONDER-274 asked for this. §2.3 first
+  promised only one version back.)
+- **It undoes nothing.** To reverse an import, delete the trips it made. The summary page
+  lists them.
+
+### 7.5 Moving, in either direction
+
+1. Finish or keep the captures in review.
+2. Export here, import there, compare the counts the summary shows for both.
+3. Do the checklist the import ends with: password or SSO, forwarding address,
+   AirTrail and AdventureLog, API keys, the Claude connector, apps, and inviting people
+   again.
+4. Delete the old account when ready (D-242). Import never does this.
+
+**A family** moves one adult at a time. Whoever owns the shared trips goes first. As each
+person arrives, the owner connects their name on the imported trips to the new account,
+with that person's agreement (D-250). Until then linked trips (SPEC-14) keep both servers
+on the same plans.
+
+**Server to server without a file** can come later with the same format. The file stays,
+because it works when one server is gone.
+
+### 7.6 The trip file
+
+- A zip with `manifest.json` (`scope: "trip"`) and one trip. Made by the trip's owner from
+  the trip page.
+- It holds the timeline, names and dates. The owner chooses whether to include notes and
+  booking references. It never holds costs, documents, Discover, packing or comments.
+- The importer sees who made it and becomes the owner of the copy.
+
+### 7.7 Security
+
+An imported file is hostile until proven otherwise:
+
+- Its own upload route and size limit, since an archive can exceed `TX_MAX_REQUEST_MB`.
+  At most 10,000 entries, a limit on total unpacked size and on compression ratio, counted
+  while reading and not from the zip's own figures.
+- Only the paths the format names are read. File names inside it are never used on disk.
+- Checksums, then schemas, then references, before the first write.
+- Text is stored as text. Links must be `http(s)`. Nothing in it is fetched.
+- The importer can create rows only for themself. An archive naming an account, a role or
+  an owner has no effect.
+- One import at a time per person. Web only, behind a fresh confirmation of identity, as
+  the export is. No MCP. Closed on a demo server (D-198). Logged as counts.
+
+### 7.8 Tests the build must have
+
+- Export from one server, import to a second, export again, and compare: only ids and
+  dates of import differ. On SQLite and Postgres.
+- The same archive twice. An archive with a deleted trip. A failed trip in the middle.
+- Zip bombs, `../` paths, wrong checksums, unknown and missing fields, a newer version.
+- One person's archive imported by another shows nothing of the first person's account
+  beyond what the archive holds, and gives no access to anything on this server.
+
+Whole-server export and import by an admin (also in YONDER-274) is not in this section. A
+database backup does that job for the same version, and it needs its own decision.
+
 ## Decisions
 
 - **D-241 — The Run·dere archive.** A person downloads their own data as a
@@ -835,3 +953,5 @@ Migrations: 8b added `archive_exports` (0054); 9b added the deletion record
   by the table-ownership registry, serves self-service, admins and the
   command line. The last admin and the demo server are guarded. The apps link
   to the web page. (built in wave 9b; §3 amended 2026-11-14)
+- **D-275 — Import an archive.** Proposed 2026-12-22, §7.1. Not built.
+- **D-276 — The trip file.** Proposed 2026-12-22, §7.6. Not built.
