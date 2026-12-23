@@ -326,7 +326,8 @@ def test_a_household_member_joins_a_trip_only_when_picked(s):
         assert not scope.can_view_trip(s, ben.user, ana.trip)
 
         def offered(item):
-            pax = _passenger_context(s, item.extraction["payload"], None, item.owner_id, item)
+            pax = _passenger_context(s, item.extraction["payload"], None, item.owner_id, item,
+                                     ana.user.id)
             assert pax["unmatched"] == []                    # nobody to create a second time
             ticked = next(i["selected"] for i in pax["identities"]
                           if i["id"] == str(ben.traveler_id))

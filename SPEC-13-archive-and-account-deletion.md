@@ -73,7 +73,7 @@ rules.
 | `origins` | Which row of another server a local row came from (SPEC-14 §6.1) | `user_id` | No: it means nothing on a third server | Deleted |
 | `households` | A household: its name (SPEC-16, D-280) | Through `household_members` | The name of the person's own household | Stays for the others. Closed when nobody is left who can manage it (SPEC-16 §6) |
 | `household_members` | Which household an account is in, and its role | `user_id` (primary key) | Their own role, never who else is in it | Deleted. If they were the last manager, the longest-standing member becomes one |
-| `household_invites` | Invitations, waiting up to 7 days | `created_by`, `user_id` (the account it matched) | No | The ones they sent deleted. One sent to them loses its `user_id` but stays until it expires, as `trip_share_requests` do |
+| `household_invites` | Invitations, waiting up to 7 days | `created_by`, `user_id` (the account it matched) | No | The ones they sent are cancelled and pass to another manager of that household without the text typed, so a "no" still counts, or are deleted when it has none. One sent to them loses its `user_id` but stays until it expires, as `trip_share_requests` do |
 | `account_deletions` | A request to delete an account: who asked, the due date, the per-trip choices (§3.3) | `user_id` (whose account), `requested_by` (who asked) | No. The person sees it on the locked page and in their account log | Kept without the person: `user_id` and the choices cleared, so the mailbox step can be retried (§3.5). In other people's records, an admin who asked or an heir who was named is cleared |
 
 ### 1.3 The traveller and their profiles (4 tables)

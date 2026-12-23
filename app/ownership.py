@@ -127,8 +127,10 @@ _ENTRIES: tuple[Entry, ...] = (
                         "becomes one (SPEC-16 §6)"),
     Entry("household_invites", ACCOUNT, EXPORT_NO, CONDITIONAL, _u("created_by", "user_id"),
           export_note="names other accounts, and ends within 7 days",
-          deletion_note="the ones they sent are deleted; one sent to them stays, without "
-                        "the link, until it expires, as trip_share_requests do (D-285)"),
+          deletion_note="the ones they sent are cancelled and pass to another manager, "
+                        "without what they typed, or are deleted when there is none; one "
+                        "sent to them stays, without the link, until it expires, as "
+                        "trip_share_requests do (D-285)"),
     Entry("account_deletions", ACCOUNT, EXPORT_NO, KEEP_ANONYMISED,
           _u("user_id", "requested_by"),
           export_note="the request to delete the account; the person sees it on the "

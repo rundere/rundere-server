@@ -172,16 +172,20 @@ def load_identities(session: Session, owner_id: str | None = None,
     those the capture's owner can see (D-265), so a ticket never matches
     someone else's guest. An ownerless capture (admins only) still sees all.
     `household`: also the accounts in the owner's household, for a list to pick
-    from, never for matching (SPEC-16 §4).
+    from, never for matching (SPEC-16 §4), and without their aliases: a name on a
+    ticket must not be a way to find out what else a member is called.
     Never log an owned capture with the unscoped list: a name on it would put a
     stranger's account on the trip (D-270)."""
     from app.models import TravelerIdentity, User
     q = session.query(TravelerIdentity)
+    own = None                            # None = every one, aliases and all
     if scoped and owner_id:
-        q = q.filter(scope.traveler_filter(session, session.get(User, owner_id),
-                                           household=household))
+        owner = session.get(User, owner_id)
+        q = q.filter(scope.traveler_filter(session, owner, household=household))
+        if household:
+            own = scope.visible_traveler_ids(session, owner, household=False)
     return [Identity(id=str(t.id), display_name=t.display_name, kind=t.kind,
-                     aliases=tuple(t.aliases or []),
+                     aliases=tuple(t.aliases or []) if own is None or t.id in own else (),
                      airtrail_user_id=t.airtrail_user_id)
             for t in q.all()]
 

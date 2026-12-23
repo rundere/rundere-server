@@ -23,7 +23,7 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -36,6 +36,7 @@ MAX_LIVE = 20              # unexpired invitations, cancelled and answered ones 
 MAX_NAME = 80
 MANAGER, MEMBER = "manager", "member"
 ACCEPTED, DECLINED = "accepted", "declined"
+_NOBODY = "0" * 36          # an id no account has, so a made-up name costs the same queries
 
 
 class Refused(Exception):
@@ -73,6 +74,7 @@ def _lock(session: Session, household_id: str) -> bool:
     """Hold the household until the transaction ends, and read everything afresh
     after it. A write, not SELECT … FOR UPDATE, so SQLite serialises too. False
     when it has been closed."""
+    session.flush()                       # expire_all would drop what isn't written yet
     found = session.query(Household).filter(Household.id == household_id).update(
         {"name": Household.name}, synchronize_session=False)
     session.expire_all()
@@ -80,16 +82,18 @@ def _lock(session: Session, household_id: str) -> bool:
 
 
 def _member(session: Session, user_id: str) -> HouseholdMember | None:
-    return session.get(HouseholdMember, user_id)
+    return (session.query(HouseholdMember)
+            .filter(HouseholdMember.user_id == user_id).one_or_none())
 
 
 def _mine(session: Session, user, *, manage: bool = True) -> HouseholdMember:
     """The caller's membership, with the household locked."""
     found = scope.household_of(session, user)
-    if found is None or not _lock(session, found.household_id):
+    home_id = found.household_id if found is not None else None
+    if home_id is None or not _lock(session, home_id):
         raise NotFound
     me = _member(session, user.id)
-    if me is None:
+    if me is None or me.household_id != home_id:      # left meanwhile, or in another
         raise NotFound
     if manage and me.role != MANAGER:
         raise NotManager
@@ -268,7 +272,9 @@ def _sent(me: HouseholdMember):
 
 
 def _room(session: Session, me: HouseholdMember) -> None:
-    if session.query(HouseholdInvite).filter(_sent(me)).count() >= MAX_LIVE:
+    # Two managers asking the same person count once.
+    asked = func.count(func.distinct(func.coalesce(HouseholdInvite.typed, HouseholdInvite.id)))
+    if session.query(asked).filter(_sent(me)).scalar() >= MAX_LIVE:
         raise Refused(f"A household can have {MAX_LIVE} invitations at a time. "
                       f"Each one ends after {DAYS} days.")
 
@@ -280,37 +286,42 @@ def _drop_expired(session: Session, me: HouseholdMember) -> None:
 
 def invite(session: Session, user, typed: str) -> None:
     """Invite the account this text names exactly, if there is one. Same row
-    and same answer either way."""
+    and same answer either way, after the same queries: how long it takes mustn't
+    tell either.
+
+    Each manager who asks has a row of their own, and the list shows the text
+    once. So a "no" stays with everyone who asked, whichever of them later leaves
+    or starts another household, and one manager's asking outlives another's."""
     typed = (typed or "").strip()
     if not typed or len(typed) > 255 or not typed.isprintable():
         raise Refused("Type a username or an email address.")
     me = _mine(session, user)
     _drop_expired(session, me)
     target = trip_sharing.match_account(session, typed)
-    target_id = target.id if target else None
-    if target_id is not None:
-        theirs = _member(session, target_id)
-        if theirs is not None and theirs.household_id == me.household_id:
-            target_id = None              # nothing to ask; the manager sees no difference
-    row = (session.query(HouseholdInvite)
-           .filter_by(household_id=me.household_id, typed=typed).one_or_none())
-    if row is not None and row.cancelled_at is None and row.answer != ACCEPTED:
-        # Already waiting. It is now this manager's too: the one who sent it
-        # may not be able to act any more.
-        row.created_by = user.id
-        session.commit()
-        return
-    said_no = target_id is not None and session.query(HouseholdInvite).filter(
-        _sent(me), HouseholdInvite.user_id == target_id,
+    probe = target.id if target else _NOBODY
+    here = session.query(HouseholdMember.user_id).filter(
+        HouseholdMember.user_id == probe,
+        HouseholdMember.household_id == me.household_id).count() > 0
+    said_no = session.query(HouseholdInvite.id).filter(
+        _sent(me), HouseholdInvite.user_id == probe,
         HouseholdInvite.answer == DECLINED).count() > 0
+    # Someone already in has nothing to be asked; the manager sees no difference.
+    target_id = target.id if target and not here else None
+    asked = (session.query(HouseholdInvite)
+             .filter_by(household_id=me.household_id, typed=typed).all())
+    row = next((r for r in asked if r.created_by == user.id), None)
+    if row is not None and row.cancelled_at is None and row.answer != ACCEPTED:
+        session.commit()
+        return                            # already waiting
     if row is None:
-        _room(session, me)
-        row = HouseholdInvite(household_id=me.household_id, typed=typed)
+        if not asked:
+            _room(session, me)
+        row = HouseholdInvite(household_id=me.household_id, typed=typed, created_by=user.id)
         session.add(row)
     now = _now()
-    row.created_by, row.user_id = user.id, target_id
+    row.user_id = target_id
     row.created_at, row.expires_at, row.cancelled_at = now, now + timedelta(days=DAYS), None
-    row.answer = DECLINED if said_no else None
+    row.answer = DECLINED if said_no and target_id else None
     _log(session, user.id, user.id, "household_invited")
     session.commit()
 
@@ -331,25 +342,36 @@ def make_link(session: Session, user) -> str:
     return code
 
 
+def _same(row: HouseholdInvite):
+    """This invitation, and the other managers' to the same text."""
+    if row.typed is None:
+        return HouseholdInvite.id == row.id
+    return (HouseholdInvite.household_id == row.household_id) & (HouseholdInvite.typed == row.typed)
+
+
 def waiting(session: Session, household_id: str) -> list[HouseholdInvite]:
-    """The household's invitations as its managers see them. A declined one
-    still shows."""
-    return (session.query(HouseholdInvite)
+    """The household's invitations as its managers see them, each text once. A
+    declined one still shows."""
+    rows = (session.query(HouseholdInvite)
             .filter(HouseholdInvite.household_id == household_id,
                     HouseholdInvite.cancelled_at.is_(None),
                     or_(HouseholdInvite.answer.is_(None), HouseholdInvite.answer == DECLINED),
                     HouseholdInvite.expires_at > _now())
             .order_by(HouseholdInvite.created_at, HouseholdInvite.id).all())
+    first: dict[str, HouseholdInvite] = {}
+    for r in rows:
+        first.setdefault(r.typed or r.id, r)
+    return list(first.values())
 
 
 def cancel_invite(session: Session, user, invite_id: str) -> None:
-    """Take an invitation back. The row stays until it expires, so that asking
-    again doesn't undo a "no" (or the limit)."""
+    """Take an invitation back, whichever managers sent it. The rows stay until
+    they expire, so that asking again doesn't undo a "no" (or the limit)."""
     me = _mine(session, user)
     row = session.get(HouseholdInvite, invite_id)
     if row is None or row.household_id != me.household_id:
         raise NotFound
-    _cancel(session, HouseholdInvite.id == row.id)
+    _cancel(session, _same(row))
     session.commit()
 
 
@@ -423,7 +445,8 @@ def accept(session: Session, user, invite_id: str) -> None:
     if current is not None:
         raise Refused(_ALREADY)
     _join(session, user.id, row.household_id, MEMBER)
-    row.answer = ACCEPTED
+    session.query(HouseholdInvite).filter(_same(row)).update(
+        {"answer": ACCEPTED}, synchronize_session=False)
     _log(session, user.id, user.id, "household_joined")
     session.commit()
 
@@ -442,35 +465,75 @@ def account_deleted(session: Session, user_id: str) -> dict[str, int]:
     """What deleting an account does here (§6), in the purge's transaction.
     Returns how many rows went, by table."""
     gone = {}
-    me = _member(session, user_id)
-    if me is not None and _lock(session, me.household_id):
+    _hold_account(session, user_id)
+    sent = HouseholdInvite.created_by == user_id
+    homes = {h for (h,) in session.query(HouseholdInvite.household_id).filter(sent)}
+    homes |= {h for (h,) in session.query(HouseholdMember.household_id).filter(
+        HouseholdMember.user_id == user_id)}
+    # All of them before anything is read, and in one order, so two accounts
+    # going at once can't wait for each other.
+    still = [h for h in sorted(homes) if _lock(session, h)]
+    me = _member(session, user_id)        # afresh: a manager may have removed them meanwhile
+    if me is not None and me.household_id in still:
         home_id = me.household_id
-        _end(session, _member(session, user_id))
+        _end(session, me)
         gone["household_members"] = 1
-        left = _all(session, home_id)
-        if not any(m.role == MANAGER for m in left):
-            # The longest-standing member, one who can act if there is one.
-            # Never a managed account (D-286).
-            usable = {u for (u,) in session.query(User.id).filter(
-                User.id.in_([m.user_id for m in left]), scope.usable_account())}
-            heirs = sorted((m for m in left if not m.managed),
-                           key=lambda m: m.user_id not in usable)
-            if heirs:
-                heirs[0].role = MANAGER
-                _log(session, heirs[0].user_id, None, "household_manager_on")
-            else:
-                for m in left:
-                    _log(session, m.user_id, None, "household_closed")
-                _close(session, home_id)
-                gone["households"] = 1
-    gone["household_invites"] = session.query(HouseholdInvite).filter(
-        HouseholdInvite.created_by == user_id).delete(synchronize_session=False)
+        if _succeed(session, home_id):
+            gone["households"] = 1
+    # A "no" to an invitation they sent still counts for the household, so the
+    # rows pass to another manager. `_end` cancelled them all, answered or not:
+    # which ones leave the list must not show who said no. What was typed goes.
+    for home_id in still:
+        heir = next(iter(_managers(session, home_id)), None)
+        if heir is not None:
+            session.query(HouseholdInvite).filter(
+                sent, HouseholdInvite.household_id == home_id).update(
+                {"created_by": heir.user_id, "typed": None}, synchronize_session=False)
+    gone["household_invites"] = session.query(HouseholdInvite).filter(sent).delete(
+        synchronize_session=False)
     # One sent to them stays, without the link, until it expires: its going
     # would tell the managers there was an account.
     session.query(HouseholdInvite).filter(HouseholdInvite.user_id == user_id).update(
         {"user_id": None}, synchronize_session=False)
     session.flush()
     return gone
+
+
+def _usable(session: Session, people: list[HouseholdMember]) -> set[str]:
+    return {u for (u,) in session.query(User.id).filter(
+        User.id.in_([m.user_id for m in people]), scope.usable_account())}
+
+
+def _managers(session: Session, household_id: str) -> list[HouseholdMember]:
+    """Longest-standing first, but the ones who can act before the others."""
+    found = [m for m in _all(session, household_id) if m.role == MANAGER]
+    usable = _usable(session, found)
+    return sorted(found, key=lambda m: m.user_id not in usable)
+
+
+def _succeed(session: Session, household_id: str) -> bool:
+    """After an account went: see that somebody can manage the household. True
+    when nobody is left to, and it closed."""
+    left = _all(session, household_id)
+    usable = _usable(session, left)
+    managers = [m for m in left if m.role == MANAGER]
+    if any(m.user_id in usable for m in managers):
+        return False
+    # The longest-standing member who can act. Never a managed account (D-286).
+    # With none, a closed manager keeps it, and failing that a closed member.
+    others = [m for m in left if not m.managed and m.role != MANAGER]
+    heir = next((m for m in others if m.user_id in usable),
+                None if managers else next(iter(others), None))
+    if heir is not None:
+        heir.role = MANAGER
+        _log(session, heir.user_id, None, "household_manager_on")
+        session.flush()
+    elif not managers:
+        for m in left:
+            _log(session, m.user_id, None, "household_closed")
+        _close(session, household_id)
+        return True
+    return False
 
 
 def expire_due(session: Session) -> int:

@@ -1658,10 +1658,11 @@ class HouseholdInvite(Base):
     """An invitation to a household (SPEC-16 §6): to the username or email a
     manager typed, or a one-time link (`code_hash`, and no `typed`). `user_id` is
     the account it is for, or NULL; the managers are never told which, as for
-    TripShareRequest (app/households.py). `answer` is NULL, "accepted" or
-    "declined"."""
+    TripShareRequest (app/households.py). One row per manager who asked. `answer`
+    is NULL, "accepted" or "declined"."""
     __tablename__ = "household_invites"
-    __table_args__ = (UniqueConstraint("household_id", "typed", name="uq_household_invite"),)
+    __table_args__ = (UniqueConstraint("household_id", "typed", "created_by",
+                                       name="uq_household_invite"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     household_id: Mapped[str] = mapped_column(String(36), index=True)
