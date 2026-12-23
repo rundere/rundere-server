@@ -231,12 +231,14 @@ def _list_context(session: Session, q: str, status: str, user=None,
         tab = "upcoming"                      # nothing cancelled (any more): back to the default
 
     acts_by_trip: dict[str, list] = {}
+    loaded = scope.Loaded(session, user, trips)
     if trips:
         for a in (session.query(TripActivity)
                   .filter(TripActivity.trip_id.in_([t.id for t in trips])).all()):
             acts_by_trip.setdefault(a.trip_id, []).append(a)
         # D-252: the card's count and route codes from what this person sees.
-        acts_by_trip = {t.id: scope.visible_activities(session, user, t, acts_by_trip[t.id])
+        acts_by_trip = {t.id: scope.visible_activities(session, user, t, acts_by_trip[t.id],
+                                                       loaded)
                         for t in trips if t.id in acts_by_trip}
 
     pack = packing_progress(session, [t.id for t in trips], user)
@@ -246,8 +248,8 @@ def _list_context(session: Session, q: str, status: str, user=None,
                           statuses[t.id])
         # The card's pencil only where the edit would be accepted: not a
         # view-only share (D-122), not a demo server (D-198, YONDER-261).
-        d["can_edit"] = scope.can_edit_trip(session, user, t)
-        d["by_support"] = support and scope._trip_by_support(session, user, t)
+        d["can_edit"] = scope.can_edit_trip(session, user, t, loaded)
+        d["by_support"] = support and scope._trip_by_support(session, user, t, loaded)
         return d
 
     groups = []

@@ -686,19 +686,20 @@ class PackingItemIn(BaseModel):
 
 
 # --------------------------------------------------------------------------- helpers
-def _trip_summary(session: Session, t: Trip, user) -> TripSummary:
+def _trip_summary(session: Session, t: Trip, user, acts=None, loaded=None) -> TripSummary:
+    """`acts` and `loaded` (scope.Loaded): what a list has already read."""
     from app.trips import proposals
     from app.trips.routes import trip_route_codes
     # D-252: counted from what this person sees, so a viewer's count doesn't
     # give away a proposal.
-    acts = proposals.active(scope.visible_activities(session, user, t))   # D-268
+    acts = proposals.active(scope.visible_activities(session, user, t, acts, loaded))   # D-268
     n = len(acts)
     flights = [a for a in acts if a.type == "flight"]
     return TripSummary(id=t.id, name=t.name, start_date=t.start_date,
                        end_date=t.end_date, source=t.source, owner_id=t.owner_id,
                        activity_count=n, airports=trip_route_codes(flights, limit=None),
-                       notes=t.notes, can_edit=scope.can_edit_trip(session, user, t),
-                       my_role=scope.trip_role(session, user, t) or "viewer",
+                       notes=t.notes, can_edit=scope.can_edit_trip(session, user, t, loaded),
+                       my_role=scope.trip_role(session, user, t, loaded) or "viewer",
                        theme=t.theme, theme_suggestion=t.theme_suggestion,
                        cancelled=t.cancelled_at is not None, cancelled_at=t.cancelled_at,
                        cancel_reason=t.cancel_reason)
@@ -1077,7 +1078,8 @@ def api_dashboard(now: Annotated[str | None, Query(
     tags = who.activity_map(session, list({m.activity.id for m in [moment, *under_way, *ahead]
                                            if m}))
     # D-252: proposal fields only on the trips where the caller may see them.
-    sees = {t.id for t in trips if scope.sees_proposals(session, user, t)}
+    loaded = scope.Loaded(session, user, trips)
+    sees = {t.id for t in trips if scope.sees_proposals(session, user, t, loaded)}
     pnames = _proposer_names(session, [m.activity for m in [moment, *under_way, *ahead] if m])
 
     def _moment(m) -> MomentOut:
@@ -1105,7 +1107,12 @@ def api_trips(support: bool = False, user=Depends(authn.current_user),
     (D-267); each still opens by id either way."""
     trips = (session.query(Trip).filter(scope.trip_filter(session, user, support=support))
              .order_by(Trip.start_date.desc()).all())
-    return [_trip_summary(session, t, user) for t in trips]
+    loaded = scope.Loaded(session, user, trips)
+    acts: dict[str, list] = {t.id: [] for t in trips}
+    if trips:
+        for a in session.query(TripActivity).filter(TripActivity.trip_id.in_(list(acts))).all():
+            acts[a.trip_id].append(a)
+    return [_trip_summary(session, t, user, acts[t.id], loaded) for t in trips]
 
 
 @router.get("/trips/{trip_id}", response_model=TripSnapshot)

@@ -88,20 +88,21 @@ def sharing_owner_ids():
                                  or_(User.support_until.is_(None), User.support_until > now))
 
 
-def owner_shares(session, owner_id) -> bool:
+def owner_shares(session, owner_id, loaded=None) -> bool:
     """May an admin VIEW this owner's data? Only under live support access
     (D-211). No owner: yes — admins own the cleanup of ownerless rows. An owner
     id with no account behind it is treated as ownerless."""
     if not owner_id:
         return True
-    owner = session.get(User, owner_id)
+    owner = (loaded.owners[owner_id] if loaded is not None and owner_id in loaded.owners
+             else session.get(User, owner_id))
     return owner is None or support_live(owner)
 
 
-def _admin_sees(session, user, owner_id) -> bool:
+def _admin_sees(session, user, owner_id, loaded=None) -> bool:
     """VIEW only: an admin reading an ownerless row, or one whose owner granted
     support access. Never grounds for an edit (D-211)."""
-    return is_admin(user) and owner_shares(session, owner_id)
+    return is_admin(user) and owner_shares(session, owner_id, loaded)
 
 
 def _admin_edits(user, owner_id) -> bool:
@@ -135,11 +136,12 @@ def note_support_view(user, owner_id) -> None:
         logging.getLogger(__name__).exception("could not log a support view")
 
 
-def _trip_by_support(session, user, trip) -> bool:
+def _trip_by_support(session, user, trip, loaded=None) -> bool:
     """Is support access the only reason `user` sees this trip?"""
     if user is None or not is_admin(user) or not trip.owner_id or trip.owner_id == user.id:
         return False
-    return not (_is_traveller(session, user, trip) or _is_member(session, user, trip))
+    return not (_is_traveller(session, user, trip, loaded)
+                or _is_member(session, user, trip, loaded))
 
 
 # Trip access is two-tier (D-122):
@@ -167,14 +169,33 @@ def _roster_trip_ids(session, user) -> set[str]:
             session.query(TripTraveler.trip_id).filter_by(traveler_id=user.traveler_id).all()}
 
 
-def _is_traveller(session, user, trip) -> bool:
+class Loaded:
+    """What `trip_role` looks up per trip, read once for a whole list of trips.
+    Lists pass it as `loaded=`; the rules stay in the functions below, which
+    only take their facts from here instead of asking again for each trip."""
+
+    def __init__(self, session, user, trips):
+        self.roster = _roster_trip_ids(session, user)
+        self.member = _member_trip_ids(session, user)
+        # The owners, for support access: only an admin's role depends on them.
+        ids = {t.owner_id for t in trips if t.owner_id} if is_admin(user) else set()
+        self.owners = dict.fromkeys(ids)            # None: no account behind the id
+        if ids:
+            self.owners.update((u.id, u) for u in session.query(User).filter(User.id.in_(ids)))
+
+
+def _is_traveller(session, user, trip, loaded=None) -> bool:
     if user is None or getattr(user, "traveler_id", None) is None:
         return False
+    if loaded is not None:
+        return trip.id in loaded.roster
     return session.query(TripTraveler).filter_by(
         trip_id=trip.id, traveler_id=user.traveler_id).count() > 0
 
 
-def _is_member(session, user, trip) -> bool:
+def _is_member(session, user, trip, loaded=None) -> bool:
+    if loaded is not None:
+        return trip.id in loaded.member
     return session.query(TripMember).filter_by(trip_id=trip.id, user_id=user.id).count() > 0
 
 
@@ -303,7 +324,7 @@ def can_view_trip(session, user, trip) -> bool:
     return _is_traveller(session, user, trip) or _is_member(session, user, trip)
 
 
-def can_edit_trip(session, user, trip) -> bool:
+def can_edit_trip(session, user, trip, loaded=None) -> bool:
     """Full access: owner/traveller, or an admin for an ownerless trip. Explicit
     (non-traveller) shares and support access are view-only, so NOT editors
     (D-122, D-211). A demo server edits nothing (D-198): every edit check, and
@@ -321,10 +342,10 @@ def can_edit_trip(session, user, trip) -> bool:
         return True
     if _admin_edits(user, trip.owner_id):                 # ownerless only (D-211)
         return True
-    return _is_traveller(session, user, trip)
+    return _is_traveller(session, user, trip, loaded)
 
 
-def trip_role(session, user, trip) -> str | None:
+def trip_role(session, user, trip, loaded=None) -> str | None:
     """The caller's tier on a trip (D-199, YONDER-185), for the API's `my_role`
     and the web's view-only page. owner | traveller | admin | viewer, or None
     without access. owner/traveller/admin are exactly the editors
@@ -339,25 +360,26 @@ def trip_role(session, user, trip) -> str | None:
         return None
     if trip.owner_id is not None and trip.owner_id == user.id:
         return "owner"
-    if _is_traveller(session, user, trip):
+    if _is_traveller(session, user, trip, loaded):
         return "traveller"
     if _admin_edits(user, trip.owner_id):
         return "admin"
-    if _is_member(session, user, trip) or _admin_sees(session, user, trip.owner_id):
+    if (_is_member(session, user, trip, loaded)
+            or _admin_sees(session, user, trip.owner_id, loaded)):
         return "viewer"
     return None
 
 
-def sees_proposals(session, user, trip) -> bool:
+def sees_proposals(session, user, trip, loaded=None) -> bool:
     """D-252 (SPEC-8 §16.2): the trip's editors — owner, traveller, admin for an
     ownerless trip — see and change proposals; a viewer (an explicit share,
     support access) never sees one. Decided by role rather than
     `can_edit_trip`, so a demo server's visitors, who may edit nothing (D-198),
     still see the demo trips' timelines whole."""
-    return trip_role(session, user, trip) in ("owner", "traveller", "admin")
+    return trip_role(session, user, trip, loaded) in ("owner", "traveller", "admin")
 
 
-def visible_activities(session, user, trip, acts=None) -> list:
+def visible_activities(session, user, trip, acts=None, loaded=None) -> list:
     """The trip's timeline items this person may see (D-252). Every user-facing
     reader goes through here, so no path filters on its own: a viewer gets no
     pure proposal, and a firm item with a pending proposal shows at its firm
@@ -366,7 +388,7 @@ def visible_activities(session, user, trip, acts=None) -> list:
     if acts is None:
         from app.models import TripActivity
         acts = session.query(TripActivity).filter(TripActivity.trip_id == trip.id).all()
-    if sees_proposals(session, user, trip):
+    if sees_proposals(session, user, trip, loaded):
         return list(acts)
     return [a for a in acts if not proposals.is_pure_proposal(a)]
 

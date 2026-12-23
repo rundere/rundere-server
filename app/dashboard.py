@@ -215,7 +215,9 @@ def _trip_cards(session: Session, trips: list[Trip], today: str, limit: int = 4,
         for a in session.query(TripActivity).filter(TripActivity.trip_id.in_(list(acts))).all():
             acts[a.trip_id].append(a)
         # D-252: the card from what this person sees, as on the trips list.
-        acts = {t.id: scope.visible_activities(session, user, t, acts[t.id]) for t in live}
+        loaded = scope.Loaded(session, user, live)
+        acts = {t.id: scope.visible_activities(session, user, t, acts[t.id], loaded)
+                for t in live}
     pack = packing_progress(session, [t.id for t in live], user)
     return [_trip_display(t, sorted(acts[t.id], key=lambda a: a.starts_at or ""), today, pack.get(t.id),
                           _trip_status(t, today, statuses))
