@@ -1345,19 +1345,18 @@ def api_review_commit(body: CommitIn, user=Depends(authn.current_user),
 
     from app.committing import commit_pending
     from app.db import SessionLocal
-    from app.resolving import load_identities
     from app.integrations import ClientCache
     mine = scope.capture_edit_filter(user)
     # Each capture logs to its OWNER's connections (D-150); an owner with none
     # gets Run·dere only, the AirTrail/AdventureLog targets skipped.
     if body.dry_run:
-        summary = commit_pending(session, identities=load_identities(session), dry_run=True,
+        summary = commit_pending(session, dry_run=True,
                                  item_filter=mine, clients_for=ClientCache(session))
         return {"dry_run": True, "summary": summary}
 
     def work(progress):
         with SessionLocal() as s:
-            summary = commit_pending(s, identities=load_identities(s), dry_run=False,
+            summary = commit_pending(s, dry_run=False,
                                      progress=progress, item_filter=mine,
                                      clients_for=ClientCache(s))
             parts = [f"logged {summary['writes_ok']} write(s) across {summary['items']} item(s)"]

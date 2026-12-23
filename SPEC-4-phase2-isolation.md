@@ -198,6 +198,23 @@ reserved).
     person is emailed, and every step is audited. Any other admin link also clears it.
   - **No, that's someone else** goes back to the name field; **Skip for now** carries on
     unlinked. The name stays in the form, never in a URL. (owner, 2026-11-21, YONDER-403)
+- **D-270 — A capture is matched and grouped only with its owner's captures
+  (proposed 2026-12-22; agreed by merging).** Amends D-13 and D-45, which matched
+  across the whole server.
+  - **Same booking.** Two people who capture one booking each have their own, on
+    their own trip. Sending your own copy twice still collapses to one. If both file
+    it to a trip they share, it is still one timeline item (one per trip and booking).
+  - **Same journey.** A round trip's legs share the trip its first leg makes, among
+    one person's captures. Companions share a trip by being on it: a booking that
+    names someone you already travel with adds them (YONDER-340), and their own
+    captures then file there.
+  - **Names.** A name on a booking matches only people its owner can see (D-265), when
+    logging as well as in review.
+  - **Logging asks again.** A capture linked to a trip its owner can no longer add to
+    isn't logged; they pick another trip in review.
+  - A capture with no owner matches only other such captures. With sign-in off,
+    everything is one person's, as before.
+  - `python -m app.cli check-crossed` lists what older versions may have mixed.
 - **D-265 — Travellers belong to someone; each person sees only their own people
   (proposed 2026-12-10, YONDER-428).** Amends D-22 and D-204, which made travellers
   server-wide with unique names. Today every picker offers every traveller on the

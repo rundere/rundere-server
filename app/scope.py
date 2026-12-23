@@ -413,6 +413,31 @@ def capture_filter(user, *, support: bool = True):
     return cond
 
 
+def same_owner_filter(item):
+    """The captures `item` may be matched or grouped with (D-270): its own
+    owner's. A booking, a journey's dates or a trip another person's capture
+    minted is never a reason to touch this one. Ownerless captures match each
+    other. With sign-in off everything is one person's, whoever's key sent it."""
+    from app.config import settings
+    if not settings.auth_required:
+        return true()
+    if item.owner_id is None:
+        return TravelItem.owner_id.is_(None)
+    return TravelItem.owner_id == item.owner_id
+
+
+def may_file_into(session, item, trip_id) -> bool:
+    """Can this capture's owner still file into the trip it's linked to? Asked
+    again when it's logged (D-270), because a link can outlive their place on
+    the trip. True for an ownerless capture (admins only) and with sign-in off."""
+    from app.config import settings
+    if not settings.auth_required or item.owner_id is None:
+        return True
+    owner = session.get(User, item.owner_id)
+    return owner is not None and session.query(Trip.id).filter(
+        Trip.id == trip_id, filing_trip_filter(session, owner)).first() is not None
+
+
 def capture_edit_filter(user):
     """The captures a person may CHANGE in bulk (Process, Reprocess, Commit,
     filing): their own, and for an admin the ownerless ones. Never someone
