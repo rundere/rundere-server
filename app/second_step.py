@@ -311,6 +311,15 @@ def _tell_admins(session, text: str) -> None:
 def startup(session) -> None:
     """TX_MFA_REQUIRED changes outside the app, so notice it here: turning it on
     ends the same sessions as the button, and either change is logged and told."""
+    from sqlalchemy.exc import IntegrityError
+    try:
+        _startup(session)
+    except IntegrityError:                 # another worker starting now noticed it too
+        session.rollback()
+        _startup(session)
+
+
+def _startup(session) -> None:
     if _off():
         return
     if settings.mfa_required and not secretbox.available():

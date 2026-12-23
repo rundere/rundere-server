@@ -93,6 +93,19 @@ sets theirs up at their next sign-in, with a one-time link emailed to them, so t
 knowing someone's password isn't enough to get there first. If no email reaches a person,
 the Users page has a **Second-step setup link** to give them in person.
 
+**Before you turn it on,** look through the list on that page:
+
+- Setup links go to the addresses shown, and until someone has set theirs up, whoever can
+  read their email can do it for them. Address changes from before 5.3 weren't recorded.
+- Some accounts may need you: their address was changed, or their second step set up, with
+  only a password. Ask the person, then choose **This is them**, or clear the second step and
+  hand over a link.
+- On a server that can't send email, ask everyone whose password an admin chose to change it
+  under Account first. Otherwise only the command line can give them a setup link, because
+  an admin who knows a password could use the link to sign in as them.
+
+**Creating an account for someone:** they choose their own password at their first sign-in.
+
 **Single sign-on:** if your provider asks everyone for a second step but doesn't say so in
 its token, set `TX_OIDC_MFA_TRUSTED=true`. Otherwise Run·dere asks for its own code as well.
 
@@ -104,6 +117,8 @@ its token, set `TX_OIDC_MFA_TRUSTED=true`. Otherwise Run·dere asks for its own 
 - The only admin: on the server, run `python -m app.cli mfa-clear <username>`. It prints a
   setup link where one is needed; you still need your password.
 - For someone no email reaches: `python -m app.cli mfa-link <username>` prints a setup link.
+- If you're told an admin has to confirm it's you, and you are the only admin:
+  `python -m app.cli mfa-confirm <username>`.
 
 ## 5. Optional services
 

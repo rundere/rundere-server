@@ -49,8 +49,39 @@ They resist phishing, but belong to one address, and a home server often has two
   the request, so a rule based on them could be talked around.
 - **Turning it off** needs a fresh confirmation with a code. Each change is logged, and
   every admin is told.
+- *(build)* Behind a trusted proxy header, confirming is only typing the username, so turning
+  it off there takes a code from the admin's own second step.
 - It needs the server's encryption key (D-151), as the codes' secret is stored encrypted.
   Without a key the page says what to set.
+- *(build)* **Until someone has set theirs up, whoever can read their mailbox can do it for
+  them**, with their password. The page says so, lists who hasn't yet with their masked
+  addresses, and can email them a reminder, one a day at most and with no link in it.
+
+### 3.1 What a password alone may have set up *(build)*
+
+Until a second step is required, a password is enough to change an account's address or to
+set up its first second step. Someone who has stolen one could prepare that way and still be
+in afterwards. So:
+
+- **Every change of address** is in the account's log, and the old address is told, without
+  the new one. Setting up a second step is logged and mailed too. The account page lists
+  these, which is how someone no email reaches finds out.
+- **An address is doubted** for 90 days after its owner changes it from a session that hadn't
+  passed a second step. **A second step is unproven** unless it was set up with a link emailed
+  to an address that isn't doubted, with a link an admin handed over, while the account was
+  being created, or from a session that had passed a proven one. A step never proves itself:
+  a change made after passing an unproven one is as doubtful as before. An address the
+  operator, the provider or whoever created the account set isn't doubted.
+- **While a second step is required**, a doubted address is sent no setup link, a link sent
+  there earlier stops working, and an unproven step opens nothing: no sign-in, and no
+  session, app or token made with it, the tokens an admin kept included.
+- **An admin's word settles it.** Users › Sign-in security lists these accounts before it is
+  turned on and after. For each, the admin confirms "This is them", or clears the second step
+  and hands over a link. The person is told. It needs a fresh confirmation (SPEC-13 §3.2).
+- **The admin who turns it on** has just used their own second step, so theirs counts.
+  `TX_MFA_REQUIRED` has no such admin: `python -m app.cli mfa-confirm <username>` is the way
+  back there.
+- **Nothing is known about addresses changed before 5.3.** The page says so.
 
 ## 4. Setting it up and using it
 
@@ -71,9 +102,18 @@ They resist phishing, but belong to one address, and a home server often has two
   first second step, never replace one.
 - **Signing in:** the password, then a page for the code. Between the two there is no
   session, only a five-minute signed cookie good for nothing else.
-- **A code works once.** Wrong codes are limited per account and per address, together with
-  wrong passwords. The answer never says which of the two was wrong to someone who hasn't
-  passed the password.
+- **A code works once.** Wrong codes are limited. The answer never says which of the two was
+  wrong to someone who hasn't passed the password.
+  *(build)* **They are counted apart from wrong passwords**, so a stranger can't use up
+  someone's tries: reaching a code takes the password. After ten wrong ones the wait is 15
+  minutes, then 1 hour, 6 hours and 24 hours, until a right one. The person is emailed, at
+  most once a day, and each time is logged.
+  *(build)* **The person isn't locked out by a guesser.** Tries are counted for each address,
+  not for the account. A browser that gave a right code before is remembered by a signed
+  cookie that opens nothing, and has its own count. As an address can be changed at will, the
+  account has a ceiling of fifty as well, for browsers it doesn't know. A right code doesn't
+  reset that one, or the person signing in would clear the way for the guesser. A recovery
+  code gets past both: it can't be guessed. The counts are in memory, so a restart clears them.
 - **Confirming it's you** (SPEC-13 §3.2), and changing the password, the email or the second
   step, ask for a code too.
 - **A password reset** never removes the second step or signs anyone in.
@@ -88,6 +128,28 @@ They resist phishing, but belong to one address, and a home server often has two
 - A **household manager** can do the same for an account they manage (D-286), never another.
 - The **last admin** uses the command line on the server:
   `python -m app.cli mfa-clear <username>`. `mfa-link <username>` prints a setup link.
+
+### 4.2 A password someone else chose *(build)*
+
+An admin who creates an account types its first password, and so could sign in as that person
+(D-211).
+
+- **The person chooses their own** at the next sign-in, after the code and before anything
+  opens. The same after the operator's `set-password` and `create-user`. The apps' password
+  sign-in is refused until then.
+- **Until they have, no admin can** clear their second step, hand over a setup link, confirm
+  them (§3.1), or turn an SSO account's password sign-in back on. Any of these could complete
+  a way in for someone who knows the password. An account nobody has signed in to is the
+  exception, as it holds nothing, though not behind a trusted proxy header, where sign-ins
+  aren't recorded. The way on is an emailed reset link, or the command line.
+- **Accounts from before 5.3** are treated so for the admin's actions only, and nobody is made
+  to change a password. It ends with the person's next own password. The exceptions are
+  passwords the records show the owner chose (a used reset link, or the admin who set the
+  server up). Sign-ups were never recorded, so they are included.
+- A **household manager** never types a password for a managed account (SPEC-16 §4.1), and
+  household links sign nobody in, so neither adds a way round this.
+- **What this can't stop:** an admin who signs in to a new account first and chooses its
+  second password too. The person then can't sign in with the one they were given.
 
 ## 5. Identity providers
 
@@ -109,6 +171,13 @@ They resist phishing, but belong to one address, and a home server often has two
   *(build)* A password an admin turned back on stays on through later SSO sign-ins. The
   operator can do it with `python -m app.cli set-password`. A reset link sent before the
   account moved stops working.
+- *(build)* **The first SSO sign-in to an account that was already here** matched only its
+  username. What the provider says about a second step tells nothing about whose the account
+  is, so `amr` and `TX_OIDC_MFA_TRUSTED` don't count there: it takes the account's own code,
+  or the emailed link and setting one up where one is required. Until then nothing about the
+  account changes: no link to the provider, and its password still works.
+- *(build)* **An address has one spelling.** Rules that go by it ignore case, port and
+  trailing dots.
 - *(build)* **Confirming it's you with SSO** (SPEC-13 §3.2) counts when the provider's token
   shows a second step, or takes the person's own code after the round trip.
 
@@ -118,7 +187,7 @@ They resist phishing, but belong to one address, and a home server often has two
 |---|---|
 | Web password | Password, then code |
 | `/api/v1/auth/login` | Refused with `mfa_required`: use the browser sign-in. `/api/v1/auth/methods` says `password: false` |
-| App or connected assistant (`/oauth/authorize`) | Through the web sign-in, so the same |
+| App or connected assistant (`/oauth/authorize`) | Through the web sign-in, so the same. Refused with any `Authorization` header |
 | App refresh token, connected-app grant | Works only if it began with a second step |
 | Setup, registration, a household or managed account's link | Sets it up before anything opens |
 | Password reset | Changes the password, then signs in as usual |
@@ -136,7 +205,9 @@ second step on follows the same table when the server doesn't require one.
 `user_mfa`: `user_id` (unique), `secret_enc`, `confirmed_at`, `last_step` (so a code works
 once), and *(build)* `pending_enc` (a key being set up; the old one works until it is proven)
 and `link_hash`, `link_expires_at` (the setup link). *(build)* `users.password_kept` and
-`personal_api_tokens.mfa_waived` record an admin's choices in §5 and §3. `mfa_recovery_codes`: `user_id`, `code_hash`, `used_at`. Web sessions, refresh
+`personal_api_tokens.mfa_waived` record an admin's choices in §5 and §3. *(build)*
+`users.email_unproven_at`, `user_mfa.proven` and `user_mfa.link_proven` are §3.1's, and
+`users.password_chosen_by` is §4.2's. `mfa_recovery_codes`: `user_id`, `code_hash`, `used_at`. Web sessions, refresh
 tokens, grants and personal tokens record whether a second step was passed. Never exported
 (SPEC-13 §2), never logged, removed with the account. One small new dependency draws the
 QR code.
@@ -150,7 +221,11 @@ QR code.
 - A code can't be used twice, even in two requests at once. Neither can a recovery code.
 - Someone with only the password can't set up the second step. The five-minute cookie opens
   no page, API or MCP call.
-- An admin who clears someone's second step can't then sign in as them.
+- An admin who clears someone's second step can't then sign in as them, by any chain of
+  admin actions, with email working and without.
+- Someone with only a password who changes the address, or sets up a second step, before one
+  is required isn't in afterwards.
+- Someone guessing codes from any number of addresses can't lock the person out.
 - An SSO sign-in with no `amr`, and no statement from the admin, is asked for a code.
 - On an address that requires SSO, the apps' password sign-in is refused. An account that
   has moved to SSO can't use its old password on any address.
