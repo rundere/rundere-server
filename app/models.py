@@ -1604,6 +1604,32 @@ class AiCall(Base):
     user_id: Mapped[str | None] = mapped_column(String(36), index=True)
 
 
+class Origin(Base):
+    """Which row of another server a local row came from (SPEC-14 §6.1, SPEC-13
+    §7.4), so a second import adds nothing and a linked trip's refresh updates
+    its copy in place. Own-only: one person's import never answers for another's.
+
+    `via` keeps the two uses apart ("import" | "link"): a person can hold both
+    a copy they imported and a linked trip of the same original. `server_id` is
+    the other server's (D-284), "" for an archive from before 5.3, never NULL,
+    which the unique rule would let repeat. `origin_id` is that server's own row
+    id, an opaque string here. `local_id` is a soft link (house rule 3) and may
+    outlive its row on purpose: it is how an import knows a row was deleted here
+    and doesn't bring it back."""
+    __tablename__ = "origins"
+    __table_args__ = (UniqueConstraint("user_id", "via", "server_id", "kind", "origin_id",
+                                       name="uq_origin"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36))
+    via: Mapped[str] = mapped_column(String(8))
+    server_id: Mapped[str] = mapped_column(String(36), default="", server_default="")
+    kind: Mapped[str] = mapped_column(String(24))                    # trip, activity, …
+    origin_id: Mapped[str] = mapped_column(String(64))
+    local_id: Mapped[str] = mapped_column(String(36), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class ArchiveExport(Base):
     """One build of a person's Run·dere archive (SPEC-13 §2.5, D-241). A
     durable row, like a DiscoveryRun: the build runs in the background and a

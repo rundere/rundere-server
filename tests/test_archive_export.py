@@ -30,7 +30,7 @@ except ImportError:
     DEPS = False
 
 if DEPS:
-    from app import archive, archive_jobs, authn, confirm, demo, demo_seed, retention
+    from app import archive, archive_jobs, authn, confirm, demo, demo_seed, retention, server_identity
     from app import models as m
     from app.config import settings
     from app.db import SessionLocal, engine
@@ -200,6 +200,7 @@ if DEPS:
             assert (manifest["format"], manifest["format_version"]) == ("rundere-archive", 1)
             assert manifest["username"] == "arx-demo"
             assert manifest["server_version"] == settings.app_version
+            assert manifest["server_id"] == server_identity.server_id()       # D-284
             sections = [f["section"] for f in manifest["files"]]
             assert sections.count("trip") == 3
             trips = [_json(zf, f["path"]) for f in manifest["files"] if f["section"] == "trip"]
@@ -218,6 +219,52 @@ if DEPS:
                 demo_seed._remove(s, s.get(m.User, user.id))
                 s.query(m.TravelerIdentity).filter_by(display_name="Jane Doe").delete()
                 s.commit()
+
+    def test_cancelled_trips_and_items_stay_cancelled(env):
+        """SPEC-13 §7.2: without these an import brings a cancelled trip back as
+        live. Who cancelled is never an id, and on a shared trip the file holds
+        no words of anyone else's."""
+        ana, ben = _user("ana"), _user("ben")
+        when = datetime(2031, 2, 1, 8, 0, tzinfo=timezone.utc)
+
+        def cancelled(by, reason):
+            return {"cancelled_at": when, "cancelled_by": by and by.id, "cancel_reason": reason}
+        with SessionLocal() as s:
+            trip = m.Trip(name="Arx Fjord", owner_id=ana.id, start_date="2031-03-01",
+                          **cancelled(ana, "Arx storm"))
+            s.add(trip)
+            s.flush()
+            s.add(m.TripTraveler(trip_id=trip.id, traveler_id=ben.traveler_id))
+            for key, by in (("arx-a", ana), ("arx-b", ben), ("arx-old", None), ("arx-live", ...)):
+                s.add(m.TripActivity(trip_id=trip.id, type="note", source_item_key=key,
+                                     values={"title": key},
+                                     **({} if by is ... else cancelled(by, f"why {key}"))))
+                s.add(m.TravelItem(item_type="flight", schema_version="1.4.0", owner_id=ben.id,
+                                   trip_id=trip.id, canonical_key=key, source={},
+                                   extraction={}, status={}))
+            s.commit()
+            tid = trip.id
+
+        def read(user):
+            zf = _zip_for(user)
+            _validate(zf)
+            doc = _json(zf, f"trips/{tid}.json")
+            fields = ("cancelled_at", "cancelled_by", "cancel_reason")
+            return (tuple(doc[f] for f in fields),
+                    {a["values"]["title"]: tuple(a[f] for f in fields) for a in doc["timeline"]},
+                    zf.read(f"trips/{tid}.json").decode())
+        at = "2031-02-01T08:00:00Z"
+        head, items, text = read(ana)
+        assert head == (at, "me", "Arx storm")
+        assert items == {"arx-a": (at, "me", "why arx-a"),
+                         "arx-b": (at, "someone else", "why arx-b"),
+                         "arx-old": (at, None, "why arx-old"), "arx-live": (None, None, None)}
+        assert ben.id not in text
+        head, items, text = read(ben)
+        assert head == (at, "someone else", None)
+        assert items == {"arx-a": (at, "someone else", None), "arx-b": (at, "me", "why arx-b"),
+                         "arx-old": (at, None, None), "arx-live": (None, None, None)}
+        assert ana.id not in text
 
     def test_json_conventions(env):
         ana = _user("ana")

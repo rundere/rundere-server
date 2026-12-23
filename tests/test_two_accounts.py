@@ -159,6 +159,9 @@ class Person:
         add(m.AccountEvent, user_id=uid, actor_id=uid, action="login", detail=f"{k} event")
         export = add(m.ArchiveExport, user_id=uid, status="ready", finished_at=NOW,
                      expires_at=NOW + timedelta(days=5))
+        # The same original imported by each of them (D-284): one row per person.
+        add(m.Origin, user_id=uid, via="import", server_id="other-server", kind="trip",
+            origin_id="same-original", local_id=tid)
         s.commit()
         self.trip_id = tid
         items = self._pipeline(s, batch.id)

@@ -43,7 +43,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from app import scope
+from app import scope, server_identity
 from app.config import settings
 from app.models import (AccountEvent, Bag, DiscoveryExclusion, DiscoveryFinding,
                         DiscoveryItem, DiscoveryProfile, Document, HomeProfile,
@@ -269,14 +269,27 @@ def _proposal(a: TripActivity, user: User) -> dict | None:
             "by_me": a.proposed_by == user.id if a.proposed_by else False}
 
 
-def _activity(a: TripActivity, people: _People, who: dict,
-              user: User | None = None) -> dict:
-    """`user` is given when the file's reader sees proposals (D-252)."""
+def _cancelled(row, user: User, *, owned: bool) -> dict:
+    """A cancelled trip or item (D-268, D-269), or an import would bring it back
+    as live (SPEC-13 §7.2). Who did it is "me" or "someone else", never an id,
+    and null when it wasn't recorded. On a trip shared with the person, a
+    reason someone else typed stays out: the file holds what they added."""
+    by = None
+    if row.cancelled_at is not None and row.cancelled_by:
+        by = "me" if row.cancelled_by == user.id else "someone else"
+    return {"cancelled_at": _z(row.cancelled_at), "cancelled_by": by,
+            "cancel_reason": _s(row.cancel_reason) if owned or by == "me" else None}
+
+
+def _activity(a: TripActivity, people: _People, who: dict, user: User, *,
+              owned: bool, sees: bool) -> dict:
+    """`sees`: whether the file's reader sees proposals (D-252)."""
     from app.trips import proposals
     return {
         "id": a.id, "type": a.type, "starts_at": _s(a.starts_at),
         "plan_status": proposals.plan_status(a),
-        "proposal": _proposal(a, user) if user is not None else None,
+        "proposal": _proposal(a, user) if sees else None,
+        **_cancelled(a, user, owned=owned),
         "values": dict(a.values or {}), "geo": a.geo,
         # No rows = everyone on the trip (app/trips/who.py).
         "for": people.refs(who.get(a.id, [])),
@@ -460,6 +473,7 @@ def trip_section(session: Session, user: User, trip: Trip) -> dict:
         "name": trip.name,
         "start_date": _s(trip.start_date),
         "end_date": _s(trip.end_date),
+        **_cancelled(trip, user, owned=owned),
         # A shared trip's file is a header: the rest of the trip isn't theirs.
         "notes": _s(trip.notes) if owned else None,
         "expense_currency": _s(trip.expense_currency) if owned else None,
@@ -468,7 +482,8 @@ def trip_section(session: Session, user: User, trip: Trip) -> dict:
         "source": trip.source if owned else None,
         "created_at": _z(trip.created_at) if owned else None,
         "updated_at": _z(trip.updated_at) if owned else None,
-        "timeline": [_activity(a, people, who, user if sees else None) for a in activities],
+        "timeline": [_activity(a, people, who, user, owned=owned, sees=sees)
+                     for a in activities],
         "expenses": [_expense(e, share_map.get(e.id, []), people, user) for e in expenses],
         "planned_costs": [_planned(b, budget_for.get(b.id, []), people, user)
                           for b in budget],
@@ -717,6 +732,7 @@ def build(session: Session, user: User, dest: Path) -> dict:
             "format": FORMAT,
             "format_version": FORMAT_VERSION,
             "server_version": settings.app_version,
+            "server_id": server_identity.server_id(),        # D-284
             "exported_at": exported_at,
             "username": user.username,
             "files": entries,

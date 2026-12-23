@@ -16,6 +16,7 @@ from app.db import SessionLocal, engine
 from app.ingest import router as ingest_router
 from app.models import RuleSetting
 from app import authn as _authn  # noqa: E402
+from app import server_identity
 
 log = logging.getLogger("yonder")
 
@@ -52,6 +53,7 @@ app.include_router(accounts_router)
 app.include_router(settings_router)
 app.include_router(oidc_router)
 app.include_router(oauth_router)
+app.include_router(server_identity.router)      # D-284: /.well-known/rundere
 
 # SPEC-13 (D-241): Account › Export my data, and the fresh confirmation its
 # download needs. Web only: neither has an /api/v1 or MCP counterpart.
@@ -510,6 +512,7 @@ def startup() -> None:
     with SessionLocal() as session:
         if demo.enabled():
             demo.check_startup(session)     # D-198: raises, and the app doesn't start
+        server_identity.server_id()         # D-284: made once, before anyone asks
         seed_rule_settings(session)
         _warn_risky_auth_config()
         from app import ai

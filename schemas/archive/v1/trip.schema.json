@@ -24,7 +24,10 @@
     "rates",
     "my_comments",
     "discover",
-    "packing"
+    "packing",
+    "cancelled_at",
+    "cancelled_by",
+    "cancel_reason"
   ],
   "properties": {
     "id": {
@@ -134,7 +137,10 @@
           "created_at",
           "updated_at",
           "plan_status",
-          "proposal"
+          "proposal",
+          "cancelled_at",
+          "cancelled_by",
+          "cancel_reason"
         ],
         "properties": {
           "id": {
@@ -218,6 +224,29 @@
                 "type": "boolean"
               }
             }
+          },
+          "cancelled_at": {
+            "description": "When it was cancelled (D-268, D-269). null = not cancelled.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+          },
+          "cancelled_by": {
+            "description": "Never an id. null = not cancelled, or not recorded.",
+            "enum": [
+              "me",
+              "someone else",
+              null
+            ]
+          },
+          "cancel_reason": {
+            "description": "On a trip shared with me, only my own words.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
@@ -1053,6 +1082,29 @@
           }
         }
       }
+    },
+    "cancelled_at": {
+      "description": "When it was cancelled (D-268, D-269). null = not cancelled.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+    },
+    "cancelled_by": {
+      "description": "Never an id. null = not cancelled, or not recorded.",
+      "enum": [
+        "me",
+        "someone else",
+        null
+      ]
+    },
+    "cancel_reason": {
+      "description": "On a trip shared with me, only my own words.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   }
 }
