@@ -17,6 +17,16 @@ How to write a section (the release PR does this; RELEASING.md):
 Run·dere was called Yonder until 4.4.0, so older notes use that name.
 -->
 
+## 5.2.1
+
+### For everyone
+- **Security fix: your bookings and trips stay separate from other people's on the same server.** In some cases a booking could be filed on another person's trip, or a passenger's name could give someone else access to a trip. Neither can happen now. Check **Who's traveling** on your trips and remove anyone who shouldn't be there.
+- **A booking you and someone else both captured now reaches both of your trips.** Before, only the first person's copy was added.
+
+### For admins
+- **Upgrade soon if more than one person uses your server.** Afterwards, run `python -m app.cli check-crossed` in the container. It changes nothing, and lists trips and bookings that may have been mixed between accounts, for their owners to check.
+- **One database migration (0064)** runs on start and needs no action.
+
 ## 5.2.0 — 2026-12-16
 
 ### For everyone

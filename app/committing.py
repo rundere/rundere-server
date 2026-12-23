@@ -32,6 +32,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from app import scope
+from app.config import settings
 from app.models import CommitAttempt, TravelItem
 from resolve.geocode import tz_from_coords
 from resolve.keys import has_undated
@@ -778,6 +780,9 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
     action = revision.get("action") or "create"
     prior_item = (session.get(TravelItem, revision.get("prior_item_id"))
                   if revision.get("prior_item_id") else None)
+    if (prior_item is not None and settings.auth_required
+            and prior_item.owner_id != item.owner_id):
+        prior_item = None           # chained across people before D-270
     prior_records = _prior_target_records(prior_item)
     al_cache: dict = {}          # collection detail, fetched once per collection
 
@@ -882,6 +887,13 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
             if not tid and action != "supersede" and resolution.get("mint_yonder_trip"):
                 tid = _resolve_or_mint_yonder_trip(session, item, resolution,
                                                    collection_id, dry_run)
+            # "(…)" is a dry run's trip that doesn't exist yet.
+            if tid and not tid.startswith("(") and not scope.may_file_into(session, item, tid):
+                results.append({"target": target, "operation": "create", "ok": False,
+                                "dry_run": dry_run,
+                                "error": "the person who captured this can't add to the trip "
+                                         "it's linked to; pick another trip in review"})
+                continue
             existing = (session.query(TripActivity)
                         .filter(TripActivity.trip_id == tid,
                                 TripActivity.source_item_key == key).first()
@@ -1154,6 +1166,7 @@ def _resolve_collection_id(session, item) -> str | None:
     if not group:
         return None
     for sib in (session.query(TravelItem)
+                .filter(scope.same_owner_filter(item))         # D-270
                 .filter(TravelItem.id != item.id).all()):
         sres = sib.resolution or {}
         if sres.get("mint_group") == group and sres.get("collection_id"):
@@ -1180,7 +1193,10 @@ def _resolve_or_mint_yonder_trip(session: Session, item: TravelItem,
         return resolution["yonder_trip_id"]
     group = resolution.get("mint_group")
     if group:
+        # The group is only the journey's dates, so it means something within one
+        # person's captures and nothing across people (D-270).
         for sib in (session.query(TravelItem)
+                    .filter(scope.same_owner_filter(item))
                     .filter(TravelItem.id != item.id).all()):
             sres = sib.resolution or {}
             if sres.get("mint_group") == group and sres.get("yonder_trip_id"):
@@ -1475,13 +1491,19 @@ def commit_pending(session: Session, adventurelog=None, airtrail=None, *,
     user's capture writes to that user's accounts, never their own, and an
     owner with no connection gets Run·dere only. Without it, the clients passed
     here are used for every item (the operator CLI and tests); `external=False`
-    then skips them all."""
+    then skips them all.
+
+    Passenger names are matched against the people each capture's owner can see
+    (D-265, D-270). `identities` is only for captures with no owner; the default
+    is every traveller, as admins see for those."""
     from app.integrations import Clients
     if clients_for is None:
         fixed = Clients(None, adventurelog=adventurelog if external else None,
                         airtrail=airtrail if external else None)
         clients_for = lambda _owner: fixed      # noqa: E731
     refs: dict[int, tuple] = {}                 # per Clients: (airports, airlines)
+    from app.resolving import identities_for_owner
+    people: dict = {} if identities is None else {None: identities}
 
     def references(c) -> tuple:
         if id(c) not in refs:
@@ -1518,7 +1540,8 @@ def commit_pending(session: Session, adventurelog=None, airtrail=None, *,
         c = clients_for(item.owner_id)
         airports, airlines = references(c)
         env = commit_item(session, item, c.adventurelog, c.airtrail,
-                          identities=identities, airports=airports,
+                          identities=identities_for_owner(session, people, item.owner_id),
+                          airports=airports,
                           airlines=airlines, dry_run=dry_run, external=c.external,
                           self_uid=c.airtrail_user_id)
         summary["items"] += 1

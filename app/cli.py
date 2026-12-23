@@ -56,6 +56,8 @@
                                                       # to each owner's connections.
     python -m app.cli connections                      # who has which AirTrail /
                                                       # AdventureLog connection (no secrets)
+    python -m app.cli check-crossed                    # read-only: trips and bookings that
+                                                      # crossed accounts before D-270
     python -m app.cli secrets-rotate                   # re-encrypt every stored credential
                                                       # with the newest TX_SECRETS_KEYS key (D-151)
     python -m app.cli demo-seed [--replace]            # D-198: write the demo server's sample
@@ -451,6 +453,9 @@ def main(argv: list[str]) -> int:
                                       clients_for=ClientCache(session, drop))
             print("resolve: " + (", ".join(f"{k}={v}" for k, v in sorted(summary.items()))
                                  or "nothing pending"))
+        elif cmd == "check-crossed":
+            from app import crossed
+            print(crossed.report(session))
         elif cmd == "locate-activities":
             from app.trips.geo import backfill
             counts = backfill(session, trip_id=_opt(args, "--trip"),
@@ -459,10 +464,9 @@ def main(argv: list[str]) -> int:
         elif cmd == "commit":
             from app.committing import commit_pending
             from app.integrations import ClientCache
-            from app.resolving import load_identities
             execute = "--execute" in args
             limit = int(args[args.index("--limit") + 1]) if "--limit" in args else 0
-            summary = commit_pending(session, identities=load_identities(session),
+            summary = commit_pending(session,
                                      dry_run=not execute, limit=limit,
                                      clients_for=ClientCache(session))
             mode = "EXECUTED" if execute else \
