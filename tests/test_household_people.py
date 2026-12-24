@@ -3,6 +3,8 @@ after them and nobody else does, on the web and in the API; what happens to them
 when someone leaves, closes it or is deleted; and a child who gets a login, whose
 trips outside the household wait for their owner. All data is invented."""
 import html
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -10,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import sqlalchemy as sa
 
 pytest.importorskip("fastapi")
 ROOT = Path(__file__).resolve().parent.parent
@@ -1256,3 +1259,29 @@ def test_support_access_opens_nothing_of_the_household(w):
     w.post("ana", f"people/{mia}/login/{w.ids['sam']}/approve")
     # The child sharing with admins doesn't open a trip that waits.
     assert w.client.get(f"/api/v1/trips/{theirs}", headers=ada).status_code == 404
+
+
+def test_going_back_doesnt_open_the_trips_that_wait(tmp_path):
+    """5.2 knows no waiting: on that version every row on a roster opens the trip."""
+    url = f"sqlite:///{tmp_path / 'down.db'}"
+
+    def alembic(*args):
+        r = subprocess.run([sys.executable, "-m", "alembic", *args], cwd=ROOT, text=True,
+                           env={**os.environ, "TX_DATABASE_URL": url}, capture_output=True)
+        assert r.returncode == 0, r.stderr[-2000:]
+    alembic("upgrade", "head")
+    db = sa.create_engine(url)
+    with db.begin() as c:
+        c.execute(sa.text(
+            "INSERT INTO traveler_identities (id, display_name, kind, owner_id, household_id) "
+            "VALUES (1, 'Mia', 'guest', 'u', 'h'), (2, 'Mia', 'guest', 'u', NULL)"))
+        c.execute(sa.text("INSERT INTO trip_travelers (trip_id, traveler_id, role, awaiting_owner) "
+                          "VALUES ('t', 1, 'companion', 1), ('t', 2, 'companion', 0)"))
+    alembic("downgrade", "0070")
+    with db.begin() as c:
+        assert c.execute(sa.text("SELECT traveler_id FROM trip_travelers")).fetchall() == [(2,)]
+        # Names are unique per owner there.
+        assert len({n for (n,) in c.execute(sa.text(
+            "SELECT display_name FROM traveler_identities"))}) == 2
+    alembic("upgrade", "head")
+    db.dispose()
