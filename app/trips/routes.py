@@ -3210,7 +3210,7 @@ def answer_my_preferences(trip_id: str, request: Request, include: str = Form(""
             session, trip_id, _viewer_traveler(session, request), include == "yes"):
         return HTMLResponse("", status_code=404)
     session.commit()
-    return RedirectResponse("/" if next == "/" else f"/trips/{trip_id}#travellers",
+    return RedirectResponse("/" if next == "/" else f"/trips/{trip.id}#travellers",
                             status_code=303)
 
 
