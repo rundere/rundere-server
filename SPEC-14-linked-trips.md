@@ -307,8 +307,8 @@ read somewhere (D-292). The Run·dere apps, a browser and a person's own API tok
 
 **A changed item shows who changed it** to the people who can edit the trip: "Changed by
 Ben" and the date, on the timeline. They undo it as they would their own change. It doesn't
-say that Ben is on another server, because only the owner is shown the links. An assistant is
-told that somebody on another server wrote some of the item, without a name (§7).
+say that Ben is on another server, because only the owner is shown the links. Nor does what an
+assistant is told (§7).
 
 Nobody else is shown the links, unlike shares: not the trip's travellers or viewers, nor an
 admin under support access. A link names a person and their server.
@@ -430,8 +430,8 @@ listed, and with the host down not one of them changes the copy.
 | A stolen credential | Opens one trip. A traveller's can change its timeline items, within limits, and can't delete one. Removable at once. Hashed on the host, encrypted on the guest server |
 | The address of a host points inside the guest's network | Every call uses `netpolicy.guarded_opener()` (D-152): vetted address, no redirects. `https` only, unless an admin has allowed that host in `TX_INTEGRATION_ALLOWED_HOSTS`, the list D-152 already has |
 | A hostile host | A 5 MB limit, 20 seconds for the whole exchange, at most 2,000 items and 50 stops on one, plain text only. Known fields must match the schema and unknown ones are dropped. Links are shown only if they are `http(s)`. Nothing it sends is run or fetched. A reference is looked up only among the rows of its own copy |
-| A hostile guest server | A change names fields from §4's allow-list and nothing else. Every value is checked here again: type, length, dates, links, and that people and the item are on this trip. What fails is refused with a fixed code that repeats nothing. Its pins are kept as positions and the host asks no other service because of a change: a link in one is opened, or an address looked up, only when somebody on the host saves the item, or by the jobs that already do so |
-| Text from another server reaching an agent | Marked as coming from another server in MCP answers (`from_another_server`), on a linked trip and on an item somebody changed through a link, and never treated as instructions. On the guest's server it goes into no prompt |
+| A hostile guest server | A change names fields from §4's allow-list and nothing else. Every value is checked here again: type, length, dates, links, and that people and the item are on this trip. What fails is refused with a fixed code that repeats nothing. Its pins are kept as positions and the host asks no other service because of a change: a link in one is opened, or an address looked up, only when somebody on the host saves the item. The job that looks places up after an update leaves these items out |
+| Text from another server reaching an agent | Marked as coming from another server in MCP answers (`from_another_server`). On the host, an item somebody changed through a link says that somebody else wrote some of it (`written_by_others`). Neither is ever treated as instructions. On the guest's server it goes into no prompt |
 | Someone makes a victim join a trip | A signed-in form post with CSRF protection, showing the host |
 | Guessing codes or trip ids | 256-bit codes, one answer for every failure, rate limits |
 | A copied trip outlives its link | Can't be prevented on someone else's server. The invitation screen says so |

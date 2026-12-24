@@ -467,11 +467,13 @@ def trip_places(session, trip_id: str, *, exclude_id: str | None = None) -> dict
 def _own_activities(session):
     """The items this server may look places up for. Not a linked trip's: another
     server wrote them, and a link or an address in one would be fetched or sent to
-    the geocoder on its word (SPEC-14 §7). They keep the pins the host sent."""
+    the geocoder on its word (SPEC-14 §7). They keep the pins the host sent. Nor an item
+    somebody changed from another server (§9), until someone here saves it."""
     from app import scope
-    from app.models import Trip, TripActivity
+    from app.models import Trip, TripActivity, TripLinkEdit
     return session.query(TripActivity).filter(TripActivity.trip_id.notin_(
-        session.query(Trip.id).filter(~scope.not_linked())))
+        session.query(Trip.id).filter(~scope.not_linked())), TripActivity.id.notin_(
+        session.query(TripLinkEdit.activity_id).filter(TripLinkEdit.activity_id.isnot(None))))
 
 
 def needs_locating(session) -> int:

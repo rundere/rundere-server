@@ -229,7 +229,8 @@ def test_every_answer_to_an_agent_says_whose_words_they_are(linked):
     assert not bad, bad
     # On their own trip, what somebody changed from another server is; without that, nothing.
     own = rpc("tools/call", {"name": "get_trip", "arguments": {"trip_id": linked.ana.trip_id}})
-    assert "Somebody on another server" in json.dumps(own)
+    assert "written_by_others" in json.dumps(own)
+    assert "another_server" not in json.dumps(own)          # who has a link is the owner's
     with db.SessionLocal() as s:
         edit = s.query(m.TripLinkEdit).filter_by(trip_id=linked.ana.trip_id).one()
         edit.activity_id, item = "none", edit.activity_id
@@ -238,7 +239,7 @@ def test_every_answer_to_an_agent_says_whose_words_they_are(linked):
     with db.SessionLocal() as s:
         s.query(m.TripLinkEdit).filter_by(trip_id=linked.ana.trip_id).update({"activity_id": item})
         s.commit()
-    assert "from_another_server" not in json.dumps(own)
+    assert "written_by_others" not in json.dumps(own)
 
 
 def test_opening_one_asks_no_other_server_anything(linked, monkeypatch):

@@ -106,6 +106,9 @@ def test_propose_lock_change_cancel_and_restore(w, ed):   # noqa: F811
     assert [e.action for e in _edits(w)] == ["added", "locked", "changed", "cancelled",
                                              "restored", "unlocked", "withdrew"]
     assert {e.traveler_id for e in _edits(w)} == {w.people["mum"]}
+    with SessionLocal() as s:                             # nor does it make anybody count (D-289)
+        assert not s.query(m.TripTraveler).filter(m.TripTraveler.trip_id == w.trip,
+                                                  m.TripTraveler.prefs_yes_at.isnot(None)).count()
 
     # Ana sees who it was, in the app and on the page.
     ed.send("change", ref, item={"proposed": {"start": "2031-05-04T09:00"}})
@@ -398,8 +401,13 @@ def test_nothing_is_asked_about_what_they_send(w, ed, monkeypatch):   # noqa: F8
                        ).status_code == 200
         assert ed.send("change", refs[-1], item={"proposed": {"start": "2031-05-06T10:00"}}
                        ).status_code == 200
+    # Nor later, by the job that looks places up after an update.
+    from app.trips import geo as geo_svc
+    with SessionLocal() as s:
+        geo_svc.backfill(s, trip_id=w.trip, redo=True)
     assert calls == []
     dinner, drive, flight = (_row(x).geo for x in refs)
+    assert drive["points"] == [] and "route" not in drive  # found through the link that went
     assert flight["points"] == [] and not flight["complete"]        # found when Ana saves it
     # What a link of theirs leads to goes only where the link goes; what an address says
     # goes with the address.
