@@ -423,3 +423,18 @@ def test_nothing_to_look_at_offers_nothing(monkeypatch, home):
     _user("st-sue", auth_source="oidc", external_subject="oidc:st-sue-sub", password_hash=None)
     _, r = _sso(monkeypatch, "st-sue", amr=["mfa"])
     assert r.headers["location"] == "/account"
+
+
+def test_behind_a_proxy_that_asks_for_one_home_has_the_line(monkeypatch, home):
+    uid = _user("st-sue", auth_source="proxy", external_subject="proxy:st-sue",
+                password_hash=None)
+    with SessionLocal() as s:
+        support.grant(s, s.get(User, uid))
+    monkeypatch.setattr(settings, "auth_proxy_header_trust", True)
+    c = _browser()
+    c.headers[settings.auth_proxy_header] = "st-sue"
+    assert "/account/access" not in c.get("/").text             # nobody says it asks for one
+    monkeypatch.setattr(settings, "auth_proxy_mfa_trusted", True)
+    assert "/account/access" in c.get("/").text
+    assert _all_right(c).status_code == 303
+    assert "/account/access" not in c.get("/").text
