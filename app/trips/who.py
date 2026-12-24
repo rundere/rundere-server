@@ -18,21 +18,39 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import TripActivityTraveler, TripTraveler
+from app.models import RosterWait, TripActivityTraveler, TripTraveler
 
 
-def with_login(session: Session, traveler_ids: Iterable[int]) -> set[int]:
+def with_login(session: Session, traveler_ids: Iterable[int],
+               trip_id: str | None = None) -> set[int]:
     """Which of these people can sign in: a Run·dere account is linked to them
-    (User.traveler_id, D-112). The rest are guests."""
+    (User.traveler_id, D-112). The rest are guests. For people on a trip, pass it:
+    someone whose account its owner hasn't agreed to is a guest there (SPEC-16 §6)."""
     from app.models import User
     ids = {int(t) for t in traveler_ids}
+    if ids and trip_id is not None:
+        ids -= _waiting_on(session, trip_id)
     if not ids:
         return set()
     return {row[0] for row in session.query(User.traveler_id)
             .filter(User.traveler_id.in_(ids)).all()}
+
+
+def _waiting_on(session: Session, trip_id: str) -> set[int]:
+    return {t for (t,) in session.query(TripTraveler.traveler_id).filter(
+        TripTraveler.trip_id == trip_id, TripTraveler.awaiting_owner.is_(True))}
+
+
+def with_login_to_pick(session: Session, traveler_ids: Iterable[int],
+                       owner_id: str | None) -> set[int]:
+    """`with_login` for a list of people to put on a trip of `owner_id`'s: someone
+    who would wait there is a guest in it too (SPEC-16 §6)."""
+    ids = {int(t) for t in traveler_ids}
+    return with_login(session, ids - waits_for(session, owner_id, ids))
 
 
 def order_key(traveler_id, name: str, logins: set[int], me: int | None = None) -> tuple:
@@ -137,16 +155,114 @@ def add_to_roster(session: Session, trip_id: str, ident, *, by=None) -> bool:
     `by` is the account doing it. Someone who puts themself on a trip agrees
     that their preferences count there (D-289); anyone else is asked. A caller
     that doesn't know who is acting leaves `by` out, so the person is asked."""
+    from app.models import TravelerIdentity
     if session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id}) is not None:
         return False
-    row = TripTraveler(trip_id=trip_id, traveler_id=ident.id, role=roster_role(ident))
+    # A manager may be linking an account to them this moment (SPEC-16 §6). Held,
+    # the approval either comes later and finds this row, or came first and is
+    # seen below. Only someone in a household can be approved.
+    person = session.query(TravelerIdentity).filter(TravelerIdentity.id == ident.id)
+    if person.with_entities(TravelerIdentity.household_id).scalar() is not None:
+        person.update({"kind": TravelerIdentity.kind}, synchronize_session=False)
+    row = TripTraveler(trip_id=trip_id, traveler_id=ident.id, role=roster_role(ident),
+                       awaiting_owner=bool(waits_for(
+                           session, _owner_of(session, trip_id), [ident.id])))
     session.add(row)
     session.flush()
     # Asked after the write, so an account moved off this traveller meanwhile
     # doesn't leave its yes for whoever is linked next.
-    if by is not None and by.traveler_id == ident.id and _still_linked(session, by.id, ident.id):
+    if (by is not None and by.traveler_id == ident.id and not row.awaiting_owner
+            and _still_linked(session, by.id, ident.id)):
         row.prefs_yes_at = datetime.now(timezone.utc)
         session.flush()
+    return True
+
+
+def _owner_of(session: Session, trip_id: str) -> str | None:
+    from app.models import Trip
+    return session.query(Trip.owner_id).filter(Trip.id == trip_id).scalar()
+
+
+NO_OWNER = ""                            # RosterWait.owner_id of the ownerless trips together
+
+
+def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int]) -> set[int]:
+    """Which of these people a trip's owner knows only as a name (SPEC-16 §6): they
+    have an account the owner hasn't agreed to, so a new roster row waits for them
+    too. A booking that names them, or picking them again, isn't agreeing.
+
+    - Waiting on any trip of the owner's, or when taken off one (RosterWait).
+    - Or on every trip of someone else's where the owner sees them."""
+    from app import scope
+    from app.models import Trip, User
+    ids = {int(t) for t in traveler_ids}
+    owner = session.get(User, owner_id) if owner_id else None
+    if owner is not None:
+        ids.discard(owner.traveler_id)
+    if not ids:
+        return set()
+    rows = (session.query(TripTraveler.traveler_id, TripTraveler.awaiting_owner)
+            .join(Trip, Trip.id == TripTraveler.trip_id)
+            .filter(TripTraveler.traveler_id.in_(ids)))
+    waits = {t for t, _ in rows.filter(TripTraveler.awaiting_owner.is_(True),
+                                       Trip.owner_id == owner_id)}
+    waits |= {t for (t,) in session.query(RosterWait.traveler_id).filter(
+        RosterWait.owner_id == (owner_id or NO_OWNER), RosterWait.traveler_id.in_(ids))}
+    if owner is None:
+        return waits
+    seen = rows.filter(scope.trip_filter(session, owner, support=False)).all()
+    return waits | ({t for t, w in seen if w} - {t for t, w in seen if not w})
+
+
+def keep_waiting(session: Session, owner_id: str | None, traveler_ids: Iterable[int]) -> None:
+    """Their roster rows on a trip of `owner_id`'s are going, and they waited there.
+    Taking someone off and adding them again must not open the trip. With no owner
+    it is an admin who hasn't agreed, for every trip that has none."""
+    owner_id = owner_id or NO_OWNER
+    for tid in sorted(set(traveler_ids)):
+        if session.get(RosterWait, (owner_id, tid)) is None:
+            try:
+                with session.begin_nested():
+                    session.add(RosterWait(owner_id=owner_id, traveler_id=tid))
+            except IntegrityError:          # kept by another request just now
+                pass
+
+
+def owner_given(session: Session, owner_id: str) -> None:
+    """An ownerless trip gets this owner. Whom no admin agreed to while it had none,
+    they haven't either (as when a trip is handed on, app/account_purge.py)."""
+    keep_waiting(session, owner_id, [t for (t,) in session.query(RosterWait.traveler_id)
+                                     .filter(RosterWait.owner_id == NO_OWNER)])
+
+
+def trip_going(session: Session, trip_id: str) -> None:
+    """Before a trip's roster is deleted with it."""
+    keep_waiting(session, _owner_of(session, trip_id), _waiting_on(session, trip_id))
+
+
+def stop_waiting(session: Session, traveler_id: int) -> None:
+    """No account is this traveller any more, so there is none to agree to."""
+    session.query(TripTraveler).filter(TripTraveler.traveler_id == traveler_id).update(
+        {"awaiting_owner": False}, synchronize_session="fetch")
+    session.query(RosterWait).filter(RosterWait.traveler_id == traveler_id).delete(
+        synchronize_session=False)
+
+
+def let_in(session: Session, trip_id: str, traveler_id: int, user_id: str) -> bool:
+    """The trip's owner agrees to this account (the caller has checked that they
+    are). False when it isn't the one linked, or nothing waits."""
+    from app.models import User
+    if session.query(User.id).filter(User.id == user_id,
+                                     User.traveler_id == traveler_id).first() is None:
+        return False
+    if not session.query(TripTraveler).filter(
+            TripTraveler.trip_id == trip_id, TripTraveler.traveler_id == traveler_id,
+            TripTraveler.awaiting_owner.is_(True)).update(
+            {"awaiting_owner": False}, synchronize_session="fetch"):
+        return False
+    session.query(RosterWait).filter(
+        RosterWait.owner_id == (_owner_of(session, trip_id) or NO_OWNER),
+        RosterWait.traveler_id == traveler_id).delete(synchronize_session=False)
     return True
 
 
@@ -180,6 +296,8 @@ def remove_from_roster(session: Session, trip_id: str, traveler_id: int) -> bool
     row = session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": traveler_id})
     if row is None:
         return False
+    if row.awaiting_owner:
+        keep_waiting(session, _owner_of(session, trip_id), [traveler_id])
     session.delete(row)
     remove_from_trip(session, trip_id, traveler_id)
     # Off the roster is off the trip, on another server too (SPEC-14 §5.4).
@@ -224,7 +342,8 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
                   .order_by(TravelerIdentity.display_name).all()):
         row = rows[ident.id]
         needs_yes = asking and (ident.id in logins or ident.profile_user_id is not None)
-        counts = row.prefs_no_at is None and (row.prefs_yes_at is not None or not needs_yes)
+        said_yes = row.prefs_yes_at is not None and not row.awaiting_owner   # SPEC-16 §6
+        counts = row.prefs_no_at is None and (said_yes or not needs_yes)
         (counted if counts else left_out).append(ident)
     return counted, left_out if asking else []
 
@@ -241,7 +360,7 @@ def my_answer(session: Session, trip_id: str, ident) -> dict | None:
     never build it for someone else."""
     row = (session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id})
            if _can_be_asked(session, ident) else None)
-    if row is None:
+    if row is None or row.awaiting_owner:      # not on the trip until let in (SPEC-16 §6)
         return None
     at = row.prefs_no_at or row.prefs_yes_at           # both set reads as no, everywhere
     return {"answer": None if at is None else "no" if row.prefs_no_at else "yes", "at": at}
@@ -277,6 +396,7 @@ def answer(session: Session, trip_id: str, user, include: bool) -> bool:
     changed = session.execute(
         sa.update(TripTraveler)
         .where(TripTraveler.trip_id == trip_id, TripTraveler.traveler_id == ident.id,
+               TripTraveler.awaiting_owner.is_(False),
                # Again in the statement itself: SQLite ignores the lock above.
                sa.exists().where(User.id == user.id, User.traveler_id == ident.id))
         .values({said: sa.case((sa.and_(said.isnot(None), other.is_(None)), said), else_=now),
@@ -294,7 +414,8 @@ def unanswered_trips(session: Session, ident) -> set[str]:
     if not _can_be_asked(session, ident):
         return set()
     return {t for (t,) in session.query(TripTraveler.trip_id)
-            .filter(TripTraveler.traveler_id == ident.id, TripTraveler.prefs_yes_at.is_(None),
+            .filter(TripTraveler.traveler_id == ident.id, TripTraveler.awaiting_owner.is_(False),
+                    TripTraveler.prefs_yes_at.is_(None),
                     TripTraveler.prefs_no_at.is_(None))}
 
 
@@ -376,9 +497,17 @@ def account_deleted(session: Session, traveler_id: int, user_id: str) -> None:
     others = _accounts(session, traveler_id, but=user_id)
     if not others:
         _forget(session, traveler_id, "prefs_yes_at", "prefs_no_at")
+        stop_waiting(session, traveler_id)
     ident = session.get(TravelerIdentity, traveler_id)
     if ident is not None:
         ident.profile_user_id = others[0] if len(others) == 1 else None
+
+
+def nobodys_words(session: Session, ident) -> None:
+    """Their discovery profile is deleted and only a name stays: whose it was, and
+    what was answered about it, go too. Caller commits."""
+    _forget(session, ident.id, "prefs_yes_at", "prefs_no_at")
+    ident.profile_user_id = None
 
 
 def relinked(session: Session, user_id: str, old: int | None, new: int | None) -> None:

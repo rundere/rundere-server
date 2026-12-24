@@ -104,6 +104,7 @@ class Person:
                   values={"title": f"{k} walk", "when": "2031-03-04T09:00"},
                   proposed_start="2031-03-04T10:00", proposed_by=uid, proposed_at=NOW)
         add(m.TripActivityTraveler, activity_id=act.id, traveler_id=t.id)
+        add(m.RosterWait, owner_id=uid, traveler_id=guest.id)          # SPEC-16 §6
         budget = add(m.TripBudgetItem, trip_id=tid, owner_id=uid, title=f"{k} planned",
                      amount="120.00", currency="CAD", notes=f"{k} budget notes")
         add(m.TripBudgetTraveler, budget_item_id=budget.id, traveler_id=t.id)
@@ -172,13 +173,16 @@ class Person:
             add(m.HouseholdMember, user_id=who.id, household_id=family.id, role=role)
         invited = add(m.HouseholdInvite, household_id=family.id, created_by=uid,
                       typed=f"{k}-cousin", expires_at=NOW + timedelta(days=5))
+        # Someone without a login whom they look after there.
+        child = add(m.TravelerIdentity, display_name=f"{k} child", kind="guest", owner_id=u.id,
+                    household_id=family.id)
         s.commit()
         self.trip_id = tid
         items = self._pipeline(s, batch.id)
         add(m.CommitAttempt, item_id=items[0], target="yonder", response_body=f"{k} answer")
         s.commit()
 
-        self.travellers = {t.id, guest.id}
+        self.travellers = {t.id, guest.id, child.id}
 
         # What each id in a route or a tool stands for. `item_id` means a
         # different table per route, see `_id_for`.
@@ -194,7 +198,8 @@ class Person:
             "payer_id": guest.id, "from_traveler_id": guest.id, "to_traveler_id": t.id,
             "user_id": uid, "grant_id": grant.id, "token_id": token.id, "export_id": export.id,
             "job_id": run.id, "integration_id": link.id, "request_id": asked.id,
-            "link_id": away.id, "member_id": friend.id, "invite_id": invited.id}
+             "link_id": away.id, "member_id": friend.id, "invite_id": invited.id,
+             "person_id": child.id, "for": child.id}
 
     def _pipeline(self, s, batch_id):
         """Their bookings, through every stage as their own buttons run it."""

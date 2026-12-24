@@ -50,12 +50,12 @@ def _photon():
     return PhotonGeocoder(settings.photon_url)
 
 
-def _my_traveler(session: Session, request: Request):
-    """Whose homes this page shows: the viewer's traveller id — or, for an admin
-    acting for someone (?for=, app/acting.py), theirs — or OWNER_HOMES with auth
-    off. None = a user with no traveller linked yet."""
+def _my_traveler(session: Session, request: Request, *, write: bool = False):
+    """Whose homes this page shows: the viewer's traveller id — or, for someone
+    acting for a person without a login (?for=, app/acting.py), theirs — or
+    OWNER_HOMES with auth off. None = a user with no traveller linked yet."""
     from app.acting import acting_for
-    acting = acting_for(session, request)
+    acting = acting_for(session, request, write=write)
     request.state.acting = acting
     if acting.owner_mode:
         return OWNER_HOMES
@@ -174,8 +174,8 @@ def _num(v: str) -> float | None:
 @router.post("", response_class=HTMLResponse)
 @router.post("/", response_class=HTMLResponse)
 async def save(request: Request, session: Session = Depends(get_session)):
-    tid = _my_traveler(session, request)
     form = dict((await request.form()))
+    tid = _my_traveler(session, request, write=True)
     edit_id = form.get("edit_id")
     kind = form.get("kind") or "home_airport"
     label = (form.get("label") or "").strip()
@@ -218,8 +218,6 @@ async def save(request: Request, session: Session = Depends(get_session)):
     target.notes = (form.get("notes") or "").strip() or None
     if target.id is None:
         session.add(target)
-    from app.acting import audit_if_other
-    audit_if_other(session, request, request.state.acting, "home profiles")
     session.commit()
     # Fragment (#home-app): list refreshed, form reset. NOT the full page — the
     # form targets #home-app with hx-swap="outerHTML", so a full-page response
@@ -231,11 +229,9 @@ async def save(request: Request, session: Session = Depends(get_session)):
 @router.post("/delete/{profile_id}", response_class=HTMLResponse)
 def delete(profile_id: int, request: Request,
            session: Session = Depends(get_session)):
-    tid = _my_traveler(session, request)
+    tid = _my_traveler(session, request, write=True)
     p = _mine(session, tid, profile_id)
     if p is not None:
-        from app.acting import audit_if_other
-        audit_if_other(session, request, request.state.acting, "home profiles")
         session.delete(p)
         session.commit()
     # Fragment (#home-app), same reason as save(): the delete button swaps this
