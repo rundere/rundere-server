@@ -746,7 +746,7 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
                 identities=None, airports: dict | None = None,
                 airlines: dict | None = None, dry_run: bool = True,
                 external: bool | frozenset[str] = True,
-                self_uid: str | None = None) -> dict:
+                self_uid: str | None = None, own_hand: bool = True) -> dict:
     """Execute (or, dry, plan) every target for one item. Returns a result
     envelope; also written to `item.commit` and reflected in `item.status`.
 
@@ -958,7 +958,8 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
                 session.flush()
                 act_id = act.id
             if payload.get("item_type") == "flight":
-                _join_roster(session, tid, _booked_passengers(payload, identities), item)
+                _join_roster(session, tid, _booked_passengers(payload, identities), item,
+                             own_hand=own_hand)
             _tag_booked_travelers(session, act_id, tid, payload, identities,
                                   keep_existing=existing is not None, item=item)
             _record(target, op, {"trip_id": tid, "type": atype, "values": values},
@@ -1259,18 +1260,20 @@ def _booked_passengers(payload: dict, identities) -> list:
     return found
 
 
-def _join_roster(session: Session, trip_id: str | None, travelers, item: TravelItem) -> None:
+def _join_roster(session: Session, trip_id: str | None, travelers, item: TravelItem, *,
+                 own_hand: bool = True) -> None:
     """Put travellers on a trip's roster (YONDER-340): a trip the pipeline mints
     starts with the person who captured it, and a flight's named passengers join
     the trip it files under, as a hand-added traveller would. Already on it is
     a no-op; nobody is ever removed here. The capture's owner is the one acting:
     their own booking is their yes to counting on the trip, and any other
-    passenger with a login is asked (D-289)."""
+    passenger with a login is asked (D-289). `own_hand` False: a connected
+    assistant pressed Log, which is nobody's yes on a trip that exists."""
     from app.models import TravelerIdentity, User
     from app.trips import who
     if not trip_id:
         return
-    owner = session.get(User, item.owner_id) if item.owner_id else None
+    owner = session.get(User, item.owner_id) if item.owner_id and own_hand else None
     for who_ in travelers:
         if who_ is None:
             continue
@@ -1479,14 +1482,15 @@ def _apply_status(item: TravelItem, results: list[dict]) -> None:
 def commit_pending(session: Session, adventurelog=None, airtrail=None, *,
                    identities=None, dry_run: bool = True, limit: int = 0,
                    progress=None, item_filter=None, external: bool = True,
-                   clients_for=None) -> dict:
+                   clients_for=None, own_hand: bool = True) -> dict:
     """Commit every approved, resolved item. Sequential (one flight at a time,
     D-06); per-item commit so one failure never blocks the rest.
 
     `item_filter` (a TravelItem predicate, e.g. scope.capture_filter(user))
     limits it to the captures that person may log — the web "Log approved"
     button passes the pressing user's, so nobody logs someone else's approved
-    items (YONDER-105). None = every item (the operator CLI).
+    items (YONDER-105). None = every item (the operator CLI). `own_hand` is
+    False when a connected assistant's token asked for it (D-289).
 
     `clients_for(owner_id) -> integrations.Clients` gives each capture its
     OWNER's AirTrail/AdventureLog clients (D-150): an admin logging a shared
@@ -1546,7 +1550,7 @@ def commit_pending(session: Session, adventurelog=None, airtrail=None, *,
                               session, people, item.owner_id)),
                           airports=airports,
                           airlines=airlines, dry_run=dry_run, external=c.external,
-                          self_uid=c.airtrail_user_id)
+                          self_uid=c.airtrail_user_id, own_hand=own_hand)
         summary["items"] += 1
         for r in env["results"]:
             if is_external_skip(r):

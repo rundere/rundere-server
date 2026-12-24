@@ -529,7 +529,7 @@ class TravelerIdentity(Base):
     notes: Mapped[str | None] = mapped_column(String(512))
     # D-289: someone with a login has used this discovery profile as their own.
     # Once their account is unlinked it counts only on trips where they had said
-    # yes, until whoever looks after the traveller saves it again.
+    # yes, until whoever looks after the traveller replaces it (never seeing it).
     profile_by_login: Mapped[bool] = mapped_column(Boolean, default=False,
                                                    server_default="0")
 
@@ -638,7 +638,8 @@ class TripTraveler(Base):
     role: Mapped[str] = mapped_column(String(16), default="companion")  # self|companion
     # D-289: when this person agreed that their preferences count on this trip,
     # or said no. Both NULL = not answered. A row starts unanswered unless the
-    # person put themself on the trip (who.add_to_roster). Who counts is
+    # person put themself on the trip (who.add_to_roster). A "no" beside a yes is
+    # a no, and it holds for as long as the row does. Who counts is
     # who.preference_split's to say; only the person ever sees a "no".
     prefs_yes_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     prefs_no_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

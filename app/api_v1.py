@@ -1350,6 +1350,7 @@ def api_review_process(user=Depends(authn.current_user)):
 
 @router.post("/review/commit")
 def api_review_commit(body: CommitIn, user=Depends(authn.current_user),
+                      own_hand: bool = Depends(authn.own_hand),
                       session: Session = Depends(get_session)):
     """Log the caller's approved captures to AirTrail + AdventureLog — only
     their own (an admin: + ownerless ones), never anyone else's (D-211).
@@ -1370,7 +1371,7 @@ def api_review_commit(body: CommitIn, user=Depends(authn.current_user),
 
     def work(progress):
         with SessionLocal() as s:
-            summary = commit_pending(s, dry_run=False,
+            summary = commit_pending(s, dry_run=False, own_hand=own_hand,
                                      progress=progress, item_filter=mine,
                                      clients_for=ClientCache(s))
             parts = [f"logged {summary['writes_ok']} write(s) across {summary['items']} item(s)"]
@@ -1750,13 +1751,15 @@ def api_trip_roster(trip_id: str, user=Depends(authn.current_user),
 @router.post("/trips/{trip_id}/travelers", response_model=RosterOut)
 def api_add_trip_traveler(trip_id: str, body: RosterAddIn,
                           user=Depends(authn.current_user),
+                          own_hand: bool = Depends(authn.own_hand),
                           session: Session = Depends(get_session)):
     """Put someone on the trip (YONDER-404), as the web's Who's traveling: an
     existing traveller, or a new guest by name (a D-100 placeholder).
     Idempotent. Needs edit access: a person with an account on the roster can
     edit the trip (D-199). Their preferences count only once they say so
-    themself; adding yourself says so (D-289)."""
-    return roster_add(session, user, trip_id, body, by=user)
+    themself; adding yourself in the app or on the web says so (D-289), and with
+    a connected app's token or an API token it doesn't."""
+    return roster_add(session, user, trip_id, body, by=user if own_hand else None)
 
 
 def roster_add(session: Session, user, trip_id: str, body: RosterAddIn, *, by=None) -> RosterOut:
@@ -1823,10 +1826,11 @@ def api_my_trip_preferences(trip_id: str, user=Depends(authn.current_user),
 
 @router.put("/trips/{trip_id}/my-preferences", response_model=MyTripPreferencesOut)
 def api_answer_my_trip_preferences(trip_id: str, body: MyTripPreferencesIn,
-                                   user=Depends(authn.current_user),
+                                   user=Depends(authn.first_party_user),
                                    session: Session = Depends(get_session)):
     """The caller's own yes or no (D-289), which they can change at any time.
-    There is no way to answer for someone else, and no MCP tool for it."""
+    There is no way to answer for someone else, and no MCP tool for it: 403 for
+    a connected app's token or an API token. Only the person says yes."""
     from app.trips import who
     from app.trips.routes import _traveler_of
     trip = scope.require_trip(session, user, trip_id)

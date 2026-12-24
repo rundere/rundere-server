@@ -25,7 +25,7 @@ from markupsafe import Markup, escape
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app import places as places_svc, scope
+from app import authn, places as places_svc, scope
 from app.config import settings
 from app.db import get_session
 from app.models import (DiscoveryExclusion, DiscoveryFinding, DiscoveryRun, Trip,
@@ -768,6 +768,7 @@ def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
         "trip_id": trip_id,
         # D-289: names for the trip's editors, and the viewer's own answer.
         "prefs_left_out": trip_preferences.left_out_names(session, trip, user),
+        "prefs_note": scope.can_edit_trip(session, user, trip),
         "my_prefs": who.my_answer(session, trip_id, _traveler_of(session, user)),
         "travelers": travelers,
         "travelers_available": [{"id": t.id, "name": t.display_name}
@@ -2776,7 +2777,11 @@ def _discovery_form_ctx(request: Request, session: Session,
     from app.acting import acting_for
     acting = acting_for(session, request)           # self, or an admin acting for someone
     trav, owner = acting.traveler, acting.owner_mode
-    row = _discovery_profile_row(session, trav, owner)
+    # D-289: the person who used it has no login any more. What they entered is
+    # theirs, so whoever looks after the traveller starts from an empty form.
+    was_by_login = bool(acting.is_other and trav.profile_by_login
+                        and not who.with_login(session, [trav.id]))
+    row = None if was_by_login else _discovery_profile_row(session, trav, owner)
     d = _discovery_default()
     v = {**d, **((row.values if row else None) or {})}
     food = {**d["food"], **(v.get("food") or {})}
@@ -2799,9 +2804,7 @@ def _discovery_form_ctx(request: Request, session: Session,
     return {
         "request": request, "saved": saved, "acting": acting,
         "no_traveller": trav is None and not owner,
-        # D-289: the person who used it has no login any more; saving takes it on.
-        "was_by_login": bool(trav and trav.profile_by_login
-                             and not who.with_login(session, [trav.id])),
+        "was_by_login": was_by_login,
         "dietary": [{"value": k, "label": t, "checked": k in diet}
                     for k, t in DISCOVERY_DIETARY],
         "cuisine_groups": cuisine_groups,
@@ -3155,8 +3158,9 @@ def add_traveler(trip_id: str, request: Request, traveler_id: str = Form(""),
     visible = scope.visible_traveler_ids(session, scope.user_of(request))
     if ident is not None and visible is not None and ident.id not in visible:
         ident = None                       # someone else's person (D-265)
-    if ident is not None and who.add_to_roster(session, trip_id, ident,
-                                               by=scope.user_of(request)):
+    # D-289: an assistant's token can't say yes for the person whose it is.
+    by = scope.user_of(request) if authn.by_own_hand(request) else None
+    if ident is not None and who.add_to_roster(session, trip_id, ident, by=by):
         session.commit()
     return _travelers_section(request, session, trip_id)
 
@@ -3174,7 +3178,8 @@ def add_guest(trip_id: str, request: Request, name: str = Form(""),
     if trip is None:
         return HTMLResponse("", status_code=404)
     me = scope.user_of(request)
-    if who.quick_add_guest(session, trip_id, name, me, by=me) is not None:
+    by = me if authn.by_own_hand(request) else None                 # D-289
+    if who.quick_add_guest(session, trip_id, name, me, by=by) is not None:
         session.commit()
     return _travelers_section(request, session, trip_id)
 
@@ -3196,7 +3201,10 @@ def answer_my_preferences(trip_id: str, request: Request, include: str = Form(""
                           next: str = Form(""), session: Session = Depends(get_session)):
     """The person's own answer to "count my preferences on this trip?" (D-289).
     It takes no traveller: an owner, a household manager or an admin can only
-    ever answer for themself. From Home, back to Home."""
+    ever answer for themself, and an assistant's token can't. From Home, back to
+    Home."""
+    if not authn.by_own_hand(request):
+        return HTMLResponse("", status_code=403)
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None or include not in ("yes", "no") or not who.answer(
             session, trip_id, _viewer_traveler(session, request), include == "yes"):

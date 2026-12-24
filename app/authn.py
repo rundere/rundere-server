@@ -475,6 +475,21 @@ def is_first_party(request) -> bool:
     return bool(request.cookies.get(settings.auth_cookie_name))
 
 
+def by_own_hand(request) -> bool:
+    """Is the person themself acting, in the browser or the app? False for a
+    connected assistant's token or a personal API token, which can't agree to
+    anything for them (D-289). Without a bearer token it is a browser: a session
+    cookie or the sign-in proxy (which `is_first_party` doesn't know)."""
+    if request.headers.get("authorization", "")[:7].lower() == "bearer ":
+        return is_first_party(request)
+    return True
+
+
+def own_hand(request: "Request") -> bool:
+    """`by_own_hand` as a FastAPI dependency."""
+    return by_own_hand(request)
+
+
 def first_party_user(request: "Request") -> "User":
     """FastAPI dependency: an authenticated user on a first-party credential
     (403 for connected apps and API tokens)."""
@@ -605,6 +620,25 @@ class PlaceholderGuest(ValueError):
         super().__init__(
             f"{name} is a placeholder guest added from a trip. Untick Placeholder "
             "guest for them under Manage travellers, then link the account here.")
+
+
+def traveller_taken(session, traveler_id: int | None, *,
+                    exclude_id: str | None = None) -> str | None:
+    """Why an account can't be linked to this traveller, or None. Accounts and
+    travellers are one to one (D-117, D-250): a second account would read the
+    first one's profile and answer for them (D-289). Only new links are checked;
+    ones made earlier stay as they are."""
+    if traveler_id is None:
+        return None
+    q = session.query(User).filter(User.traveler_id == traveler_id)
+    if exclude_id is not None:
+        q = q.filter(User.id != exclude_id)
+    other = q.first()
+    if other is None:
+        return None
+    t = session.get(TravelerIdentity, traveler_id)
+    return (f"{t.display_name if t else 'That traveller'} is already linked to "
+            f"{other.username}. Unlink them first.")
 
 
 def resolve_traveler(session, *, traveler_id: str | int | None,

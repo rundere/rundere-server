@@ -29,6 +29,12 @@ from app.trips import who
 _MOBILITY_ORDER = ["no_limits", "moderate", "limited", "wheelchair"]
 
 
+# Always said, whoever is on the trip. Naming the people with nothing saved would
+# tell the others who does have something (D-289).
+ASK_EVERYONE_NOTE = (
+    "Others on the trip may have saved nothing, and a guest added only by name never "
+    "has. A need that isn't listed here is unknown, not absent: ask everyone about "
+    "allergies, diet, mobility and other needs.")
 NOT_INCLUDED_NOTE = (
     "The people in `not_included` haven't agreed to share their preferences on this "
     "trip. Don't assume they have no allergies, dietary needs, mobility needs or "
@@ -141,9 +147,7 @@ def public(session: Session, trip: Trip, user) -> dict | None:
     c = combined_values(session, trip.id)
     left_out = left_out_names(session, trip, user)
     if c is None:
-        if not left_out:
-            return None
-        c = _merge([])              # nothing known, but never silent about who is missing
+        c = _merge([])              # nothing known, and how_to_apply says so
     from discover import cuisines
     from app.trips.routes import (DISCOVERY_ACTIVITIES, DISCOVERY_BUDGET,
                                   DISCOVERY_DIETARY, DISCOVERY_DRINKS, DISCOVERY_MOBILITY)
@@ -173,6 +177,7 @@ def public(session: Session, trip: Trip, user) -> dict | None:
             "allergy and cuisine to avoid, stay within the budget ceiling (the "
             "lowest anyone set) and the mobility shown (the strictest anyone "
             "set). Interests are everyone's together; mix them across the days. "
-            "Never guess or say which traveller a constraint belongs to."
+            "Never guess or say which traveller a constraint belongs to. "
+            + ASK_EVERYONE_NOTE
             + (f" {NOT_INCLUDED_NOTE}" if left_out else "")),
     }

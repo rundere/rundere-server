@@ -13,6 +13,10 @@ Safe to run again, and on a fresh database (the baseline is built from the
 current models, which already have these). Each backfill runs only when this adds
 its column: a second one would turn a "no", or no answer, into a yes.
 
+**A downgrade loses every answer.** It drops the columns, and 5.2 counts everyone.
+Upgrading again can't tell who had said no: everyone with a login on a trip then
+counts, whatever they answered. Restore a backup instead of going down and up.
+
 Revision ID: 0070
 Revises: 0067
 """

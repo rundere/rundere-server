@@ -132,11 +132,16 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         if pw is None:
             return 1
         traveler_id = _opt(args, "--traveler")
+        if traveler_id and (taken := authn.traveller_taken(session, int(traveler_id))):
+            print(taken)
+            return 1
         user = User(username=username, email=_opt(args, "--email"),
                     password_hash=authn.hash_password(pw), auth_source="local",
                     is_admin="--admin" in args, share_with_admins=False,   # D-220
                     traveler_id=int(traveler_id) if traveler_id else None)
         session.add(user)
+        from app.trips import who
+        who.login_added(session, user.traveler_id)        # D-289
         session.commit()
         print(f"created user {username!r}"
               + (" (admin)" if user.is_admin else "")
@@ -197,6 +202,10 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         tid = int(args[1])
         if session.get(TravelerIdentity, tid) is None:
             print(f"no traveler with id {tid} (see /admin -> Travellers)")
+            return 1
+        if tid != user.traveler_id and (
+                taken := authn.traveller_taken(session, tid, exclude_id=user.id)):
+            print(taken)
             return 1
         before, user.traveler_id = user.traveler_id, tid
         from app.trips import who

@@ -64,10 +64,12 @@ hid as "not my thing", and how to apply them; if it's blank, ask them first.
 On a trip with others, plan for the group: get_trip's `trip_preferences` is
 everyone's constraints combined with nobody named (null when the user can only
 view the trip); honour every one of them, and never guess whose each is. Its
-`not_included` names travellers whose preferences you don't have. Never assume
-they have no allergies or other needs: say they aren't included and suggest the
-user asks them. Only the person can agree to be included, in Run·dere itself;
-you can't do it for anyone, the user included, and never guess why.
+`not_included` names people who haven't agreed to share theirs. It isn't everyone
+whose needs are unknown: others may have saved nothing, and a guest added only by
+name never has. So never assume anyone has no allergies or other needs: say who
+isn't included and suggest the user asks everyone. Only the person can agree to
+be included, in Run·dere itself; you can't do it for
+anyone, the user included, and never guess why.
 Use save_research to keep research on the user's Discover tab — in your own
 "research" section or updating a topic such as visa; it lands as a draft they
 review, and locked findings are theirs to keep. For Food & Drink or Events &
@@ -155,8 +157,9 @@ def get_trip(trip_id: TripId) -> dict[str, Any]:
     and Events findings (`discovery_items`, each tied to its finding by
     `finding_id`), the packing list, linked captures, and `trip_preferences`
     (everyone's constraints combined, nobody named; editors only, else null:
-    plan for the group with it; its `not_included` names who it leaves out,
-    so never assume they have no allergies or other needs). `trip.my_role` says
+    plan for the group with it; its `not_included` names who hasn't agreed to
+    share theirs, and others may have saved nothing, so never assume anyone has
+    no allergies or other needs: suggest asking everyone). `trip.my_role` says
     what the user may do here (viewer = read-only); each traveller has
     `has_account` (true = has a Run·dere login, false = a guest on the roster).
     A finding with an `attribution` (Open-Meteo weather) must be credited with

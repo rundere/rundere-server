@@ -17,8 +17,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import datetime, timezone
 
+import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import TripActivityTraveler, TripTraveler
 
 
@@ -196,71 +198,86 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
     - Without a login: counted, because whoever looks after them entered it.
       The exception is a profile that someone with a login used as their own
       (`profile_by_login`): with the account unlinked, it still counts only
-      where that person said yes, whichever trips the traveller joins later."""
+      where that person said yes, whichever trips the traveller joins later.
+    - A "no" on the row always wins: over a yes beside it, over a profile
+      someone else saved since, and with no login left to take it back.
+    - With sign-in off there is nobody to ask, so nobody is waited for or
+      listed as missing. An earlier "no" still keeps that person out."""
     from app.models import TravelerIdentity
     rows = {r.traveler_id: r for r in
             session.query(TripTraveler).filter(TripTraveler.trip_id == trip_id).all()}
     if not rows:
         return [], []
-    logins = with_login(session, rows)        # never reads prefs_no_at
+    asking = settings.auth_required
+    logins = with_login(session, rows) if asking else set()
     counted, left_out = [], []
     for ident in (session.query(TravelerIdentity)
                   .filter(TravelerIdentity.id.in_(rows), TravelerIdentity.generic.is_(False))
                   .order_by(TravelerIdentity.display_name).all()):
         row = rows[ident.id]
-        needs_yes = ident.id in logins or ident.profile_by_login
-        counts = row.prefs_yes_at is not None or not needs_yes
+        needs_yes = asking and (ident.id in logins or ident.profile_by_login)
+        counts = row.prefs_no_at is None and (row.prefs_yes_at is not None or not needs_yes)
         (counted if counts else left_out).append(ident)
-    return counted, left_out
+    return counted, left_out if asking else []
 
 
-def _own_row(session: Session, trip_id: str, ident) -> TripTraveler | None:
-    """The roster row of someone who can be asked: on the trip, with a login."""
-    if ident is None or ident.generic or not with_login(session, [ident.id]):
-        return None
-    return session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id})
+def _can_be_asked(session: Session, ident) -> bool:
+    """Someone real, with a login, on a server where people sign in."""
+    return (settings.auth_required and ident is not None and not ident.generic
+            and bool(with_login(session, [ident.id])))
 
 
 def my_answer(session: Session, trip_id: str, ident) -> dict | None:
     """What this person answered on this trip: "yes", "no" or None for not yet,
     and when. None when there is nothing to ask them. For the person alone:
     never build it for someone else."""
-    row = _own_row(session, trip_id, ident)
+    row = (session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id})
+           if _can_be_asked(session, ident) else None)
     if row is None:
         return None
-    at = row.prefs_yes_at or row.prefs_no_at
-    return {"answer": None if at is None else "yes" if row.prefs_yes_at else "no", "at": at}
+    at = row.prefs_no_at or row.prefs_yes_at           # both set reads as no, everywhere
+    return {"answer": None if at is None else "no" if row.prefs_no_at else "yes", "at": at}
 
 
 def answer(session: Session, trip_id: str, ident, include: bool) -> bool:
     """Store this person's own answer. `ident` is the signed-in person's
     traveller, never one named in a request. False when they aren't on the trip.
-    Caller commits."""
-    row = _own_row(session, trip_id, ident)
-    if row is None:
+    Caller commits.
+
+    One UPDATE sets both columns from the row as the database has it, never from
+    what this session read: two answers at once can't leave a yes beside a no,
+    and the last one stands. The same answer again keeps its time."""
+    if not _can_be_asked(session, ident):
         return False
-    current = row.prefs_yes_at if include else row.prefs_no_at
-    if current is None:                       # the same answer again keeps its time
-        now = datetime.now(timezone.utc)
-        row.prefs_yes_at, row.prefs_no_at = (now, None) if include else (None, now)
-        session.flush()
+    said, other = TripTraveler.prefs_yes_at, TripTraveler.prefs_no_at
+    if not include:
+        said, other = other, said
+    now = sa.literal(datetime.now(timezone.utc), said.type)
+    changed = session.execute(
+        sa.update(TripTraveler)
+        .where(TripTraveler.trip_id == trip_id, TripTraveler.traveler_id == ident.id)
+        .values({said: sa.case((sa.and_(said.isnot(None), other.is_(None)), said), else_=now),
+                 other: None})
+        .execution_options(synchronize_session=False)).rowcount
+    if not changed:
+        return False
+    session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id},
+                populate_existing=True)       # a copy read earlier is out of date now
     return True
 
 
 def unanswered_trips(session: Session, ident) -> set[str]:
     """The trips this person hasn't answered on, for Home's question."""
-    if ident is None or ident.generic or not with_login(session, [ident.id]):
+    if not _can_be_asked(session, ident):
         return set()
     return {t for (t,) in session.query(TripTraveler.trip_id)
             .filter(TripTraveler.traveler_id == ident.id, TripTraveler.prefs_yes_at.is_(None),
                     TripTraveler.prefs_no_at.is_(None))}
 
 
-def forget_answers(session: Session, traveler_id: int) -> None:
-    """Any earlier answer was someone else's, or is gone with the account that
-    gave it. Caller commits."""
+def _forget(session: Session, traveler_id: int, *columns: str) -> None:
     session.query(TripTraveler).filter(TripTraveler.traveler_id == traveler_id).update(
-        {"prefs_yes_at": None, "prefs_no_at": None}, synchronize_session="fetch")
+        dict.fromkeys(columns), synchronize_session="fetch")
 
 
 def _profile_by_login(session: Session, traveler_id: int, value: bool) -> None:
@@ -271,17 +288,19 @@ def _profile_by_login(session: Session, traveler_id: int, value: bool) -> None:
 
 
 def login_added(session: Session, traveler_id: int | None) -> None:
-    """An account is linked to this traveller: they are asked on every trip
-    they are on, and the profile is theirs from here. Caller commits."""
+    """An account is linked to this traveller: an earlier yes may not be theirs,
+    so they are asked, and the profile is theirs from here. A "no" stays until
+    they change it: dropping it would let the next save by someone else turn it
+    into a yes. Caller commits."""
     if traveler_id is not None:
-        forget_answers(session, traveler_id)
+        _forget(session, traveler_id, "prefs_yes_at")
         _profile_by_login(session, traveler_id, True)
 
 
 def profile_saved(session: Session, traveler_id: int | None) -> None:
     """The discovery profile was saved. With no account linked, whoever looks
-    after the traveller has now entered it, so it counts as any guest's does.
-    Caller commits."""
+    after the traveller has now entered it, so it counts as any guest's does,
+    except on a trip where the person said no. Caller commits."""
     session.flush()                           # sessions run with autoflush off
     if traveler_id is not None and not with_login(session, [traveler_id]):
         _profile_by_login(session, traveler_id, False)
@@ -289,8 +308,8 @@ def profile_saved(session: Session, traveler_id: int | None) -> None:
 
 def account_deleted(session: Session, traveler_id: int) -> None:
     """The person's account and profile are gone and only their name stays: an
-    ordinary guest. Caller commits."""
-    forget_answers(session, traveler_id)
+    ordinary guest. Their answers go too, being theirs. Caller commits."""
+    _forget(session, traveler_id, "prefs_yes_at", "prefs_no_at")
     _profile_by_login(session, traveler_id, False)
 
 

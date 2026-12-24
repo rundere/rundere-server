@@ -8,8 +8,10 @@ import re
 import subprocess
 import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -89,6 +91,7 @@ class World:
         with SessionLocal() as s:
             row = s.get(m.TripTraveler, {"trip_id": trip or self.trip,
                                          "traveler_id": self.tid[n]})
+            assert not (row.prefs_yes_at and row.prefs_no_at)
             return YES if row.prefs_yes_at else NO if row.prefs_no_at else UNASKED
 
     def say(self, n, include, trip=None, **kw):
@@ -116,7 +119,10 @@ def w(monkeypatch):
         trips = [t for (t,) in s.query(m.Trip.id).filter(m.Trip.owner_id.in_(uids))]
         for M, col, ids in ((m.TripTraveler, "trip_id", trips), (m.TripMember, "trip_id", trips),
                             (m.Trip, "id", trips), (m.DiscoveryProfile, "traveler_id", tids),
-                            (m.AccountEvent, "user_id", uids), (m.User, "id", uids),
+                            (m.AccountEvent, "user_id", uids), (m.OAuthGrant, "user_id", uids),
+                            (m.PersonalApiToken, "user_id", uids),
+                            (m.OAuthClient, "id", [f"pc-client-{world.tag}"]),
+                            (m.User, "id", uids),
                             (m.User, "traveler_id", tids), (m.TravelerIdentity, "id", tids)):
             s.query(M).filter(getattr(M, col).in_(ids)).delete(synchronize_session=False)
         s.commit()
@@ -243,6 +249,7 @@ def test_before_the_yes_a_trip_of_two_reveals_nothing(w, tool, monkeypatch):
     prefs = w.snapshot(trip=trip)["trip_preferences"]
     assert prefs["not_included"] == [w.name("ben")]
     assert "Don't assume they have no allergies" in prefs["how_to_apply"]
+    assert "ask everyone" in prefs["how_to_apply"]
     assert prefs["food"]["allergies"] == ["zz-ana"]
     hers = run("ana")
     assert SECRET not in json.dumps(hers) and hers["practical"]["mobility"] == "no_limits"
@@ -306,7 +313,17 @@ def test_no_unanswered_and_nothing_saved_look_the_same(w, tool, monkeypatch):
 def test_who_is_missing_is_said_even_when_nobody_who_counts_has_a_profile(w):
     trip = w.new_trip("cam", owner="cam")
     w.say("cam", "yes", trip)
-    assert w.snapshot("cam", trip)["trip_preferences"] is None  # all counted, nothing saved
+    # All counted and nothing saved, by Cam or by a guest known only by name. It
+    # says so in general and names nobody: not even that Cam has nothing.
+    with SessionLocal() as s:
+        name = who.quick_add_guest(s, trip, f"Pc extra {w.tag}").display_name
+        s.commit()
+    prefs = w.snapshot("cam", trip)["trip_preferences"]
+    assert prefs["not_included"] == [] and prefs["food"]["allergies"] == []
+    assert "ask everyone" in prefs["how_to_apply"]
+    assert w.name("cam") not in str(prefs) and name not in str(prefs)
+    page = w.client.get(f"/trips/{trip}", headers=w.web["cam"]).text
+    assert "ask everyone.</p>" in page and "Not included" not in page
     with SessionLocal() as s:
         who.add_to_roster(s, trip, s.get(m.TravelerIdentity, w.tid["ben"]))
         s.commit()
@@ -323,6 +340,27 @@ def test_a_viewer_isnt_told_who_isnt_included(w):
     page = w.client.get(f"/trips/{trip}", headers=w.web["cam"])
     assert page.status_code == 200
     assert "Not included" not in page.text and "my-preferences" not in page.text
+    assert "ask everyone.</p>" not in page.text
+
+
+KIT_WARNING = ("`not_included` names people who haven't agreed to share theirs. It isn't everyone "
+               "whose needs you don't know: others may have saved nothing. So never assume anyone "
+               "has no allergies or other needs: say so in what you write, and suggest asking "
+               "everyone.")
+
+
+@pytest.mark.parametrize("kit", ["itinerary", "food-and-drink", "events-and-activities",
+                                 "trip-budget", "safety-and-transport"])
+def test_every_kit_that_plans_for_people_says_what_isnt_known(kit):
+    text = (ROOT / "research_kits" / kit / "SKILL.md").read_text(encoding="utf8")
+    assert KIT_WARNING in " ".join(text.split())
+
+
+def test_the_food_research_doesnt_read_nothing_saved_as_no_needs():
+    from discover.resolvers.food import FoodResolver
+    prompt = FoodResolver._prompt(None, SimpleNamespace(label="Pc town"), {}, [])
+    assert "Allergies to flag (warn, do not exclude): none saved" in prompt
+    assert "Dietary: none saved" in prompt and "needs they haven't saved" in prompt
 
 
 # ------------------------------------------------------------------ answering
@@ -351,6 +389,139 @@ def test_the_api_answer_can_change_and_repeating_it_keeps_its_time(w):
     assert first["answer"] == "yes" and first["answered_at"]
     assert w.client.put(url, headers=w.api["ben"], json={"include": True}).json() == first
     assert w.client.put(url, headers=w.api["ben"], json={"include": False}).json()["answer"] == "no"
+
+
+def test_two_answers_at_once_leave_one_of_them(w):
+    trip = w.new_trip("ben")
+    key = {"trip_id": trip, "traveler_id": w.tid["ben"]}
+    # Both read the unanswered row before either writes.
+    with SessionLocal() as one, SessionLocal() as two:
+        ben = [s.get(m.TravelerIdentity, w.tid["ben"]) for s in (one, two)]
+        assert all(s.get(m.TripTraveler, key) is not None for s in (one, two))
+        one.commit(), two.commit()
+        assert who.answer(one, trip, ben[0], True)
+        one.commit()
+        assert who.answer(two, trip, ben[1], False)
+        two.commit()
+        assert who.my_answer(two, trip, ben[1])["answer"] == "no"
+    assert w.answer("ben", trip) == NO
+
+    def say(include, start):
+        with SessionLocal() as s:
+            ident = s.get(m.TravelerIdentity, w.tid["ben"])
+            who.my_answer(s, trip, ident)
+            s.commit()
+            start.wait()
+            assert who.answer(s, trip, ident, include)
+            s.commit()
+    with ThreadPoolExecutor(2) as pool:
+        for _ in range(25):
+            with SessionLocal() as s:
+                row = s.get(m.TripTraveler, key)
+                row.prefs_yes_at = row.prefs_no_at = None
+                s.commit()
+            start = Barrier(2)
+            for f in [pool.submit(say, inc, start) for inc in (True, False)]:
+                f.result()
+            assert w.answer("ben", trip) in (YES, NO)           # never both
+    w.say("ben", "no", trip)
+    assert w.answer("ben", trip) == NO
+
+
+def test_answering_after_being_taken_off_finds_nothing(w):
+    trip = w.new_trip("ben")
+    with SessionLocal() as s:
+        ident = s.get(m.TravelerIdentity, w.tid["ben"])
+        held = s.get(m.TripTraveler, {"trip_id": trip, "traveler_id": ident.id})
+        s.commit()                                              # read while still on it
+        with SessionLocal() as other:
+            who.remove_from_roster(other, trip, ident.id)
+            other.commit()
+        assert held is not None and who.answer(s, trip, ident, True) is False
+
+
+def test_a_row_holding_both_answers_is_a_no_everywhere(w):
+    trip = w.new_trip("ana", "ben")
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as s:                                   # as 5.3's first build left some
+        row = s.get(m.TripTraveler, {"trip_id": trip, "traveler_id": w.tid["ben"]})
+        row.prefs_yes_at, row.prefs_no_at = now, now - timedelta(seconds=1)
+        s.commit()
+    url = f"/api/v1/trips/{trip}/my-preferences"
+    assert not _counts(w, trip)
+    assert w.client.get(url, headers=w.api["ben"]).json()["answer"] == "no"
+    assert w.as_user("ben", lambda s, u: archive.trip_section(s, u, s.get(m.Trip, trip))
+                     )["my_preferences"]["answer"] == "no"
+    r = w.client.put(url, headers=w.api["ben"], json={"include": False})
+    assert r.json()["answer"] == "no" and w.answer("ben", trip) == NO
+
+
+def _assistant_tokens(w, n):
+    """What a connected assistant holds for someone: an OAuth token for /mcp,
+    and a personal API token."""
+    from app import oauth
+    with SessionLocal() as s:
+        user = s.get(m.User, w.uid[n])
+        client = m.OAuthClient(id=f"pc-client-{w.tag}", name="Pc assistant",
+                               redirect_uris=["https://assistant.example.test/cb"])
+        grant = m.OAuthGrant(user_id=user.id, client_id=client.id, scope="yonder",
+                             token_version=user.token_version,
+                             expires_at=datetime.now(timezone.utc) + timedelta(days=1))
+        s.add_all([client, grant])
+        s.commit()
+        access = oauth.issue_access(user, grant, "http://testserver/mcp")
+        made = oauth.create_pat(s, user, name="Pc script")
+        pat = next(v for v in (made if isinstance(made, tuple) else (made,))
+                   if isinstance(v, str))
+    return [{"Authorization": f"Bearer {t}"} for t in (access, pat)]
+
+
+def test_an_assistants_token_cant_say_yes_for_the_person(w):
+    w.new_trip("ana", "ben")
+    for headers in _assistant_tokens(w, "ben"):
+        trip = w.new_trip("ana", "ben")
+        w.say("ben", "no", trip)
+        assert w.client.get(f"/api/v1/trips/{trip}/my-preferences",
+                            headers=headers).json()["answer"] == "no"      # it may read it
+        assert w.client.put(f"/api/v1/trips/{trip}/my-preferences", headers=headers,
+                            json={"include": True}).status_code == 403
+        assert w.client.post(f"/trips/{trip}/my-preferences", headers=headers,
+                             data={"include": "yes"}).status_code == 403
+        assert w.answer("ben", trip) == NO
+        # Nor by taking them off and adding them again, on the API or the web.
+        for add in ("/api/v1/trips/{}/travelers", "/trips/{}/travelers"):
+            with SessionLocal() as s:
+                s.get(m.Trip, trip).owner_id = w.uid["ben"]
+                who.remove_from_roster(s, trip, w.tid["ben"])
+                s.commit()
+            body = {"traveler_id": w.tid["ben"]}
+            r = w.client.post(add.format(trip), headers=headers,
+                              **({"json": body} if "api" in add else {"data": body}))
+            assert r.status_code == 200 and w.answer("ben", trip) == UNASKED
+
+
+def test_an_assistant_logging_a_booking_isnt_the_persons_yes(w, monkeypatch):
+    trip = w.new_trip()
+    with SessionLocal() as s:
+        committing._join_roster(s, trip, [SimpleNamespace(id=w.tid["ben"])],
+                                SimpleNamespace(owner_id=w.uid["ben"]), own_hand=False)
+        s.commit()
+    assert w.answer("ben", trip) == UNASKED
+    # Both ways to press Log say whose hand it is.
+    from app.review import jobs
+    hands = []
+    monkeypatch.setattr(jobs, "start", lambda kind, work, **kw: work(lambda *a: None) and "j")
+    monkeypatch.setattr(committing, "commit_pending", lambda s, **kw: hands.append(
+        kw["own_hand"]) or {"items": 0, "writes_ok": 0, "writes_failed": 0, "skipped": 0,
+                            "plans": []})
+    for headers in (w.api["ben"], *_assistant_tokens(w, "ben")):
+        for path, body in (("/api/v1/review/commit", {"json": {"dry_run": False}}),
+                           ("/review/commit", {"data": {"confirm": "1"}})):
+            try:
+                w.client.post(path, headers=headers, **body)
+            except Exception:                                   # the faked job has no panel
+                pass
+    assert hands == [True, True, False, False, False, False]
 
 
 def test_no_mcp_tool_answers(w):
@@ -421,17 +592,103 @@ def test_unlinking_a_login_never_opens_the_profile_it_left(w):
     assert not _counts(w, new)                                  # looking isn't saving
     r = w.client.post(page, headers=w.web["ada"], data={"allergies": SECRET})
     assert r.status_code == 200 and "Someone with a login" not in r.text
-    assert all(_counts(w, t) for t in (said_yes, said_no, unanswered, new, w.new_trip("ben")))
+    assert SECRET in r.text                                     # her own entry now
+    assert all(_counts(w, t) for t in (said_yes, unanswered, new, w.new_trip("ben")))
+    assert not _counts(w, said_no)                              # his no outlives her save
 
-    # Linked again, they are asked everywhere, and their own save changes nothing.
+    # Linked again, they are asked wherever they hadn't said no.
     _link(w, "ben", w.tid["ben"])
     trips = (said_yes, said_no, unanswered, new)
-    assert {w.answer("ben", t) for t in trips} == {UNASKED}
+    assert [w.answer("ben", t) for t in trips] == [UNASKED, NO, UNASKED, UNASKED]
     w.client.post("/trips/settings/discovery-profile", headers=w.web["ben"],
                   data={"allergies": SECRET})
     assert not any(_counts(w, t) for t in trips)
     _link(w, "ben", "none")
     assert not any(_counts(w, t) for t in (*trips, w.new_trip("ben")))
+
+
+def test_whoever_looks_after_a_traveller_never_sees_what_the_person_entered(w):
+    page = f"/trips/settings/discovery-profile?for={w.tid['ben']}"
+
+    def stored():
+        with SessionLocal() as s:
+            return s.query(m.DiscoveryProfile).filter_by(traveler_id=w.tid["ben"]).one().values
+    before = stored()
+    _link(w, "ben", "none")
+    seen = w.client.get(page, headers=w.web["ada"]).text
+    assert SECRET not in seen and "Saving replaces what they" in seen
+    assert re.search(r'<option value="no_limits" selected', seen)     # his says "limited"
+    # Linking first keeps it, for him alone.
+    _link(w, "ben", w.tid["ben"])
+    assert stored() == before
+    assert SECRET in w.client.get("/trips/settings/discovery-profile", headers=w.web["ben"]).text
+    # Saving replaces all of it.
+    _link(w, "ben", "none")
+    w.client.post(page, headers=w.web["ada"], data={"allergies": "zz-hers"})
+    assert SECRET not in json.dumps(stored()) and stored()["food"]["allergies"] == "zz-hers"
+    assert stored()["practical"]["mobility"] == "no_limits"
+
+
+def test_a_second_account_is_never_linked_to_a_traveller(w, capsys):
+    from app import cli
+    ben, before = w.tid["ben"], w.tid["cam"]
+
+    def accounts():
+        with SessionLocal() as s:
+            return {u.id for u in s.query(m.User).filter_by(traveler_id=ben)}
+    r = w.client.post(f"/users/{w.uid['cam']}/traveler", headers=w.web["ada"],
+                      data={"traveler_id": ben})
+    assert "already+linked" in r.headers["location"]
+    r = w.client.post("/users/create", headers=w.web["ada"], data={
+        "username": f"pc-two-{w.tag}", "password": "pw-invented", "traveler_id": ben})
+    assert "already+linked" in r.headers["location"]
+    assert cli.main(["link-traveler", f"pc-cam-{w.tag}", str(ben)]) == 1
+    assert cli.main(["create-user", f"pc-two-{w.tag}", "--password", "pw-invented",
+                     "--traveler", str(ben)]) == 1
+    assert "already linked to" in capsys.readouterr().out
+    assert accounts() == {w.uid["ben"]}
+    with SessionLocal() as s:
+        assert s.get(m.User, w.uid["cam"]).traveler_id == before
+        s.get(m.User, w.uid["cam"]).traveler_id = ben           # a pair from before 5.3
+        s.commit()
+    _link(w, "cam", ben)                                        # saved as it is, it stays
+    assert accounts() == {w.uid["ben"], w.uid["cam"]}
+
+
+def test_a_traveller_with_a_login_cant_become_a_placeholder_guest(w):
+    from fastapi import FastAPI
+
+    from app.admin import mount_admin
+    only_admin = FastAPI()                                      # the app mounts it at startup
+    mount_admin(only_admin, engine)
+    client = TestClient(only_admin, follow_redirects=False)
+
+    def save(n, **extra):
+        return client.post(f"/admin/traveler-identity/edit/{w.tid[n]}",
+                           data={"display_name": w.name(n), "kind": "guest", **extra})
+
+    def generic(n):
+        with SessionLocal() as s:
+            return s.get(m.TravelerIdentity, w.tid[n]).generic
+    r = save("ben", generic="y")
+    assert r.status_code == 400 and "has a login" in r.text and not generic("ben")
+    assert save("ben").status_code == 302
+    assert save("gran", generic="y").status_code == 302 and generic("gran")
+
+
+def test_with_sign_in_off_nobody_is_asked_or_missing(w, monkeypatch):
+    trip, no = w.new_trip("ben"), w.new_trip("ben")
+    w.say("ben", "no", no)
+    monkeypatch.setattr(settings, "auth_required", False)
+    with SessionLocal() as s:
+        ident = s.get(m.TravelerIdentity, w.tid["ben"])
+        assert who.preference_split(s, trip) == ([ident], [])
+        assert who.preference_split(s, no) == ([], [])          # a no still holds
+        assert who.my_answer(s, trip, ident) is None
+        assert who.unanswered_trips(s, ident) == set()
+        assert who.answer(s, trip, ident, True) is False
+    page = w.client.get(f"/trips/{trip}").text
+    assert "Not included" not in page and "my-preferences" not in page
 
 
 def test_two_people_linked_one_after_the_other(w):
