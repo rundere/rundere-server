@@ -27,7 +27,9 @@ from app.trips.routes import _refresh, fmt_date, templates
 
 router = APIRouter(prefix="/trips")
 
-_PRIVATE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+# Not `Referrer-Policy: no-referrer`: browsers then send `Origin: null` with the form, which
+# the cross-site check refuses (app/main.py). An address after the "#" is in no referrer.
+_PRIVATE = {"Cache-Control": "no-store"}
 
 
 def _joining(request: Request):

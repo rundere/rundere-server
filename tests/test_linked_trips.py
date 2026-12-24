@@ -249,7 +249,9 @@ def test_preview_join_and_the_copy(me, host):
     assert "Join a trip" in me.get("/trips").text
 
     seen = me.post("/trips/join/preview", invitation="  " + host.invitation() + "\n")
-    assert seen.status_code == 200 and seen.headers["referrer-policy"] == "no-referrer"
+    assert seen.status_code == 200 and seen.headers["cache-control"] == "no-store"
+    # With "no-referrer" a browser's own form post comes with `Origin: null`: refused.
+    assert page.headers["referrer-policy"] == seen.headers["referrer-policy"] == "same-origin"
     for said in ("Lakes Example", "Ana Example", host.name, me.name, "ben.example.test"):
         assert said in seen.text
     assert me.username not in seen.text.split("<main")[-1]

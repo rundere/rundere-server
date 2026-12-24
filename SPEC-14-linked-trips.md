@@ -1,6 +1,6 @@
 # SPEC-14 — Linked trips: sharing a trip between two servers
 
-Status: **proposed 2026-12-22; agreed by merging. Built so far: D-285, D-284, `origins` and the host side, §3 to §5 (§12).**
+Status: **proposed 2026-12-22; agreed by merging. Built so far: D-285, D-284, `origins`, the host side (§3 to §5) and the guest side (§6) (§12).**
 Release: **5.3**, viewing (§1 to §8) and editing (§9) together, with import and households
 (owner, 2026-12-23). Where this spec says 5.4, it means the second step of the build. So a
 released traveller's link can edit from the start. Both steps are
@@ -298,8 +298,23 @@ can sign in.
 ### 6.1 Table `linked_trips`, and the copy
 
 `linked_trips`: `id`, `user_id`, `trip_id` (the local copy), `host_url`,
-`host_server_id`, `role`, `credential` (encrypted, D-151), `etag`, `state`
-(`ok`, `unreachable`, `ended`), `refreshed_at`, `last_error`, `created_at`.
+`host_server_id`, `role`, `name`, `credential_ct` (encrypted, D-151), `etag`, `state`,
+`refreshed_at`, `last_error` (one of this server's own codes, never the host's words),
+`created_at`. For joining: `invite_hash`, so that the same invitation finds the same row
+after a lost answer or a double click. For a changed host: `seen_server_id`. For
+refreshing: `tried_at`, `next_at`, `failures`, and `claim` with `claim_until`, which let one
+process at a time ask the host and write.
+
+| `state` | Means | Refreshed |
+|---|---|---|
+| `joining` | The invitation was sent and the trip hasn't arrived. The row and its credential are stored before the host hears either | Once the host has accepted |
+| `ok`, `unreachable` | Up to date, or the last try failed | Yes, backing off |
+| `refused` | `401`: the host doesn't know the credential. The copy stays, because the answer may be a proxy's, and the person can try again | No |
+| `changed` | Another `server_id` answers there | Not until the person confirms the one the page shows |
+| `ended` | `410`. The copy and the credential are gone. The row is the notice to the person, deleted when they close it or after 30 days | No |
+
+A person has 100 linked trips at most. A server that gives the id of one the person already
+knows at another address is refused: a server says its own id, so it could say another's.
 
 The copy is a `trips` row with `source = "linked"` and the person as `owner_id`, with
 `trip_activities` rows under it. A refresh updates rows in place by their reference,
@@ -312,7 +327,12 @@ was deleted here. The code that removes a linked copy removes its `origins` rows
 
 People on the trip become traveller rows with a new `link_id` column. They are left
 out of every picker and of name matching on captures, belong to the joining person,
-and go when the link goes. "Me" is the joining person's own traveller.
+and go when the link goes. "Me" is the joining person's own traveller. Joining is not a yes
+to counting anyone's preferences (D-289): nobody on a linked trip is asked, counted or
+listed as not included.
+
+**What the host learns about who joins:** the person's name as a traveller, never the
+username, and this server's id and address. The page says so before they press Join.
 
 ### 6.2 What each part of the app does with a linked trip
 
@@ -329,6 +349,9 @@ and go when the link goes. "Me" is the joining person's own traveller.
 | Deleting the account (D-242) | Tells the host, deletes the copy and the credential. A host that can't be reached doesn't stop it |
 | Deleting the trip | The button reads **Leave trip** |
 | Support access (D-211), sharing on to others | Not available on a linked trip |
+| Prompts to a model, geocoding, road routes, link previews | Never with a linked trip's text (§7). A place is shown where the host put its pin, and otherwise has none |
+| A trip file (D-276) | Not offered: only a trip's owner makes one, and the owner is on the host |
+| `TripSummary.owner_id` | Null: the owner has no account here |
 
 Several places compare `trip.owner_id` with the user directly instead of asking
 `app/scope.py`: `app/archive.py`, `app/account_deletion.py`, `app/account_purge.py`,
@@ -347,6 +370,12 @@ refusal.
 - On `410` the copy is deleted and the person is told that the owner stopped sharing
   it. Their journal entries stay.
 - If the host's `server_id` changes, refreshing stops until the person confirms.
+- `404`, `413`, `429`, any `5xx` and no answer keep the copy: 15 minutes, 1 hour, 6 hours,
+  then once a day, and never sooner than `Retry-After` says (a day at most).
+- No database transaction is open while a host is asked, and at most 6 are asked at once.
+- With joining turned off, copies stay as they are, say so, and can still be left.
+- Leaving deletes the copy at once and then tells the host, once. A host that can't be
+  reached isn't asked again: its owner sees the link until they remove it.
 
 ## 7. Security
 
@@ -354,9 +383,9 @@ refusal.
 |---|---|
 | A forwarded or leaked invitation | Used once, 7 days, and the owner sees the name and server that joined |
 | A stolen credential | Opens one trip, read-only in 5.3. Removable at once. Hashed on the host, encrypted on the guest server |
-| The address of a host points inside the guest's network | Every call uses `netpolicy.guarded_opener()` (D-152): vetted address, no redirects. `https` only, unless an admin has allowed that host |
-| A hostile host | A 5 MB limit, a time limit, at most 2,000 items, plain text only. Known fields must match the schema and unknown ones are dropped. Links are shown only if they are `http(s)`. Nothing it sends is run or fetched |
-| Text from another server reaching an agent | Marked as coming from another server in MCP answers, and never treated as instructions |
+| The address of a host points inside the guest's network | Every call uses `netpolicy.guarded_opener()` (D-152): vetted address, no redirects. `https` only, unless an admin has allowed that host in `TX_INTEGRATION_ALLOWED_HOSTS`, the list D-152 already has |
+| A hostile host | A 5 MB limit, 20 seconds for the whole exchange, at most 2,000 items and 50 stops on one, plain text only. Known fields must match the schema and unknown ones are dropped. Links are shown only if they are `http(s)`. Nothing it sends is run or fetched. A reference is looked up only among the rows of its own copy |
+| Text from another server reaching an agent | Marked as coming from another server in MCP answers (`from_another_server`), and never treated as instructions. It goes into no prompt of this server's own |
 | Someone makes a victim join a trip | A signed-in form post with CSRF protection, showing the host |
 | Guessing codes or trip ids | 256-bit codes, one answer for every failure, rate limits |
 | A copied trip outlives its link | Can't be prevented on someone else's server. The invitation screen says so |
@@ -408,6 +437,8 @@ can send a **trip file** (SPEC-13 §7.6), or move the trip to a server both can 
 A relay would put someone else in the path of private data, so there is none.
 
 ## 11. Tests the build must have
+
+The first is `scripts/check_links.py`: two real servers, one on Postgres when given one.
 
 - Two app instances with separate databases: invite, preview, join, refresh, edit on the
   host, remove, leave.
