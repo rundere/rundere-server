@@ -351,7 +351,8 @@ request forgery (SSRF) risk.
     "Guest · no login". **No** Discover (they can't run it and needn't care
     about things to do), packing (*"that is personal"*, D-123), costs (D-183
     already shows them none), journals (D-134), linked captures, or travellers'
-    profile details such as nationality. Viewers can't start Discovery runs;
+    profile details such as nationality, which editors do see until the person's login is
+    unlinked (D-294). Viewers can't start Discovery runs;
     the API now refuses them, as the web always did.
   - **API:** a viewer's snapshot carries only `trip`, `activities`,
     `travelers` and `places`. Discover, the discovery profile, packing,

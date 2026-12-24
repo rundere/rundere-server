@@ -236,7 +236,8 @@ reserved).
     ("open government, not gaping", D-220).
   - **An owner per traveller.** `traveler_identities.owner_id` is a soft link to the
     account that created the traveller (migration 0062).
-    - A traveller linked to an account is owned by that account.
+    - A traveller linked to an account is owned by that account, for as long as it is
+      linked (D-294).
     - Existing guests get the owner of the earliest trip whose roster lists them.
     - A guest on no trip keeps a NULL owner, which means admins only (house rule 2).
     - New guests (quick-add, admin, API, MCP) take the creator as owner.
@@ -256,6 +257,43 @@ reserved).
   - Considered and set aside: one owner set per traveller (many owners). Visibility
     through trips already covers sharing, so a single owner only decides who sees a
     guest that's on no trip.
+- **D-294 — What a person entered about themself stays theirs when their login is
+  unlinked (owner, 2026-12-23; 5.3).** It extends what D-289 says of the discovery profile
+  to homes, travel details (nationality, base currency, time zone, notes, other names,
+  AirTrail id) and the packing profile.
+  - **Only that account sees or uses them.** For everyone else, an admin, a household
+    manager or another account linked there, the pages, the API, runs, the household copy and
+    the archive hold nothing of it. The trip page stops showing the nationality. While
+    the login is linked, the others who can edit a trip still see it, as before (D-199).
+  - **The pages say so first,** before the form, and whether or not anything was
+    saved. The packing profile in the API has `notice`, as the discovery profile has.
+  - **Each page is its own.** Saving one deletes what the account kept there and nothing
+    else; the other three stay hidden. Adding one home replaces all their homes. A save
+    that is refused deletes nothing.
+  - **The same account finds it again** when it is linked again, except what someone saved
+    over. What a caretaker entered before a login was linked is that account's
+    from then on (D-250), so the same rule holds for it.
+  - **The name stays visible. Other names** (`aliases`) and the AirTrail id are still
+    used to match a booking or a flight to the traveller, and shown to nobody.
+  - **Whose the traveller is.** Linking makes the account its owner, "Name (2)" when it has
+    someone by that name. Unlinking leaves it with no owner, so the admins look after it:
+    it doesn't go back to whoever made it, as nothing records who that was.
+  - **Deleting the account** deletes what it kept, on a traveller it is no longer linked to
+    as well, and the traveller too when all of it was the account's and no trip lists it.
+    Deleting an account that made a traveller another account is linked to passes it to
+    that account, never to a trip's owner. Deleting someone else's account leaves alone
+    what waits for an unlinked one. Deleting a traveller deletes all of it.
+  - **Preferences on a trip are as D-289 has them:** where the person had said yes they
+    still count, combined and unnamed, after the login is unlinked.
+  - **On the upgrade** everything on a linked traveller becomes that account's, and the
+    account its owner. Nothing recorded whose the data was for logins unlinked earlier, so
+    it stays as it is and whoever looks after the traveller still sees it. Two accounts
+    that already share a traveller both keep seeing everything.
+  - **With sign-in off** there is one person, who sees everything; what they save changes
+    nothing about whose it is.
+  - **Where:** `traveler_identities.details_user_id`, `homes_user_id` and
+    `packing_user_id` beside `profile_user_id` (migration 0075). `app/trips/who.py` has the
+    one rule, `profile_hidden`.
 
 ## Decisions (D-119–D-121)
 

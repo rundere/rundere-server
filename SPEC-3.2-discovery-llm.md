@@ -882,7 +882,8 @@ The existing Administer → Travellers page gains:
   - **Only that account sees the values,** and sees them again if it is linked again. For
     any other account, an admin's too, and for whoever looks after the traveller, the
     page and the API start empty, say why (`notice` in the API and MCP) and say that
-    saving replaces them. Their Discover runs and archive leave the profile out as well.
+    saving replaces them. D-294 (SPEC-4 phase 2) is the same rule for homes, travel details
+    and packing. Their Discover runs and archive leave the profile out as well.
     Their yes on a trip shares only what they saved themself: until then nothing of the
     profile is used, and if they are unlinked first, that yes is cleared, so it can't
     start to count the other person's words.
