@@ -43,6 +43,16 @@ Families already plan together by being on the same trips. Two things are missin
   has a row of their own, so a "no" outlasts any one of them. When a manager's account is deleted
   and no other manager can act, the longest-standing member who can takes over.
 
+- **D-291 — A household's person without a login is its managers' alone, and their first
+  login opens nothing outside the household by itself.** Settled while building.
+  - An admin who could act for a traveller can't once that traveller is in a household,
+    unless they manage it (§4). Copies are for managers, picked by name (§6).
+  - When a manager approves a child's own login, trips owned outside the household wait for
+    their owner (§6). Approving doesn't add the account to the household.
+  - Saving for someone the reader may not act for is a 404. It never saves to the reader's
+    own profile instead.
+  - After an account is deleted, a guest passed to another trip owner arrives as a name only.
+
 This replaces the idea of a workspace that owns its members' data, which would have
 rewritten ownership on every personal table.
 
