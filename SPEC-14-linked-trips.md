@@ -117,6 +117,16 @@ port. The host must be reachable from it.
     with booking references sent too, the item it was copied from may be deleted or only
     proposed. It holds for a trip file too (SPEC-13 §7.6), which follows the same rules in
     the same code.
+- **D-293 — The guest's server trusts nothing from the host but the trip, and keeps a copy
+  it can't refresh.** Settled while building the guest side (§6, §7).
+  - **Only `410` deletes a copy.** After a `401` it stays and isn't refreshed until the person
+    tries again, because the answer may be a proxy's.
+  - **Text from another server** goes into no prompt, geocoder, router or link preview here.
+  - **A private or `http` host** needs an admin's `TX_INTEGRATION_ALLOWED_HOSTS` (D-152).
+  - **The host learns** the person's name as a traveller, this server's id and its address,
+    never the username.
+  - **A server id already known at another address** is refused. Leave the old link first.
+  - **Leaving** is on the web only. It deletes the copy at once and tells the host once.
 
 ## 3. Invitations
 
