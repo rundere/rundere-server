@@ -129,13 +129,45 @@ What was given away with only a password doesn't outlive the person's second ste
 - **"Who and what can reach your trips"** (Account, `/account/access`) lists all of it: who can
   see or edit their trips here, requests not answered yet, links and invitations to other servers,
   API tokens and connected apps. Each has its date (being on a trip's roster has none) and a Remove
-  button. Their household is named for information: it opens no trip.
+  button. So have support access (with its end) and the connections to AirTrail and
+  AdventureLog, with the address they send to. An admin also sees who can see the trips nobody
+  owns. Who is in their household is named for information: that alone opens no trip.
+  - A household's manager also sees its other managers and what they can do, the invitations
+    waiting (everyone joins as a member), and for 30 days the logins approved and people added,
+    with who did it.
   - It comes right after setting up the first second step, if there is anything on it, and Home
     has a line about it until **"This is all right"**. That lets paused links go on, and removes
     the tokens that are ticked; those made without a second step are ticked from the start.
   - Saying so takes a session that passed the person's proven second step. It covers what the page
     showed: if anything changed since, it asks to look again.
   - An assistant or app can't open it.
+  - **Someone whose sign-in provider asks for the second step** has none to set up here. They are
+    sent to the page once, at their first sign-in the provider vouches for, if there is anything on
+    it. Behind a sign-in proxy that asks for one, Home has the line instead.
+- **A household's managers** (SPEC-16) record whose word made them, and whether that session had
+  passed a proven second step (`household_members.manager_by`, `made_with`).
+  - **One made without it waits** once the person who made them has a proven step, and while the
+    server requires one. They stay a member, and can do nothing a member can't. Their invitations
+    can't be used meanwhile. Whoever started the household never waits.
+  - **Who can confirm them:** whoever made them, or a manager made or confirmed with a proven step,
+    or who started the household. It takes a session that passed a proven step, on this page or
+    the household's. They can also say no, which makes the manager a member. It is the one case
+    where a manager ends another's role (D-288), and it ends once they are confirmed.
+  - **Someone made by a manager who isn't sure** counts as made by whoever made that one. So a planted
+    manager can't make a sure one with a second step of their own.
+  - **If nobody else could manage it,** saying no makes the person who made them its manager
+    again, also if a thief stepped them down or left for them.
+  - **If every manager waits and nobody is left to say,** only whoever runs the server can name
+    one: `python -m app.cli household-manager <username>`, with `--with <member>` for someone who is
+    in no household. No page or admin can: a member may have been planted too.
+  - **The managers are mailed** when someone becomes one, and when a login is approved for one of
+    the household's people: also the one whose account did it. No names, not to an address in doubt,
+    at most 20 a day.
+  - Managers from before 5.3 count as made with only a password, by whoever the account log names.
+- **Not on the page,** because it can only add, or lets nobody read anything of theirs: capture
+  keys and the forwarding address (they add to the Inbox), trips others own that they are on, and
+  their yes to having their preferences count, combined, on one. Server-wide settings are the
+  admins': SPEC-17 §3.1 is about those accounts.
 
 ## 4. Setting it up and using it
 
@@ -190,7 +222,9 @@ What was given away with only a password doesn't outlive the person's second ste
   code is one of a million and three are good at a time, so a month of guessing gets in with a
   chance below **1 in 1,000**. (200 is the end of one allowance and the start of the next, 100
   each; two resets add 60 each.) The hour assumes the default `TX_LOGIN_RATE_LIMIT`, and the
-  waits are in memory, for each server process; the 30 days depend on neither.
+  waits are in memory, for each server process. So the hourly figures hold while the process
+  runs: a restart clears them. The 30-day limits are in the database, depend on neither, and are
+  what counts.
 - **Confirming it's you** (SPEC-13 §3.2), and changing the password, the email or the second
   step, ask for a code too.
 - **A password reset** never removes the second step or signs anyone in.
@@ -287,7 +321,9 @@ and `link_hash`, `link_expires_at` (the setup link). *(build)* `users.password_k
 `user_mfa.enrolment_id` names one setting-up of the step, and `wrong`, `wrong_since`,
 `known_wrong` and `known_since` count the month's wrong codes (§4); `given_back_at` and
 `given_back_before` are the last two resets that gave tries back. `reviewed_at` is when the person
-said §3.2's page was all right, and `trip_links.made_with` is §3.2's. *(build)*
+said §3.2's page was all right. `trip_links.made_with`, `household_members.manager_by` and
+`made_with`, and `users.access_review` (for someone whose provider vouches: `waiting`, then `done`)
+are §3.2's too. *(build)*
 `users.email_unproven_at`, `user_mfa.proven` and `user_mfa.link_proven` are §3.1's, and
 `users.password_chosen_by` is §4.2's. `mfa_recovery_codes`: `user_id`, `code_hash`, `used_at`. Web sessions, refresh
 tokens, grants and personal tokens record whether a second step was passed. Never exported
@@ -313,6 +349,8 @@ QR code.
 - An admin's stolen password vouches for nobody.
 - A link to another server that only a password made opens nothing once the person has a second
   step or one is required, until they say it stays. Nobody with only the password can say so.
+- A household manager that only a password made has no manager's power on any page, API or profile
+  once the person has a second step or one is required, and can't be confirmed by another such one.
 - An SSO sign-in with no `amr`, and no statement from the admin, is asked for a code.
 - On an address that requires SSO, the apps' password sign-in is refused. An account that
   has moved to SSO can't use its old password on any address.

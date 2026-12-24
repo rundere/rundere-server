@@ -22,6 +22,7 @@
       {% for heading, kinds in [("People on this server", ("roster", "share", "request")),
                                 ("People on other servers", ("link",)),
                                 ("API tokens and connected apps", ("token", "app")),
+                                ("Where your trips are sent", ("connection",)),
                                 ("Your household", ("manager", "invite", "done")),
                                 ("Support access", ("support",))] %}
       {% set rows = items | selectattr("kind", "in", kinds) | list %}

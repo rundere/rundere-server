@@ -15,9 +15,9 @@ from datetime import datetime, timezone
 
 from sqlalchemy import func, or_
 
-from app import households, scope, support
+from app import households, integrations, scope, support
 from app.models import (AccountEvent, Household, HouseholdMember, OAuthGrant, PersonalApiToken, Trip,
-                        TripMember, TripTraveler, User, UserMfa)
+                        TripMember, TripTraveler, User, UserIntegration, UserMfa)
 
 PATH = "/account/access"
 
@@ -84,6 +84,12 @@ def items(session, user) -> list[dict]:
                       OAuthGrant.expires_at > _now()).order_by(OAuthGrant.created_at)):
         add("app", g.id, oauth.client_name(session, g.client_id), "connected app: acts as you",
             g.created_at, without=not g.mfa)
+    for c in (session.query(UserIntegration).filter(UserIntegration.user_id == user.id)
+              .order_by(UserIntegration.kind)):
+        # Whoever typed the address gets what is committed, for as long as it's on.
+        add("connection", c.kind, integrations.LABELS[c.kind],
+            f"at {c.base_url}: " + ("gets what you commit" if c.enabled else "turned off"),
+            c.created_at)
     _household_rows(session, user, add)
     if scope.support_live(user):
         until = support.until(user)
@@ -222,6 +228,9 @@ def remove(session, user, key: str) -> bool:
         households.refuse_manager(session, user, id_)
     elif kind == "invite":
         households.cancel_invite(session, user, id_)
+    elif kind == "connection":
+        integrations.delete(session, integrations.get(session, user.id, id_))
+        session.commit()
     elif kind == "support":
         support.revoke(session, user)
     elif kind == "token":

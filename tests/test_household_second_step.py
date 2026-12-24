@@ -16,7 +16,8 @@ from app.auth import RateLimiter  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.models import (AccountEvent, Household, HouseholdInvite, HouseholdMember,  # noqa: E402
-                        TravelerIdentity, Trip, TripMember, User, UserMfa)
+                        TravelerIdentity, Trip, TripMember, User,
+                        UserIntegration, UserMfa)
 from tests.test_second_step import (PW, _access, _all_right, _browser, _enrol,  # noqa: E402
                                     _require, _signed_in, _sso, _user,
                                     mail)  # noqa: F401  (the server's settings, and its clean-up)
@@ -31,6 +32,7 @@ def _clean():
         s.query(HouseholdInvite).filter(HouseholdInvite.household_id.in_(homes)).delete()
         s.query(HouseholdMember).filter(HouseholdMember.household_id.in_(homes)).delete()
         s.query(TravelerIdentity).filter(TravelerIdentity.owner_id.in_(ids)).delete()
+        s.query(UserIntegration).filter(UserIntegration.user_id.in_(ids)).delete()
         s.query(Household).filter(Household.id.in_(homes)).delete()
         s.query(Trip).filter(Trip.name.like("St ownerless%")).delete()
         s.commit()
@@ -338,6 +340,23 @@ def test_support_access_is_listed_and_ended_there(home):
     with SessionLocal() as s:
         assert not scope.support_live(s.get(User, home["ben"]))
     assert "can look at your trips" not in _access(ben)[0]
+
+
+def test_a_connection_is_listed_with_where_it_goes(home):
+    """Someone with the password could have pointed it at a server of their own."""
+    with SessionLocal() as s:
+        s.add(UserIntegration(user_id=home["ben"], kind="airtrail", credential_ct="x",
+                              base_url="https://flights.evil.example"))
+        s.commit()
+    ben = _signed_in(home["ben"], mfa=False)
+    assert "https://flights.evil.example: gets what you commit" in _access(ben)[0]
+    ana = _signed_in(home["ana"], mfa=False)
+    assert "evil.example" not in _access(ana)[0]
+    assert "already gone" in ana.post("/account/access",
+                                      data={"remove": "connection:airtrail"}).text
+    assert "Removed." in ben.post("/account/access", data={"remove": "connection:airtrail"}).text
+    with SessionLocal() as s:
+        assert s.query(UserIntegration).filter_by(user_id=home["ben"]).count() == 0
 
 
 def test_an_admin_sees_the_shares_of_trips_nobody_owns(home):

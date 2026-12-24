@@ -75,7 +75,8 @@ def _who_made_the_managers(bind) -> None:
     members = sa.Table("household_members", meta, autoload_with=bind)
     events = sa.Table("account_events", meta, autoload_with=bind)
     for (uid,) in bind.execute(sa.select(members.c.user_id)
-                               .where(members.c.role == "manager")).all():
+                               .where(members.c.role == "manager",
+                                      members.c.manager_by.is_(None))).all():
         last = bind.execute(sa.select(events.c.actor_id, events.c.action).where(
             events.c.user_id == uid,
             events.c.action.in_(("household_created", "household_manager_on")))
@@ -152,7 +153,7 @@ def upgrade() -> None:
     if "manager_by" not in {c["name"] for c in insp.get_columns("household_members")}:
         op.add_column("household_members", sa.Column("manager_by", sa.String(36)))
         op.add_column("household_members", sa.Column("made_with", sa.String(8)))
-        _who_made_the_managers(op.get_bind())
+    _who_made_the_managers(op.get_bind())
 
 
 def downgrade() -> None:

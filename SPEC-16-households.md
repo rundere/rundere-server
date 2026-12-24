@@ -219,6 +219,9 @@ shown to anyone outside it.
   - **A manager can't remove another manager**, or take the role away. Each steps down or
     leaves themself, so neither parent can put the other out. Any manager can close the
     household.
+  - *(build)* **The exception is a manager only somebody's password made** (SPEC-17 §3.2, D-287).
+    Once a second step stands in between they wait, as a member, until whoever made them, or a
+    manager who is sure, confirms them or says no. All checks ask `scope.acting_managers`.
   - If an admin closes the only manager's account, nobody can manage the household until the
     account is opened again or deleted. Members can still leave.
 - **People without a login stay with the household** when the manager who added them
@@ -298,7 +301,7 @@ settles it per region before opening one.
 | Table | Columns |
 |---|---|
 | `households` | `id`, `name`, `created_at` |
-| `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `joined_at` |
+| `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `manager_by` and `made_with` (whose word made them a manager, and how sure that is: SPEC-17 §3.2), `joined_at` |
 | `household_invites` | `household_id`, `created_by` (one row per manager who asked), `typed` (or `code_hash` for a link), `user_id` (the account it matched), `answer`, `cancelled_at`, `created_at`, `expires_at` |
 | `traveler_identities` | adds `household_id`: a person without a login who belongs to one. NULL once an account is linked |
 | `trip_travelers` | adds `awaiting_owner`: a child's new account waits for this trip's owner (§6) |
