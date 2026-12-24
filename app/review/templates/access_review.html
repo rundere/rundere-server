@@ -21,31 +21,33 @@
       <input type="hidden" name="seen" value="{{ seen }}">
       {% for heading, kinds in [("People on this server", ("roster", "share", "request")),
                                 ("People on other servers", ("link",)),
-                                ("API tokens and connected apps", ("token", "app"))] %}
+                                ("API tokens and connected apps", ("token", "app")),
+                                ("Your household", ("manager", "invite", "done")),
+                                ("Support access", ("support",))] %}
       {% set rows = items | selectattr("kind", "in", kinds) | list %}
       {% if rows %}
       <h3 style="margin-top:20px">{{ heading }}</h3>
       {% for r in rows %}
       <div style="display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)">
         <div style="flex:1 1 220px;min-width:0;overflow-wrap:anywhere"><b>{{ r.title }}</b> {{ r.about }}
-          <div class="why" style="margin:2px 0 0">{% if r.at %}Since {{ r.at.strftime("%-d %b %Y") }}{% else %}No date is kept for this{% endif %}{% if r.without %} · made without a second step{% endif %}{% if r.paused %} · <b>paused until you've looked</b>{% endif %}</div>
+          <div class="why" style="margin:2px 0 0">{% if r.at %}{{ "On" if r.kind == "done" else "Since" }} {{ r.at.strftime("%-d %b %Y") }}{% else %}No date is kept for this{% endif %}{% if r.without %} · made without a second step{% endif %}{% if r.paused %} · <b>paused until you've looked</b>{% endif %}</div>
           {% if r.kind == "token" and due and can_finish %}
           <label style="display:flex;gap:8px;align-items:center;margin-top:6px;min-height:24px"><input type="checkbox" name="end" value="{{ r.key }}"{% if r.without %} checked{% endif %} style="width:auto"> Remove when I finish</label>
           {% endif %}</div>
-        <button class="act" type="submit" name="remove" value="{{ r.key }}" aria-label="Remove {{ r.title }}, {{ r.about }}">Remove</button>
+        {% if not r.fixed %}<button class="act" type="submit" name="remove" value="{{ r.key }}" aria-label="{{ "Make a member" if r.kind == "manager" else "Remove" }}: {{ r.title }}, {{ r.about }}">{{ "Make a member" if r.kind == "manager" else "Remove" }}</button>{% endif %}
       </div>
       {% endfor %}
       {% endif %}
       {% endfor %}
       {% if not items %}<p class="why">Nobody else, and no tokens or connected apps.</p>{% endif %}
       {% if home %}
-      <h3 style="margin-top:20px">Your household</h3>
+      <h3 style="margin-top:20px">Who is in your household</h3>
       <p class="why">{{ home.name }}{% if home.people %}: {{ home.people | join(", ") }}{% endif %}. Being in
         it opens none of your trips. <a href="/settings/household">Household</a></p>
       {% endif %}
       {% if due and can_finish %}
       <p class="why" style="margin-top:20px">Everything still listed stays, except the tokens you ticked.
-        Paused links start again.</p>
+        Paused links start again, and managers who wait can manage the household.</p>
       <button class="act primary" type="submit" name="done" value="1">This is all right</button>
       {% elif due %}
       <p class="why" style="margin-top:20px">To say this is all right, sign in with your second step.

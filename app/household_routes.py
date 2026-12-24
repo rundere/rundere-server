@@ -24,7 +24,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import Field
 from sqlalchemy.orm import Session
 
-from app import authn, demo, households, scope
+from app import authn, demo, households, scope, second_step
 from app.config import settings
 from app.confirm import web_user
 from app.db import get_session
@@ -47,7 +47,11 @@ def _page(request: Request, session: Session, user: User, **extra) -> HTMLRespon
     resp = templates.TemplateResponse(request, "household.html", {
         "home": session.get(Household, me.household_id) if me else None,
         "me_id": user.id, "manager": manager,
+        # The role alone: they can step down, or leave, also while they wait.
+        "is_manager": me is not None and me.role == households.MANAGER,
+        "i_wait": me is not None and households.waits(session, me),
         "members": households.members(session, me.household_id) if me else [],
+        "to_answer": {m.user_id for m in households.to_answer(session, user)},
         # Managers only: what they typed can be someone's email address.
         "waiting": households.waiting(session, me.household_id) if manager else [],
         "household_invites": households.incoming(session, user),
@@ -131,6 +135,34 @@ def household_cancel_invite(invite_id: str, user: User = Depends(web_user),
 def household_name_manager(member_id: str, user: User = Depends(web_user),
                            session: Session = Depends(get_session)):
     return _change("They are a manager now", households.name_manager, session, user, member_id)
+
+
+def _answer(session: Session, user: User, done: str, what, member_id: str) -> RedirectResponse:
+    """About a manager only a password made (SPEC-17 §3.2): not for a session that
+    shows no more than a password itself."""
+    if not second_step.proven_session(session, user, user.passed_second_step):
+        return RedirectResponse(f"{PAGE}?err={quote_plus('Sign in with your second step first.')}",
+                                status_code=303)
+    return _change(done, what, session, user, member_id)
+
+
+def _confirm(session: Session, user: User, member_id: str) -> None:
+    if member_id not in {m.user_id for m in households.to_answer(session, user)}:
+        raise households.NotFound
+    households.confirm_manager(session, user, member_id)
+    session.commit()
+
+
+@router.post(PAGE + "/members/{member_id}/confirm")
+def household_confirm_manager(member_id: str, user: User = Depends(web_user),
+                              session: Session = Depends(get_session)):
+    return _answer(session, user, "They manage the household", _confirm, member_id)
+
+
+@router.post(PAGE + "/members/{member_id}/refuse")
+def household_refuse_manager(member_id: str, user: User = Depends(web_user),
+                             session: Session = Depends(get_session)):
+    return _answer(session, user, "They are a member now", households.refuse_manager, member_id)
 
 
 @router.post(PAGE + "/members/{member_id}/remove")

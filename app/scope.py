@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, false, or_, select, true
+from sqlalchemy import and_, false, func, not_, or_, select, true
 
 from app.models import JournalEntry, TravelItem, Trip, TripMember, TripTraveler, User
 
@@ -277,11 +277,43 @@ def household_of(session, user):
             .filter(User.id == user.id, usable_account()).one_or_none())
 
 
+def acting_managers(session):
+    """The managers whose powers count now, for query(HouseholdMember). The one
+    place that decides it (SPEC-17 §3.2, D-287).
+
+    One made with only somebody's password waits while a second step stands
+    between that password and the household: the server requires one, or that
+    person has a proven one of their own. They stay a member and can do nothing a
+    member can't, until it is confirmed (`households.confirm_manager`)."""
+    from app import second_step
+    from app.models import HouseholdMember, UserMfa
+    sure = sure_managers()
+    if second_step.required(session):
+        return sure
+    by = func.coalesce(HouseholdMember.manager_by, "")
+    waits = or_(func.coalesce(HouseholdMember.made_with, "") == "paused",
+                by.in_(select(UserMfa.user_id).where(UserMfa.confirmed_at.isnot(None),
+                                                     UserMfa.proven.is_(True))))
+    return and_(HouseholdMember.role == "manager", or_(sure, not_(waits)))
+
+
+def sure_managers():
+    """Managers no stolen password can have made, for query(HouseholdMember): who
+    started the household, and those a proven session made or confirmed. Only
+    they can confirm another, or a planted one would confirm the next."""
+    from app.models import HouseholdMember
+    return and_(HouseholdMember.role == "manager",
+                or_(func.coalesce(HouseholdMember.made_with, "") == "step",
+                    func.coalesce(HouseholdMember.manager_by, "") == HouseholdMember.user_id))
+
+
 def is_household_manager(session, user) -> bool:
-    """Do they manage their household? Never a server right, and never given by
-    one: an admin's answer is the same as anyone's."""
+    """Do they manage their household, today? Never a server right, and never
+    given by one: an admin's answer is the same as anyone's."""
+    from app.models import HouseholdMember
     me = household_of(session, user)
-    return me is not None and me.role == "manager"
+    return me is not None and session.query(HouseholdMember.user_id).filter(
+        HouseholdMember.user_id == me.user_id, acting_managers(session)).first() is not None
 
 
 def household_people(session, user) -> list[tuple[str, int | None]]:

@@ -374,7 +374,12 @@ def register_submit(request: Request, username: str = Form(...), password: str =
     # With a second step to set up first, "is that you?" waits: /account/sharing
     # asks who they are right after.
     from app.second_step_routes import sign_in
-    return sign_in(request, session, user, "/", landing=landing)
+    resp = sign_in(request, session, user, "/", landing=landing)
+    if landing is not None and resp is not landing:
+        # The page isn't shown when a second step comes first, but the managers
+        # still hear: sent afterwards, as always, whoever was named.
+        resp.background = landing.background
+    return resp
 
 
 # --------------------------------------------------------------------------- forgot / reset

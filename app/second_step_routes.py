@@ -30,7 +30,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
-from app import access_review, authn, confirm, secretbox, second_step
+from app import access_review, authn, confirm, households, secretbox, second_step
 from app.authn_routes import _safe_next
 from app.config import settings
 from app.db import get_session
@@ -115,6 +115,9 @@ def sign_in(request: Request, session: Session, user: User, nxt: str, *,
     if second_step.passes(session, user, passed) and not turn_on:
         if (failed := _link_sso(session, user, sso)) is not None:
             return failed
+        # `passed` with nothing asked here: their provider vouches for it (§3.2).
+        if passed and landing is None and access_review.first_vouched(session, user):
+            nxt = f"{access_review.PATH}?next={quote(_safe_next(nxt), safe='')}"
         return _open_session(RedirectResponse(_onward(user, nxt), status_code=303)
                              if landing is None else landing, session, user, passed)
     fresh = user.just_created
@@ -492,7 +495,7 @@ def _access_page(request: Request, session: Session, user: User, nxt: str, *, pa
     rows = access_review.items(session, user)
     return _page(request, "access_review.html", {
         "u": user, "items": rows, "seen": access_review.seen(rows), "next": _safe_next(nxt),
-        "home": access_review.household(session, user), "due": access_review.due(session, user),
+        "home": access_review.household(session, user), "due": access_review.due(session, user, passed),
         "can_finish": second_step.proven_session(session, user, passed),
         "msg": msg, "error": error}, status)
 
@@ -513,7 +516,18 @@ def access_submit(request: Request, next: str = Form(ACCOUNT), seen: str = Form(
     _available()
     person, passed = session.get(User, user.id), user.passed_second_step
     if remove:
-        gone = access_review.remove(session, person, remove)
+        if remove.startswith("manager:") and not second_step.proven_session(session, person, passed):
+            return _access_page(request, session, person, next, passed=passed, status=403,
+                                error="Sign in with your second step to do this.")
+        try:
+            gone = access_review.remove(session, person, remove)
+        except (households.NotFound, households.NotManager):       # changed meanwhile
+            session.rollback()
+            gone = False
+        except households.Refused as why:
+            session.rollback()
+            return _access_page(request, session, person, next, passed=passed, status=409,
+                                error=str(why))
         return _access_page(request, session, person, next, passed=passed,
                             msg="Removed." if gone else "That was already gone.")
     if not done:                                   # Enter in a tick box, say

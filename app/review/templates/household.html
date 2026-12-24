@@ -41,12 +41,24 @@
       Any member can add another to a trip. Food, budget and mobility preferences, allergies
       included, count in that trip's plans only if the person added says yes.</p>
 
+    {% if i_wait %}
+    <p class="why"><b>You can't manage the household yet.</b> You were made a manager with only a
+      password, so whoever did it, or another manager, has to confirm it with their second step. If
+      nobody can, ask whoever runs the server.</p>
+    {% endif %}
     <ul aria-label="Members" style="list-style:none;margin:12px 0 0;padding:0">
       {% for p in members %}
       <li style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 0;border-bottom:1px solid var(--line)">
         <span style="flex:1 1 200px;overflow-wrap:anywhere"><strong>{{ p.name or p.username }}</strong>{% if p.name %}
           <span class="why">{{ p.username }}</span>{% endif %}{% if p.user_id == me_id %} (you){% endif %}
-          <span class="why">· {{ "manager" if p.manager else "member" }}</span></span>
+          <span class="why">· {{ ("manager, waiting to be confirmed" if p.waits else "manager") if p.manager else "member" }}</span></span>
+        {% if p.waits and p.user_id in to_answer and not read_only %}
+        <form method="post" action="/settings/household/members/{{ p.user_id }}/confirm" style="margin:0">
+          <button class="act tiny" type="submit" aria-label="{{ p.username }} is a manager">They're a manager</button></form>
+        <form method="post" action="/settings/household/members/{{ p.user_id }}/refuse" style="margin:0"
+              data-confirm="Make {{ p.username }} a member? They can't manage the household any more.">
+          <button class="act tiny danger" type="submit" aria-label="Make {{ p.username }} a member">Make member</button></form>
+        {% endif %}
         {% if manager and not p.manager and not read_only %}
         <form method="post" action="/settings/household/members/{{ p.user_id }}/manager" style="margin:0"
               data-confirm="Make {{ p.username }} a manager? They could then invite and remove people, and close the household. Only they could undo it.">
@@ -172,7 +184,7 @@
     {% if not read_only %}
     <h3 style="margin-top:28px">Leave</h3>
     <p class="why">Trips you are on, and shares made by hand, stay as they are. Nothing of yours is deleted.
-      {% if manager %}The only manager has to name another one first, or close the household.{% endif %}</p>
+      {% if is_manager %}The only manager has to name another one first, or close the household.{% endif %}</p>
     {% if manager and people %}
     <p class="why">People without a login stay with the household when you leave. When it closes, each
       goes to the manager who added them. You can take a copy of their name, homes, travel details,
@@ -197,10 +209,12 @@
             data-confirm="Leave the household? You would need a new invitation to come back.">
         <button class="act" type="submit">Leave household</button></form>
       {% endif %}
-      {% if manager %}
+      {% if is_manager %}
       <form method="post" action="/settings/household/step-down" style="margin:0"
             data-confirm="Stop being a manager? You stay in the household as a member.{% if people %} You can't open the profiles of its people without a login any more.{% endif %}">
         <button class="act" type="submit">Stop being a manager</button></form>
+      {% endif %}
+      {% if manager %}
       {% if people %}
       <button class="act danger" type="submit" form="hh-go" formaction="/settings/household/close"
               data-confirm="Close the household for everyone? This can't be undone. No trips or accounts are deleted. Each person without a login goes to the manager who added them.">Close household</button>

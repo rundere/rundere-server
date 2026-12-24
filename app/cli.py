@@ -24,6 +24,10 @@
                                                       # in 7 days. --dry-run: counts per table,
                                                       # changes nothing. --now: skip the 7 days.
                                                       # --cancel: clear a pending deletion
+    python -m app.cli household-manager <username> [--with <member>]
+                                                      # D-287: this person manages their household,
+                                                      # when nobody there can say so. --with: puts
+                                                      # someone in no household into that member's
     python -m app.cli oauth-client create <name> --redirect <uri> [--redirect <uri>…] [--confidential]
                                                       # pre-register an OAuth client (e.g. for
                                                       # claude.ai's advanced settings); prints
@@ -283,6 +287,23 @@ def _in_household(session, tid: int) -> bool:
     return True
 
 
+def _household_manager_cmd(session, args: list[str]) -> int:
+    """SPEC-17 §3.2: the way out when every manager of a household waits to be
+    confirmed and nobody is left who could."""
+    from app import households
+    from app.models import User
+    if len(args) not in (1, 3) or (len(args) == 3 and args[1] != "--with"):
+        print("usage: household-manager <username> [--with <someone in the household>]")
+        return 2
+    people = [session.query(User).filter_by(username=n).one_or_none() for n in args[::2]]
+    if None in people:
+        print("no such user")
+        return 1
+    problem = households.by_operator(session, people[0], people[1].id if len(people) > 1 else None)
+    print(problem or f"{people[0].username} manages their household")
+    return 1 if problem else 0
+
+
 def _delete_account_cmd(session, args: list[str]) -> int:
     """D-242 (SPEC-13 §3.6): the operator's way to delete an account, and the
     way out for an account whose owner can't sign in. Whoever has a shell on
@@ -459,6 +480,8 @@ def main(argv: list[str]) -> int:
             return _user_cmd(session, cmd, args)
         elif cmd == "delete-account":
             return _delete_account_cmd(session, args)
+        elif cmd == "household-manager":
+            return _household_manager_cmd(session, args)
         elif cmd == "oauth-client":
             return _oauth_client_cmd(session, args)
         elif cmd in ("demo-seed", "demo-roll"):

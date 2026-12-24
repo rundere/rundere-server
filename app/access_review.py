@@ -13,9 +13,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 
-from app.models import (Household, HouseholdMember, OAuthGrant, PersonalApiToken, Trip,
+from app import households, scope, support
+from app.models import (AccountEvent, Household, HouseholdMember, OAuthGrant, PersonalApiToken, Trip,
                         TripMember, TripTraveler, User, UserMfa)
 
 PATH = "/account/access"
@@ -25,9 +26,17 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+MANAGERS_CAN = ("can invite and remove people, approve logins, open and change the profiles of its "
+                "people without a login, add them to trips, and close it")
+
+
 def _trips(session, user) -> dict[str, Trip]:
-    # Only their own, also for an admin: narrower than `scope.trip_filter`.
-    return {t.id: t for t in session.query(Trip).filter(Trip.owner_id == user.id)}
+    # Their own, and for an admin those nobody owns, which admins answer for.
+    # Never one seen through support access: narrower than `scope.trip_filter`.
+    whose = Trip.owner_id == user.id
+    if scope.is_admin(user):
+        whose = or_(whose, Trip.owner_id.is_(None))
+    return {t.id: t for t in session.query(Trip).filter(whose)}
 
 
 def items(session, user) -> list[dict]:
@@ -39,7 +48,7 @@ def items(session, user) -> list[dict]:
 
     def add(kind, id_, title, about, at=None, **more):
         out.append({"key": f"{kind}:{id_}", "kind": kind, "title": title, "about": about,
-                    "at": at, "without": False, "paused": False, **more})
+                    "at": at, "without": False, "paused": False, "fixed": False, **more})
     by_name = sorted(trips.values(), key=lambda t: (t.name or "", t.id))
     for trip in by_name:
         for t, who in (session.query(TripTraveler, User)
@@ -75,11 +84,52 @@ def items(session, user) -> list[dict]:
                       OAuthGrant.expires_at > _now()).order_by(OAuthGrant.created_at)):
         add("app", g.id, oauth.client_name(session, g.client_id), "connected app: acts as you",
             g.created_at, without=not g.mfa)
+    _household_rows(session, user, add)
+    if scope.support_live(user):
+        until = support.until(user)
+        add("support", "on", "The server's admins", "can look at your trips and Inbox, "
+            + (f"until {until:%-d %b %Y, %H:%M} UTC" if until else "until you turn it off"),
+            session.query(func.max(AccountEvent.at)).filter(
+                AccountEvent.user_id == user.id, AccountEvent.action == "sharing_on").scalar())
     return out
 
 
+def _household_rows(session, user, add) -> None:
+    """For its managers, and whoever once made one: who else manages it, who was
+    asked to join, and what was done there lately. `fixed`: no Remove button, since
+    no manager takes another's place away (D-288)."""
+    me = session.get(HouseholdMember, user.id)
+    manages = me is not None and me.role == households.MANAGER
+    theirs = {m.user_id: m for m in households.to_answer(session, user)}
+    rows = {m.user_id: m for m in session.query(HouseholdMember).filter(
+        HouseholdMember.household_id == me.household_id, HouseholdMember.role == households.MANAGER,
+        HouseholdMember.user_id != user.id)} if manages else {}
+    rows.update(theirs)
+    names = dict(session.query(User.id, User.username).filter(User.id.in_(rows)).all())
+    homes = dict(session.query(Household.id, Household.name).all()) if rows else {}
+    for m in sorted(rows.values(), key=lambda m: names.get(m.user_id, "")):
+        waits = households.waits(session, m)
+        add("manager", m.user_id, names.get(m.user_id, ""),
+            f"manages the household “{homes.get(m.household_id, '')}”: "
+            + ("can do nothing there until you've looked" if waits else MANAGERS_CAN),
+            paused=waits, without=m.user_id in theirs, fixed=m.user_id not in theirs)
+    if not manages or households.waits(session, me):
+        return
+    for i in households.waiting(session, me.household_id):
+        add("invite", i.id, i.typed or "A one-time link",
+            "invited to join the household as a member", i.created_at)
+    for e in households.lately(session, me.household_id):
+        who = "you" if e["by_id"] == user.id else e["by"]
+        add("done", e["id"], e["name"],
+            (f"got a login for one of the household's people, approved by {who}: is on the trips "
+             "of its accounts that person is on" if e["login"] else
+             f"added to the household by {who}: its managers can open their homes, travel "
+             "details, packing and preferences"), e["at"], fixed=True)
+
+
 def household(session, user) -> dict | None:
-    """For information: being in a household opens no trip by itself (D-280)."""
+    """For information: being in a household opens no trip by itself (D-280). What
+    its managers can do is in `items`."""
     me = session.get(HouseholdMember, user.id)
     home = session.get(Household, me.household_id) if me is not None else None
     if home is None:
@@ -92,19 +142,44 @@ def household(session, user) -> dict | None:
 def seen(rows: list[dict]) -> str:
     """What was on the page, so that "This is all right" covers nothing else."""
     from app import authn
-    return authn.digest("access", sorted([r["key"], r["title"], r["paused"]] for r in rows))
+    return authn.digest("access", sorted([r["key"], r["title"], r["about"], r["paused"]] for r in rows))
 
 
-def due(session, user) -> bool:
-    """Is there something for this person to look at? Asked of everyone on Home."""
+def due(session, user, passed: bool = False) -> bool:
+    """Is there something for this person to look at? Asked of everyone on Home.
+    `passed`: their session began with a second step."""
     from app import trip_links
     if getattr(user, "id", None) is None:
         return False
     waiting = session.query(UserMfa.id).filter(
         UserMfa.user_id == user.id, UserMfa.confirmed_at.isnot(None), UserMfa.proven.is_(True),
         UserMfa.reviewed_at.is_(None)).first() is not None
-    return waiting or any(link.joined_at is not None and trip_links.paused(session, link, trip)
-                          for link, trip in trip_links.reviewable(session, user))
+    return (waiting or user.access_review == WAITING
+            or (passed and not user.access_review and _vouched(session, user)
+                and bool(items(session, user)))
+            or any(households.waits(session, m) for m in households.to_answer(session, user))
+            or any(link.joined_at is not None and trip_links.paused(session, link, trip)
+                   for link, trip in trip_links.reviewable(session, user)))
+
+
+WAITING, DONE = "waiting", "done"
+
+
+def _vouched(session, user) -> bool:
+    """Someone whose sign-in provider asks for the second step has none here to
+    set up, so nothing else would bring them to this page."""
+    return session.query(UserMfa.id).filter(UserMfa.user_id == user.id,
+                                            UserMfa.confirmed_at.isnot(None)).first() is None
+
+
+def first_vouched(session, user) -> bool:
+    """At a sign-in whose provider says a second step was used: is it the first,
+    with something to look at? The page is offered once; Home keeps its line."""
+    if user.access_review or not _vouched(session, user):
+        return False
+    user.access_review = WAITING if items(session, user) else DONE
+    session.commit()
+    return user.access_review == WAITING
 
 
 def step_proven(session, user) -> None:
@@ -115,6 +190,7 @@ def step_proven(session, user) -> None:
     if row is None or not row.proven or row.confirmed_at is None or row.reviewed_at is not None:
         return
     trip_links.step_proven(session, user)
+    households.step_proven(session, user)
     if not items(session, user):
         row.reviewed_at = _now()                    # nothing to ask about
     session.flush()
@@ -124,7 +200,7 @@ def remove(session, user, key: str) -> bool:
     """Take one thing away. False when it isn't this person's, or is gone."""
     from app import oauth, trip_links, trip_sharing
     from app.trips import who
-    if key not in {r["key"] for r in items(session, user)}:
+    if key not in {r["key"] for r in items(session, user) if not r["fixed"]}:
         return False
     kind, _, id_ = key.partition(":")
     if kind == "roster":
@@ -142,6 +218,12 @@ def remove(session, user, key: str) -> bool:
             if link.id == id_:
                 trip_links.remove(session, user, trip, id_)
                 break
+    elif kind == "manager":
+        households.refuse_manager(session, user, id_)
+    elif kind == "invite":
+        households.cancel_invite(session, user, id_)
+    elif kind == "support":
+        support.revoke(session, user)
     elif kind == "token":
         oauth.revoke_pat(session, user, id_)
     elif kind == "app":
@@ -160,6 +242,10 @@ def finish(session, user, *, shown: str, end_tokens: list[str]) -> bool:
         session.rollback()
         return False
     trip_links.keep(session, [r["key"].partition(":")[2] for r in rows if r["kind"] == "link"])
+    for r in rows:
+        if r["kind"] == "manager" and not r["fixed"]:
+            households.confirm_manager(session, user, r["key"].partition(":")[2])
+    user.access_review = DONE
     session.query(UserMfa).filter(UserMfa.user_id == user.id, UserMfa.proven.is_(True)).update(
         {UserMfa.reviewed_at: _now()}, synchronize_session=False)
     second_step.audit(session, user, "access_reviewed", user)

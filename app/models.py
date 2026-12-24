@@ -296,6 +296,9 @@ class User(Base):
     # sign-in that hadn't passed a second step. A thief with only the password
     # can do that too, so for 90 days it takes an admin's word before a setup
     # link goes there. NULL = no such change known.
+    # SPEC-17 §3.2: for someone whose provider vouches for the second step, whether
+    # they looked through what can reach their data. NULL: not asked yet.
+    access_review: Mapped[str | None] = mapped_column(String(8))    # waiting | done
     email_unproven_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Who may know the password besides its owner (D-211, SPEC-17 §4.2): NULL =
     # they chose it; "other" = someone else did, so they choose their own at the
@@ -1811,6 +1814,13 @@ class HouseholdMember(Base):
     # D-286: an account a manager made and looks after. Such an account never
     # becomes a manager by succession (§6).
     managed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # SPEC-17 §3.2 (D-287): whose word made them a manager, themself for who
+    # started the household, and how sure that is, as `TripLink.made_with`: "step"
+    # when that session had passed a proven second step or somebody confirmed it
+    # since, "paused" until somebody does, NULL for a password alone.
+    # `scope.acting_managers` reads both.
+    manager_by: Mapped[str | None] = mapped_column(String(36))
+    made_with: Mapped[str | None] = mapped_column(String(8))
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

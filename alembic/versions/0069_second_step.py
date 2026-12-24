@@ -12,6 +12,8 @@
   Nothing is known about earlier changes.
 - `trip_links.made_with` (§3.2): NULL, so made with only a password, for every
   link there is.
+- `household_members.manager_by`/`made_with` (§3.2): the same for managers, with
+  who made them read from the account log. `users.access_review`.
 - `users.password_chosen_by` (§4.2): "earlier" for every password whose owner
   the records can't show chose it. That limits what admins can do to the
   account; it changes nothing about signing in.
@@ -64,6 +66,25 @@ def _who_chose_the_passwords(bind) -> None:
         if uid in own and (uid not in other or own[uid] > other[uid]):
             continue
         bind.execute(users.update().where(users.c.id == uid).values(password_chosen_by="earlier"))
+
+
+def _who_made_the_managers(bind) -> None:
+    """From the account log: who started a household made themself its manager.
+    Unknown stays empty, which counts as a password alone."""
+    meta = sa.MetaData()
+    members = sa.Table("household_members", meta, autoload_with=bind)
+    events = sa.Table("account_events", meta, autoload_with=bind)
+    for (uid,) in bind.execute(sa.select(members.c.user_id)
+                               .where(members.c.role == "manager")).all():
+        last = bind.execute(sa.select(events.c.actor_id, events.c.action).where(
+            events.c.user_id == uid,
+            events.c.action.in_(("household_created", "household_manager_on")))
+            .order_by(events.c.at.desc()).limit(1)).first()
+        if last is None:
+            continue
+        # No actor: the server, when the last manager's account was deleted.
+        by = uid if last.action == "household_created" or last.actor_id is None else last.actor_id
+        bind.execute(members.update().where(members.c.user_id == uid).values(manager_by=by))
 
 
 def upgrade() -> None:
@@ -126,9 +147,18 @@ def upgrade() -> None:
                                                 server_default=default))
     if "made_with" not in {c["name"] for c in insp.get_columns("trip_links")}:
         op.add_column("trip_links", sa.Column("made_with", sa.String(8)))
+    if "access_review" not in columns:
+        op.add_column("users", sa.Column("access_review", sa.String(8)))
+    if "manager_by" not in {c["name"] for c in insp.get_columns("household_members")}:
+        op.add_column("household_members", sa.Column("manager_by", sa.String(36)))
+        op.add_column("household_members", sa.Column("made_with", sa.String(8)))
+        _who_made_the_managers(op.get_bind())
 
 
 def downgrade() -> None:
+    with op.batch_alter_table("household_members") as batch:
+        batch.drop_column("made_with")
+        batch.drop_column("manager_by")
     with op.batch_alter_table("trip_links") as batch:
         batch.drop_column("made_with")
     op.drop_table("mfa_recovery_codes")
@@ -137,5 +167,6 @@ def downgrade() -> None:
         with op.batch_alter_table(table) as batch:
             batch.drop_column(column)
     with op.batch_alter_table("users") as batch:
+        batch.drop_column("access_review")
         batch.drop_column("password_chosen_by")
         batch.drop_column("email_unproven_at")
