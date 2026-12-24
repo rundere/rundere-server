@@ -1348,6 +1348,37 @@ def test_too_slow(me, host, monkeypatch):
     assert _link(trip_id).last_error == "timeout"
 
 
+def test_leaving_many_slow_hosts_holds_up_nobody(monkeypatch):
+    """Goodbyes go one at a time, apart from what someone else sets off (D-293)."""
+    let_go, under_way, most, opened = threading.Event(), [], [], threading.Event()
+
+    def slow(host_url, credential):
+        under_way.append(credential)
+        most.append(len(under_way))
+        let_go.wait(10)
+        under_way.remove(credential)
+    monkeypatch.setattr(link_client, "leave", slow)
+    try:
+        linked_trips.say_goodbye([(f"https://h{i}.example.test", f"c{i}") for i in range(12)])
+        linked_trips._submit(opened.set)
+        assert opened.wait(5)
+        let_go.set()
+        until = time.monotonic() + 10
+        while len(most) < 12 and time.monotonic() < until:
+            time.sleep(0.02)
+        assert most == [1] * 12
+    finally:
+        let_go.set()
+        linked_trips.stop()
+        linked_trips._stop.clear()
+
+
+@pytest.mark.parametrize("unseen", ["\u00ad", "\u034f", "\u180e", "\u115f", "\u1160", "\u3164",
+                                    "\uffa0", "\u2028", "\u2029", "\u200b", "\u202e"])
+def test_a_name_has_nothing_unseen_in_it(unseen):
+    assert link_client._name(f"An{unseen}a", 50) == "Ana" and link_client._name(unseen * 3, 50) is None
+
+
 def test_too_slow_before_there_is_a_connection(me, host, monkeypatch):
     """The deadline covers looking the name up and every address behind it."""
     import socket

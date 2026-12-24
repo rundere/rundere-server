@@ -130,6 +130,7 @@ port. The host must be reachable from it.
     confirm a changed server, leave or close a notice (D-292). One that opens a linked trip
     gets the copy.
   - **Leaving** is on the web only. It deletes the copy at once and tells the host once.
+    Goodbyes go one at a time for the whole server, so they never hold up a join.
   - **Limits.** A trip names 5,000 people at most in all of its items together (§4). One
     person has two requests to other servers under way at a time. In 10 minutes they set off
     20 to an address they typed (looking at an invitation, joining), and 60 for trips they

@@ -324,6 +324,9 @@ _UNSEEN = dict.fromkeys([
     0x061C, 0x200E, 0x200F,                      # direction marks
     *range(0x202A, 0x202F), *range(0x2066, 0x2070),  # direction embeddings, old format codes
     0x200B, *range(0x2060, 0x2065), 0xFEFF,      # no width, invisible operators
+    0x00AD, 0x034F, 0x180E,                      # soft hyphen, joiners that show nothing
+    0x115F, 0x1160, 0x3164, 0xFFA0,              # Hangul fillers: a name of nothing
+    0x2028, 0x2029,                              # line ends that aren't "\n"
     *range(0xE0000, 0xE0080),                    # tags
     *range(0xE0100, 0xE01F0)])                   # the second set of variation selectors
 
