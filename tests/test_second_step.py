@@ -383,8 +383,9 @@ def test_what_began_without_one_stops_when_it_is_required_and_never_comes_back(m
     with SessionLocal() as s:
         assert {e.action for e in s.query(AccountEvent).filter_by(actor_id=boss)} >= {
             "mfa_required_on", "mfa_required_off"}
-    assert [m[0] for m in mail if m[1] == "Run·dere: sign-in security changed"] == [
-        "st-boss@example.test"] * 2
+    # Every admin is told each time; other files leave some too.
+    assert [m[0] for m in mail if m[1] == "Run·dere: sign-in security changed"
+            and m[0].startswith("st-")] == ["st-boss@example.test"] * 2
 
 
 def test_what_began_with_one_carries_on_and_passes_it_down():
