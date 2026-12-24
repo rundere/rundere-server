@@ -346,7 +346,8 @@ def _free_name(session: Session, person: TravelerIdentity, owner_id: str) -> str
     return name
 
 
-def _give(session: Session, person: TravelerIdentity, owner_id: str) -> None:
+def give(session: Session, person: TravelerIdentity, owner_id: str) -> None:
+    """The person is `owner_id`'s now, under a name that is free there."""
     if person.owner_id != owner_id:
         person.display_name = _free_name(session, person, owner_id)
         person.owner_id = owner_id
@@ -440,7 +441,7 @@ def _hand_back(session: Session, person: TravelerIdentity, by: str | None) -> No
     person.household_id = None
     if by is not None and session.query(User.id).filter(
             User.id == person.owner_id, scope.usable_account()).first() is None:
-        _give(session, person, by)
+        give(session, person, by)
 
 
 def _pass_on(session: Session, household_id: str, user_id: str) -> None:
@@ -452,7 +453,7 @@ def _pass_on(session: Session, household_id: str, user_id: str) -> None:
     for person in session.query(TravelerIdentity).filter(
             TravelerIdentity.household_id == household_id,
             TravelerIdentity.owner_id == user_id).all():
-        _give(session, person, heir.user_id)
+        give(session, person, heir.user_id)
 
 
 def _picked(session: Session, me: HouseholdMember, ids) -> list[TravelerIdentity]:
@@ -544,7 +545,7 @@ def approve_link(session: Session, user, traveler_id: int, user_id: str) -> None
         TripTraveler.trip_id.notin_(session.query(Trip.id).filter(Trip.owner_id.in_(inside)))
     ).update({"awaiting_owner": True}, synchronize_session=False)
     person.household_id = None
-    _give(session, person, user_id)       # D-265: a linked traveller is their account's
+    give(session, person, user_id)       # D-265: a linked traveller is their account's
     _drop_requests(session, person.id, askers)    # who else said they were them
     _log(session, user_id, user.id, "household_traveller_linked")
     session.commit()

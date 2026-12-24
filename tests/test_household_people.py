@@ -460,6 +460,29 @@ def test_deleting_the_account_that_added_them_keeps_them_for_the_household(w):
     assert row(mia) is None and row(leo) is None and stored(mia) == [0, 0, 0]
 
 
+def test_deleting_who_added_them_after_they_stepped_down(w):
+    mia = person(w)
+    fill(w, mia)
+    w.post("ana", "step-down")
+    _purge(w, "ana")
+    assert row(mia).owner_id == w.ids["ben"] and households_people(w, "ben") == [mia]
+    assert stored(mia) == [1, 1, 1]
+
+
+def test_what_was_entered_for_them_never_passes_to_someone_outside(w):
+    """The last of the household goes, and Mia is on Cam's trip: a name for him."""
+    mia = person(w)
+    fill(w, mia)
+    trip(w, "cam", mia, w.travellers["cam"])
+    w.create("cam", "Another family")
+    person(w, by="cam")                                       # he has a Mia of his own
+    w.post("ana", "close")
+    _purge(w, "ana")
+    left = row(mia)
+    assert left.owner_id == w.ids["cam"] and left.display_name == f"Mia {w.tag} (2)"
+    assert stored(mia) == [0, 0, 0] and left.nationality is None and left.notes is None
+
+
 # ------------------------------------------------------------------ a child gets a login
 def test_a_manager_answers_and_no_admin_hears_of_it(w, monkeypatch):
     from app import accounts_routes, notify
@@ -610,6 +633,31 @@ def test_a_booking_or_a_new_trip_doesnt_answer_for_the_owner(w):
             who_svc.add_to_roster(s, t, s.get(m.TravelerIdentity, mia))
         s.commit()
     assert not sees(w, "sam", new) and sees(w, "sam", mine)
+
+
+def test_nor_on_the_trip_of_someone_who_only_travels_with_them(w):
+    """Ada (no admin here) is on Cam's trip with Mia, where Mia is still a guest."""
+    mia = person(w)
+    with SessionLocal() as s:
+        dan = m.TravelerIdentity(display_name=f"Dan {w.tag}", kind="guest", owner_id=w.ids["ada"])
+        s.add(dan)
+        s.flush()
+        s.get(m.User, w.ids["ada"]).traveler_id = dan = dan.id
+        s.get(m.User, w.ids["ada"]).is_admin = False
+        s.commit()
+    coast = trip(w, "cam", mia, w.travellers["cam"], dan)
+    child_login(w, mia)
+
+    def joins():
+        new = trip(w, "ada", dan, name="Moor")
+        with SessionLocal() as s:
+            who_svc.add_to_roster(s, new, s.get(m.TravelerIdentity, mia))
+            s.commit()
+        return sees(w, "sam", new)
+    assert not joins()
+    w.client.post(f"/trips/{coast}/travelers/{mia}/let-in", headers=w.heads["cam"],
+                  data={"user_id": w.ids["sam"]})
+    assert joins()                                            # known as an account now
 
 
 def test_deleting_the_childs_account_leaves_a_guest_nobody_is_asked_about(w):

@@ -145,14 +145,20 @@ def add_to_roster(session: Session, trip_id: str, ident) -> bool:
 
 def _only_a_name(session: Session, trip_id: str, traveler_id: int) -> bool:
     """Does the owner of this trip still know the person only as a name (SPEC-16
-    §6)? True when the person waits for them on every trip of theirs they are on:
-    a booking that names the person, or picking them again, isn't agreeing to
-    their account."""
-    from app.models import Trip
-    owner = session.query(Trip.owner_id).filter(Trip.id == trip_id).scalar()
+    §6)? True when, on the trips the owner can see, the person's account waits
+    and is nowhere let in: a booking that names them, or picking them again,
+    isn't agreeing to their account."""
+    from app import scope
+    from app.models import Trip, User
+    owner_id = session.query(Trip.owner_id).filter(Trip.id == trip_id).scalar()
+    owner = session.get(User, owner_id) if owner_id else None
+    if owner is not None and owner.traveler_id == traveler_id:
+        return False
+    theirs = (scope.trip_filter(session, owner, support=False) if owner is not None
+              else Trip.owner_id.is_(None))
     waits = [w for (w,) in session.query(TripTraveler.awaiting_owner)
              .join(Trip, Trip.id == TripTraveler.trip_id)
-             .filter(Trip.owner_id == owner, TripTraveler.traveler_id == traveler_id)]
+             .filter(theirs, TripTraveler.traveler_id == traveler_id)]
     return bool(waits) and all(waits)
 
 

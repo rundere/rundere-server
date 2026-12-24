@@ -449,8 +449,11 @@ def _traveller(session: Session, tid: int | None, doomed_guests: set[int],
 def _owned_travellers(session: Session, uid: str, res: Result) -> None:
     """The people the leaver created (D-265). One that a surviving trip still
     lists passes to the owner of the earliest such trip (the backfill's rule,
-    migration 0062), or to nobody (admins only). One that nothing lists, and
-    no account is, was only the leaver's and goes, with its profiles."""
+    migration 0062), or to nobody (admins only), as a name: what the leaver
+    entered for them, such as a child's homes and allergies, isn't the next
+    owner's to read. One that nothing lists, and no account is, was only the
+    leaver's and goes, with its profiles."""
+    from app import households
     for row in (session.query(TravelerIdentity)
                 .filter(TravelerIdentity.owner_id == uid).all()):
         linked = session.query(User).filter(User.traveler_id == row.id,
@@ -461,7 +464,16 @@ def _owned_travellers(session: Session, uid: str, res: Result) -> None:
                     .filter(TripTraveler.traveler_id == row.id, Trip.owner_id.isnot(None),
                             Trip.owner_id != uid)
                     .order_by(Trip.created_at, Trip.id).first())
-            row.owner_id = heir[0] if heir else None
+            if heir:
+                households.give(session, row, heir[0])     # who may have a Mia already
+            else:
+                row.owner_id = None
+            if not linked:
+                for model in (HomeProfile, PackingProfile, DiscoveryProfile):
+                    _delete(session, res, model, model.traveler_id == row.id)
+                row.aliases = []
+                row.airtrail_user_id = None
+                row.nationality = row.base_currency = row.timezone = row.notes = None
             continue
         for model in (HomeProfile, PackingProfile, DiscoveryProfile):
             _delete(session, res, model, model.traveler_id == row.id)

@@ -240,8 +240,8 @@ shown to anyone outside it.
   - **Waiting for a trip's owner** is `trip_travelers.awaiting_owner`. Until the owner
     agrees, the account is not on that trip for any rule, list, count or export, and
     everyone else on it still sees a guest. Only whoever decides who sees the trip is
-    asked, and is shown the username. If they add the person to another of their trips
-    meanwhile, or a booking names them, that trip waits too. An ownerless trip waits for an admin.
+    asked, and is shown the username. If someone who knows the person only as that name
+    adds them to a trip of their own meanwhile, or a booking names them, that trip waits too. An ownerless trip waits for an admin.
 - **Bringing someone in.** A manager can add a new person, or a traveller without a login
   that they own (D-265). Never someone else's traveller, and never one with an account.
 

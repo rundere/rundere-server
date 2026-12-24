@@ -628,7 +628,9 @@ for admins. It is driven by the registry of §1.1, and these rules hold:
     and are linked to no account are deleted too.
   - *Since D-265 (5.1) a traveller has an owner (`owner_id`).* A guest the
     leaver owned that a surviving trip still lists passes to the owner of the
-    earliest such trip, or to nobody (admins only). One that nothing lists and
+    earliest such trip, or to nobody (admins only), as a name only: aliases, travel
+    details, homes and profiles the leaver entered are deleted (SPEC-16). "Name (2)" when
+    that owner has someone by the name. One that nothing lists and
     no other account is goes, with its profiles. A guest nobody owns and nobody
     put on a trip is left alone.
   - A kept guest name stays unique for its owner (D-265). If the same person
