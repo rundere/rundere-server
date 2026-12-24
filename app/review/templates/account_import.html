@@ -93,7 +93,8 @@
       {% else %}
         {% if p.known %}<div class="sub"><label><input type="checkbox" name="same-{{ loop.index0 }}" value="1"{% if p.same %} checked{% endif %}> <span>The same person as {{ p.known }} in my people</span></label></div>
         <p class="why">{% if p.came %}They came from here or were imported before. If you don't tick this, a trip you bring over that names them adds <b>another person</b> of this name.{% else %}If you don't tick this, <b>another person</b> of this name is added.{% endif %}</p>
-        {% elif p.gone %}<p class="why">Was here and isn't among your people any more. Added again only if a trip you bring over names them.</p>{% endif %}
+        {% elif p.gone %}<p class="why">Was here and isn't among your people any more. Added again only if a trip you bring over names them.</p>
+        {% elif p.namesake %}<p class="why">You already have someone else of this name. <b>Another person</b> of this name is added.</p>{% endif %}
         {% if p.in_household and offer.manager and not p.known and not p.gone %}<div class="sub"><label><input type="checkbox" name="household-{{ loop.index0 }}" value="1"> <span>Add to my household, so its other managers can look after them too</span></label></div>{% endif %}
       {% endif %}</li>
     {% endfor %}

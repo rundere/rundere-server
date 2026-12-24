@@ -435,9 +435,14 @@ if DEPS:
 
     def _hop(at, env, source, server, user, **ticked):
         """`source`'s archive into `user`'s account on `server`."""
-        data = _export(source, env)
+        data = _leave(at, env, source)
         at(server)
         return _import(user, data, **ticked)
+
+    def _leave(at, env, user):
+        """Their archive, made on the server they are on."""
+        at({"imx-ada": THERE, "imx-bea": HOSTED, "imx-cy": THIRD}[user.username])
+        return _export(user, env)
 
     def test_home_hosted_home_doubles_nothing_and_the_counts_match(env, sent, at):
         ada = _at_home(sent, at)
@@ -492,7 +497,7 @@ if DEPS:
             entry = s.query(m.JournalEntry).filter_by(owner_id=bea.id, trip_id=trip.id).first()
             entry.body = "Rewritten there"
         _sql(change)
-        data, before, mine = _export(bea, env), _counts(), _trip(ada)
+        data, before, mine = _leave(at, env, bea), _counts(), _trip(ada)
         at(THERE)
         c = _web(ada)
         _, page, form = _offer(c, data)
@@ -637,6 +642,22 @@ if DEPS:
         _, page, form = _offer(c, data)
         assert "a trip you bring over that names them adds <b>another person</b>" in page
         assert not [k for k in form if k.startswith("same-")]
+
+    def test_someone_they_only_have_there_is_told_apart_from_a_namesake(env, sent, at):
+        ada = _at_home(sent, at)
+        bea = _user("bea")
+        _sql(lambda s: s.add(m.TravelerIdentity(display_name="Wren Vale", owner_id=bea.id,
+                                                kind="guest", generic=False)))
+        _hop(at, env, ada, HOSTED, bea)
+        people, data = _counts()["traveler_identities"], _leave(at, env, bea)
+        at(THERE)
+        c = _web(ada)
+        _, page, form = _offer(c, data)
+        assert "The same person as Wren Vale in my people" in page
+        assert "You already have someone else of this name. <b>Another person</b>" in page
+        _import(ada, data, c)
+        _import(ada, data, c)
+        assert _counts()["traveler_identities"] == people + 1
 
     # ------------------------------------------------------------------ someone else's rows
     def test_an_archive_that_claims_someone_elses_ids_reaches_none_of_them(env, sent):

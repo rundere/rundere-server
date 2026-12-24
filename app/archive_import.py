@@ -219,6 +219,7 @@ class Match:
     came: bool = False                   # they are here, or were
     gone: bool = False                   # they were
     ours: bool = False                   # `row` is where the archive's one came from
+    namesake: bool = False               # someone else of theirs has this name
 
 
 def match_people(session: Session, user: User, plan: dict, here: Here) -> list[Match]:
@@ -267,6 +268,7 @@ def match_people(session: Session, user: User, plan: dict, here: Here) -> list[M
         if m.local is None and m.row is None and person is not None and person.id not in used:
             m.row = person
             used.add(person.id)
+        m.namesake = m.local is None and m.row is None and p["name"].casefold() in names
         m.gone = m.came and m.local is None and m.row is None
     return out
 
@@ -373,7 +375,7 @@ def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
             values.append({"key": key, "label": label, "mine": a, "theirs": b, "has": not empty,
                            "use": empty and not came})
     people = [{**p, "local": m.local is not None, "known": m.row and m.row.display_name,
-               "same": m.sure, "came": m.came, "gone": m.gone}
+               "same": m.sure, "came": m.came, "gone": m.gone, "namesake": m.namesake}
               for p, m in zip(plan["people"], match_people(session, user, plan, here))]
     kinds = {}
     for kind, ids in plan["ids"].items():
