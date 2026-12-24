@@ -420,6 +420,48 @@ def test_signed_out_and_from_another_site(me, host):
     assert r.status_code == 403 and not host.asked
 
 
+def test_a_connected_assistant_joins_leaves_and_asks_nothing(me, host, monkeypatch):
+    """D-292: it may have read somebody's words that say to. An API token the person made
+    for their own scripts may."""
+    from app import oauth
+    trip_id = _join(me, host)
+    _set(trip_id, state="refused")
+    monkeypatch.setattr(settings, "public_base_url", "https://testserver")
+    with SessionLocal() as s:
+        ben = s.get(m.User, me.id)
+        agent, _ = oauth.register_client(s, name="Agent Example",
+                                         redirect_uris=["https://agent.example.test/cb"])
+        grant = m.OAuthGrant(client_id=agent.id, user_id=ben.id, token_version=ben.token_version,
+                             expires_at=datetime.now(timezone.utc) + timedelta(days=1))
+        s.add(grant)
+        s.commit()
+        tokens = [oauth.issue_access(ben, grant, f"https://testserver{path}")
+                  for path in ("", "/mcp")]
+        own = oauth.create_pat(s, ben, "script")[1]
+    host.asked.clear()
+    try:
+        for token in tokens:
+            head = {"authorization": f"Bearer {token}"}
+            for path, data in (
+                    ("/trips/join/preview", {"invitation": host.invitation("n" * 43)}),
+                    ("/trips/join", {"invitation": host.invitation("n" * 43)}),
+                    (f"/trips/{trip_id}/linked/refresh", {"again": "true"}),
+                    (f"/trips/{trip_id}/linked/confirm", {"server_id": "x"}),
+                    (f"/trips/linked/{_link(trip_id).id}/dismiss", {}),
+                    (f"/trips/{trip_id}/leave", {})):
+                r = client.post(path, data=data, headers=head)
+                assert r.status_code in (401, 403), (path, r.status_code)
+        assert not host.asked and _link(trip_id)
+        r = client.post(f"/trips/{trip_id}/leave", headers={"authorization": f"Bearer {own}"})
+        assert r.status_code == 303 and _link(trip_id) is None
+    finally:
+        with SessionLocal() as s:
+            s.query(m.OAuthGrant).filter_by(user_id=me.id).delete()
+            s.query(m.PersonalApiToken).filter_by(user_id=me.id).delete()
+            s.query(m.OAuthClient).filter_by(name="Agent Example").delete()
+            s.commit()
+
+
 def test_joining_says_nothing_about_preferences(me, host):
     """D-289: their profile counts on a trip after their yes. On a copy there is nothing
     to plan, so there is no yes, no question, and nobody listed as missing."""

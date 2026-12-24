@@ -126,6 +126,9 @@ port. The host must be reachable from it.
   - **The host learns** the person's name as a traveller, this server's id and its address,
     never the username.
   - **A server id already known at another address** is refused. Leave the old link first.
+  - **A connected assistant or third-party app** can't look at an invitation, join, refresh,
+    confirm a changed server, leave or close a notice (D-292). One that opens a linked trip
+    gets the copy.
   - **Leaving** is on the web only. It deletes the copy at once and tells the host once.
 
 ## 3. Invitations
