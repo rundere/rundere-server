@@ -38,7 +38,7 @@ from app.db import SessionLocal
 from app.models import User
 
 COOKIE = "rundere_confirm"
-_PATHS = ("/account", "/users")    # where the browser sends the cookie
+_PATHS = ("/account", "/users", "/trips/import")    # where the browser sends the cookie
 TTL = 600                          # 10 minutes (SPEC-13 §3.2); there is no setting
 _AUTH_TIME_SKEW = 60               # clock drift allowed against the provider's auth_time
 PASSWORD, SSO, PROXY = "password", "sso", "proxy"
@@ -87,7 +87,8 @@ def grant(response, user) -> None:
     token = authn.jwt_encode({"typ": "confirm", "sub": user.id, "ver": user.token_version,
                               "iat": now, "exp": now + TTL})
     # Sent only where it is needed: the Account pages, and the admin's Users
-    # page, where deleting another account needs it too (SPEC-13 §3.6).
+    # page, where deleting another account needs it too (SPEC-13 §3.6), and
+    # importing a trip file (§7.7).
     for path in _PATHS:
         response.set_cookie(COOKIE, token, max_age=TTL, httponly=True,
                             secure=settings.auth_cookie_secure, samesite="lax", path=path)
@@ -108,11 +109,12 @@ def is_fresh(request, user) -> bool:
 
 
 # The only pages a confirmation leads back to.
-_DESTINATIONS = ("/account", "/account/export", "/account/delete", "/users")
+_DESTINATIONS = ("/account", "/account/export", "/account/delete", "/users",
+                 "/trips/import")
 
 
 def safe_next(nxt: str | None) -> str:
-    """Where to go after confirming: one of our own Account pages, by name.
+    """Where to go after confirming: one of our own pages, by name.
     The value returned is always one of the constants above, never the text
     that came in, so nothing a request carries can steer a redirect."""
     wanted = (nxt or "").strip()
@@ -148,7 +150,10 @@ def _sso_available(request) -> bool:
 def _page(request: Request, user, nxt: str, error: str = "", status: int = 200):
     how = method(user)
     return templates.TemplateResponse(request, "confirm.html", {
-        "u": user, "next": safe_next(nxt), "how": how, "error": error,
+        "u": user, "next": safe_next(nxt),
+        # The import page asks for this again, so Cancel there leads past it.
+        "back": "/trips" if safe_next(nxt) == "/trips/import" else safe_next(nxt),
+        "how": how, "error": error,
         "sso_available": how != SSO or _sso_available(request),
         "sso_name": settings.oidc_display_name, "minutes": TTL // 60}, status_code=status)
 

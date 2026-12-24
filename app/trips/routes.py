@@ -483,6 +483,7 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
         # No edit controls: a viewer, or anyone on a demo server (D-198), where
         # can_edit_trip is always false but every tab still shows.
         "read_only": not scope.can_edit_trip(session, user, trip),
+        "can_make_file": user is not None and my_role == "owner",      # D-276
         "trip": {
             "id": trip.id, "name": trip.name,
             "start_display": fmt_date(trip.start_date) or "—",
@@ -539,23 +540,25 @@ def _timeline_context(session: Session, trip: Trip, user) -> dict:
     }
 
 
+def _trip_days(trip: Trip) -> list[date]:
+    """The trip's days in order, first 120 at most; none without both dates.
+    Counted out from the start, so a trip ending on the last day there is
+    (9999-12-31) never steps past it."""
+    from datetime import timedelta
+    try:
+        start, end = date.fromisoformat(trip.start_date), date.fromisoformat(trip.end_date)
+    except (TypeError, ValueError):
+        return []
+    return [start + timedelta(days=n) for n in range(min((end - start).days + 1, 120))]
+
+
 def _with_empty_days(trip: Trip, day_groups: list[dict]) -> list[dict]:
     """The trip's days with nothing on them yet, as empty groups in date order,
     so an item can be dragged onto an empty day (§16.3: it lands at the day
     start). Only for the people who can drag; nobody else needs them."""
-    from datetime import timedelta
-    try:
-        d, end = date.fromisoformat(trip.start_date), date.fromisoformat(trip.end_date)
-    except (TypeError, ValueError):
-        return day_groups
     have = {g["day"] for g in day_groups}
-    empty = []
-    while d <= end and len(empty) < 120:
-        k = d.isoformat()
-        if k not in have:
-            empty.append({"label": fmt_date(k), "day": k, "key": k, "activities": [],
-                          "empty": True})
-        d += timedelta(days=1)
+    empty = [{"label": fmt_date(k), "day": k, "key": k, "activities": [], "empty": True}
+             for k in (d.isoformat() for d in _trip_days(trip)) if k not in have]
     if not empty:
         return day_groups
     dated = sorted([g for g in day_groups if g["day"]] + empty, key=lambda g: g["day"])
@@ -898,6 +901,8 @@ def decline_share_request(request_id: str, request: Request,
 def index(request: Request, q: str = "", status: str = "upcoming", support: bool = False,
           session: Session = Depends(get_session)):
     ctx = {"request": request,
+           # D-276: accounts only, like every page that takes in a file of data.
+           "can_import": getattr(scope.user_of(request), "id", None) is not None,
            "share_requests": share_requests(session, scope.user_of(request)),
            **_list_context(session, q, status, scope.user_of(request), support)}
     return templates.TemplateResponse(request, "list.html", ctx)
@@ -991,9 +996,13 @@ def timeline_pdf(trip_id: str, request: Request, download: bool = False,
         return HTMLResponse("<p class='bp-empty'>That trip no longer exists.</p>",
                             status_code=404)
     from app.trips import pdf
-    return pdf.pdf_response(session, trip, download=download,
-                            sections=pdf.sections_from_query(request.query_params),
-                            user=scope.user_of(request))
+    try:
+        return pdf.pdf_response(session, trip, download=download,
+                                sections=pdf.sections_from_query(request.query_params),
+                                user=scope.user_of(request))
+    except pdf.Busy:
+        return HTMLResponse(f"<p class='bp-empty'>{pdf.BUSY}</p>", status_code=503,
+                            headers={"Retry-After": str(pdf.RETRY_SECONDS)})
 
 
 @router.post("/{trip_id}/share", response_class=HTMLResponse)
@@ -4171,15 +4180,7 @@ def _lock_snapshot(a: TripActivity) -> dict:
 def _day_choices(session: Session, trip: Trip, user) -> list[dict]:
     """Move to…'s days: the trip's date range, plus any day an item already
     sits on outside it."""
-    from datetime import timedelta
-    days: set[str] = set()
-    try:
-        d, end = date.fromisoformat(trip.start_date), date.fromisoformat(trip.end_date)
-        while d <= end and len(days) < 120:
-            days.add(d.isoformat())
-            d += timedelta(days=1)
-    except (TypeError, ValueError):
-        pass
+    days = {d.isoformat() for d in _trip_days(trip)}
     for a in scope.visible_activities(session, user, trip):
         s = proposals.shown_start(a)[:10]
         if proposals.is_day(s):
@@ -4377,7 +4378,6 @@ def _hour_label(h: int) -> str:
 
 
 def _day_view_context(session: Session, trip: Trip, user, day: str) -> dict:
-    from datetime import timedelta
     from app.trips import dayview
     sees = scope.sees_proposals(session, user, trip)
     can_edit = scope.can_edit_trip(session, user, trip)
@@ -4387,14 +4387,7 @@ def _day_view_context(session: Session, trip: Trip, user, day: str) -> dict:
     names = _roster_names(session, trip.id)
     tags = who.activity_map(session, [a.id for a in acts]) if len(names) > 1 else {}
     people = _proposer_names(session, acts) if sees else {}
-    days: set[str] = {day}
-    try:
-        d, last = date.fromisoformat(trip.start_date), date.fromisoformat(trip.end_date)
-        while d <= last and len(days) < 120:
-            days.add(d.isoformat())
-            d += timedelta(days=1)
-    except (TypeError, ValueError):
-        pass
+    days = {day, *(d.isoformat() for d in _trip_days(trip))}
     items = []
     for a in acts:
         if sees and proposals.has_proposal(a):
