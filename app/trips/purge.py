@@ -39,9 +39,11 @@ def purge_trip(session: Session, trip, *, link_id: str | None = None) -> None:
     from app import trip_links
     trip_links.lock(session, tid)               # or an invitation could slip in after this
     trip_links.end(session, TripLink.trip_id == tid)
-    if scope.is_linked(trip):
+    if scope.is_linked(trip):                   # its people never wait for anybody
         from app import linked_trips
         linked_trips.forget_copy(session, trip, link_id)
+    else:
+        who.trip_going(session, tid)
     who.clear_activities(session, [a.id for a in session.query(TripActivity.id)
                                    .filter(TripActivity.trip_id == tid).all()])
     for model in (TripActivity, TripTraveler, TripMember, TripShareRequest,

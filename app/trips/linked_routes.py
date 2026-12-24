@@ -21,11 +21,13 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy.orm import Session
 
-from app import db, linked_trips, scope
+from app import authn, db, linked_trips, scope
 from app.db import get_session
 from app.trips.routes import _refresh, fmt_date, templates
 
-router = APIRouter(prefix="/trips")
+# Which server a person trusts, and what goes to it, is theirs to say (D-292): no address
+# here is for a connected assistant. One that opens a trip by the API or MCP gets the copy.
+router = APIRouter(prefix="/trips", dependencies=[Depends(authn.refuse_connected_apps)])
 
 # Not `Referrer-Policy: no-referrer`: browsers then send `Origin: null` with the form, which
 # the cross-site check refuses (app/main.py). An address after the "#" is in no referrer.
@@ -98,8 +100,13 @@ def refresh(trip_id: str, request: Request, again: bool = Form(False)) -> Respon
         page, link = f"/trips/{trip.id}", linked_trips.of(session, trip)
         ask = link is not None and (again or linked_trips.stale(link))
         link_id = link.id if link is not None else None
-    came = linked_trips.refresh(db.SessionLocal, link_id, again=again) if ask else "same"
-    if request.headers.get("hx-request") is None:
+    form = request.headers.get("hx-request") is None
+    try:
+        came = (linked_trips.refresh_for(db.SessionLocal, scope.user_of(request).id, link_id,
+                                         again=again) if ask else "same")
+    except linked_trips.Refused as why:
+        return _page(request, 429, error=str(why)) if form else Response(status_code=204)
+    if form:
         return RedirectResponse("/trips" if came == "ended" else page,
                                 status_code=303)
     if came == "ended":

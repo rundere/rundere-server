@@ -636,7 +636,20 @@ def set_user_email(session, user: User, email: str | None) -> str | None:
     return None
 
 
-class PlaceholderGuest(ValueError):
+class NotLinkable(ValueError):
+    """An admin can't link an account to this traveller. Says why."""
+
+
+class InHousehold(NotLinkable):
+    """A person without a login in a household: only its managers link an account
+    to them (SPEC-16 §6). Says what it says of a traveller who isn't there, because
+    who is in a household isn't an admin's to know. The same for a name that came
+    with somebody's linked trip (SPEC-14 §6.1), which nobody can link."""
+    def __init__(self):
+        super().__init__("That traveller can't be linked here.")
+
+
+class PlaceholderGuest(NotLinkable):
     """The traveller is a trip's placeholder guest (D-100). D-249: promote them
     on Manage travellers first; an account never links to one."""
     def __init__(self, name: str):
@@ -650,14 +663,22 @@ class TravellerTaken(ValueError):
     """The traveller already has an account (D-117), or is gone."""
 
 
-def _claim_traveller(session, traveler_id: int, user_id: str | None = None) -> None:
+def _claim_traveller(session, traveler_id: int, user_id: str | None = None,
+                     household_id: str | None = None) -> None:
     """Hold this traveller for an account until the caller commits, or raise
     TravellerTaken. Accounts and travellers are one to one (D-117, D-250). The
     write comes first and the look after it: a second link waits for the first
-    to commit (Postgres on the row, SQLite on its one writer), then sees it."""
+    to commit (Postgres on the row, SQLite on its one writer), then sees it.
+
+    `household_id`: the household whose manager is linking. Anyone else gets
+    InHousehold for a person in one, brought in this moment included (SPEC-16 §6)."""
     if not session.query(TravelerIdentity).filter(TravelerIdentity.id == traveler_id).update(
             {"kind": TravelerIdentity.kind}, synchronize_session=False):
         raise TravellerTaken("That traveller no longer exists.")
+    home, link = session.query(TravelerIdentity.household_id, TravelerIdentity.link_id).filter(
+        TravelerIdentity.id == traveler_id).one()
+    if home != household_id or link is not None:       # or a linked trip's (SPEC-14 §6.1)
+        raise InHousehold
     q = session.query(User.username).filter(User.traveler_id == traveler_id)
     if user_id is not None:
         q = q.filter(User.id != user_id)
@@ -668,18 +689,20 @@ def _claim_traveller(session, traveler_id: int, user_id: str | None = None) -> N
 
 
 def link_traveller(session, user: User, traveler_id: int | None, *,
-                   only_unlinked: bool = False) -> None:
+                   only_unlinked: bool = False, household_id: str | None = None) -> None:
     """Make an existing account this traveller, or nobody (None): the one way to
     do it (create_user is the other, for a new account). Raises TravellerTaken
     when another account has the traveller, and with `only_unlinked` when this
     account got one meanwhile; then roll back. Linking it to the traveller it
-    already has changes nothing, so a pair from before 5.3 stays. Caller commits."""
+    already has changes nothing, so a pair from before 5.3 stays. Raises InHousehold
+    for a person in a household, unless `household_id` says its manager is asking.
+    Caller commits."""
     from app.trips import who
     # The account first, then the traveller: the purge takes them in that order.
     session.query(User.id).filter(User.id == user.id).with_for_update().all()
     session.refresh(user, ["traveler_id"])
     if traveler_id is not None and traveler_id != user.traveler_id:
-        _claim_traveller(session, traveler_id, user.id)
+        _claim_traveller(session, traveler_id, user.id, household_id)
         session.refresh(user, ["traveler_id"])          # SQLite: now the only writer
     before = user.traveler_id
     if only_unlinked and before is not None:
@@ -703,12 +726,17 @@ def resolve_traveler(session, *, traveler_id: str | int | None,
 
     A placeholder guest (D-100) is never linked, by name or by id: it raises
     PlaceholderGuest. D-249: an admin promotes them on Manage travellers
-    (untick Placeholder guest), then links the account on the Users page."""
+    (untick Placeholder guest), then links the account on the Users page.
+
+    Nor is a household's person without a login (SPEC-16 §6): by id it raises
+    InHousehold, and their name counts as free, whoever types it."""
     if new_name and new_name.strip():
         name = new_name.strip()
         from app import scope
-        existing = session.query(TravelerIdentity).filter(
-            scope.own_people(), func.lower(TravelerIdentity.display_name) == name.lower()).first()
+        same = session.query(TravelerIdentity).filter(
+            scope.own_people(), func.lower(TravelerIdentity.display_name) == name.lower(),
+            TravelerIdentity.household_id.is_(None))
+        existing = same.order_by(TravelerIdentity.id).first()
         if existing is not None:
             if not reuse_existing:
                 raise ValueError("a traveller with that name already exists")
@@ -723,8 +751,9 @@ def resolve_traveler(session, *, traveler_id: str | int | None,
     if traveler_id in (None, "", "none"):
         return None
     picked = session.get(TravelerIdentity, int(traveler_id))
-    if picked is not None and picked.link_id is not None:
-        return None                      # a name on somebody's linked trip (SPEC-14 §6.1)
+    # One answer for all three. link_id: a name on somebody's linked trip (SPEC-14 §6.1).
+    if picked is None or picked.household_id is not None or picked.link_id is not None:
+        raise InHousehold
     if picked is not None and picked.generic:
         raise PlaceholderGuest(picked.display_name)
     return int(traveler_id)

@@ -292,6 +292,18 @@ if DEPS:
         # the callback follows the host the user came in on
         assert q["redirect_uri"] == [f"https://{_PUBLIC}/oidc/callback"]
 
+    def test_an_invitation_survives_sso_and_stays_from_the_provider(monkeypatch):
+        """SPEC-14 §3: it is after the "#", which a browser adds to every redirect that has
+        none of its own. So the way there isn't one unbroken row of redirects."""
+        _per_host(monkeypatch)
+        c = TestClient(app, base_url=f"https://{_PUBLIC}", follow_redirects=False)
+        r = c.get("/login?next=/trips/join")
+        assert r.status_code == 200 and "login_keep.js" in r.text
+        assert 'name="next" value="/trips/join"' in r.text and 'name="password"' not in r.text
+        assert "/oidc/login?next=/trips/join" in r.text
+        r = c.get("/oidc/login?next=/trips/join")
+        assert r.status_code == 303 and r.headers["location"].endswith("#")
+
     def test_callback_ignores_the_host_headers_port_and_case(monkeypatch):
         """YONDER-234: `Host: name:443` passes the hostname allowlist, but the
         redirect_uri must still be the registered one (no ":443"), and the token

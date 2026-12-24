@@ -8,7 +8,7 @@ module has rebuilt it:
   unless an admin allows that host (`TX_INTEGRATION_ALLOWED_HOSTS`). No answer can name
   another address to ask.
 - **How much and how long**: the size is counted while reading and one deadline covers
-  the whole exchange, so an endless or a very slow answer ends. Nothing is parsed before
+  the whole exchange, looking up the name and connecting included, so an endless or a very slow answer ends. Nothing is parsed before
   it is complete.
 - **What is kept**: `clean` builds a new document from the fields it knows. Unknown ones
   are dropped at any depth, then the rest must fit schemas/link/v1.
@@ -31,12 +31,12 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from app import archive_read, link_payload, netpolicy
-from app.trip_links import MAX_ITEMS, SECRET
+from app.trip_links import MAX_ITEMS, MAX_TAGS, SECRET
 from app.trip_outgoing import (FIELDS, MAX_LINE, MAX_LINES, MAX_STOPS, OTHER_LINK, TEXT_MAX,
                                TIMES, _HTTP, day, decode_road, moment, year_ok)
 
 READ_TIMEOUT = 10                        # one read, in seconds
-DEADLINE = 20                            # everything, from connecting to the last byte
+DEADLINE = 20                            # everything, from the look-up to the last byte
 MAX_SMALL = 64 * 1024                    # any answer but the trip itself
 MAX_AT_ONCE = 6                          # exchanges in progress, on the whole server
 RETRY_MIN, RETRY_MAX = 60, 24 * 3600
@@ -313,10 +313,19 @@ def leave(host_url: str, credential: str) -> None:
 
 
 # --------------------------------------------------------------------------- what is kept
-# Characters that would hide or reorder what is around them, on a page and in an
-# agent's reading alike. Joiners stay: emoji and several scripts need them.
-_UNSEEN = dict.fromkeys([*range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200B, 0x2060,
-                         0xFEFF, *range(0xE0000, 0xE0080)])
+# Characters that hide or reorder what is around them, or carry words nobody sees, on a
+# page and in an agent's reading alike. What stays, because writing needs it: the joiners
+# U+200C and U+200D (Persian, several Indian scripts, emoji of more than one part) and the
+# variation selectors U+FE00 to U+FE0F (colour emoji, Mongolian, maths). What goes costs
+# little: a rare form of a Chinese or Japanese character shows as its usual one, the flags
+# of England, Scotland and Wales as a black flag, and a line of mixed directions falls back
+# to the order its letters give it.
+_UNSEEN = dict.fromkeys([
+    0x061C, 0x200E, 0x200F,                      # direction marks
+    *range(0x202A, 0x202F), *range(0x2066, 0x2070),  # direction embeddings, old format codes
+    0x200B, *range(0x2060, 0x2065), 0xFEFF,      # no width, invisible operators
+    *range(0xE0000, 0xE0080),                    # tags
+    *range(0xE0100, 0xE01F0)])                   # the second set of variation selectors
 
 
 def _text(value, limit: int, *, lines: bool = False) -> str | None:
@@ -507,14 +516,17 @@ def clean(sent: dict) -> dict:
         you = you or mine
         out["people"].append({"ref": ref, "name": _name(p.get("name"), 128) or "Traveller",
                               "is_you": mine})
-    pins, seen = _Pins(), set()
+    pins, seen, tags = _Pins(), set(), 0
     for item in _list(sent.get("timeline"), MAX_ITEMS):
         ref, kind = _match(_REF, _dict(item).get("ref")), item.get("type")
         if ref in seen or not isinstance(kind, str) or kind not in FIELDS:
             continue
         seen.add(ref)
-        tagged = [r for r in _list(item.get("for", []), link_payload.MAX_PEOPLE)
-                  if isinstance(r, str) and r in people]
+        sent_for = _list(item.get("for", []), link_payload.MAX_PEOPLE)
+        tags += len(sent_for)
+        if tags > MAX_TAGS:                      # each is a row to write (§4)
+            raise HostError(TOO_LARGE)
+        tagged = [r for r in sent_for if isinstance(r, str) and r in people]
         out["timeline"].append({
             "ref": ref, "type": kind, "cancelled": item.get("cancelled") is True,
             "cancel_reason": _name(item.get("cancel_reason"), 300),

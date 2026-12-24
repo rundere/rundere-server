@@ -24,11 +24,13 @@ import secrets
 import threading
 import time
 import uuid
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from typing import NoReturn
 
-from sqlalchemy import insert, or_
+from sqlalchemy import insert, or_, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -55,13 +57,23 @@ OVER_DAYS, SOON_DAYS = 30, 7
 NOTICE_DAYS = 30                         # how long the news that a trip ended waits
 JOIN_DAYS = 8                            # an invitation's 7 days, and one to be sure
 
-# Every one of these makes this server ask another for something, at an address the
-# person typed.
+# How often one person makes this server ask another (D-293): at an address they typed
+# (looking at an invitation, joining), and apart from that for trips they already joined
+# (opening an old copy, "Try again"). So an app that opens trips never blocks Join.
 ask_limiter = RateLimiter(20, 10 * 60)
+refresh_limiter = RateLimiter(60, 10 * 60)
+edit_limiter = RateLimiter(120, 10 * 60)  # changes sent to a joined trip's host (§9)
+PER_PERSON = 2                           # of link_client.MAX_AT_ONCE, the background included
+_asking: dict[str, int] = {}
+_asking_lock = threading.Lock()
 
 
 class Refused(Exception):
     """Told to the person."""
+
+
+class _NoTurn(Refused):
+    """Two of theirs are under way."""
 
 
 class AlreadyJoined(Exception):
@@ -87,6 +99,30 @@ def joining() -> bool:
     nobody's, and without a secrets key a credential could only be stored in the open."""
     return bool(settings.links_join and settings.auth_required and not demo.enabled()
                 and secretbox.available())
+
+
+def _count(limiter: RateLimiter, user_id: str) -> None:
+    """One more request this person caused, or Refused."""
+    with _asking_lock:                   # the limiter alone would miss some of two at once
+        allowed = limiter.allow(user_id)
+    if not allowed:
+        raise Refused(TOO_MANY)
+
+
+@contextmanager
+def _turn(user_id: str):
+    """One of the two places a person has, so that nobody's slow hosts take every place."""
+    with _asking_lock:
+        if _asking.get(user_id, 0) >= PER_PERSON:
+            raise _NoTurn(BUSY_HERE)
+        _asking[user_id] = _asking.get(user_id, 0) + 1
+    try:
+        yield
+    finally:
+        with _asking_lock:
+            _asking[user_id] -= 1
+            if not _asking[user_id]:
+                del _asking[user_id]
 
 
 def _event(session: Session, link: LinkedTrip, action: str) -> None:
@@ -197,10 +233,10 @@ def _failed(session: Session, link_id: str, token: str, ex: HostError) -> str:
         # Asking on would only tell the host's log that we're here. The copy stays, and
         # so does the credential: the answer may be a proxy's in front of the host, and
         # the person can try again.
-        if link.state != JOINING:
+        if link.state not in (JOINING, REFUSED):
             link.state = REFUSED
+            _event(session, link, "link_refused")
         link.next_at = None
-        _event(session, link, "link_refused")
         session.commit()
         return "refused"
     link.failures += 1
@@ -301,7 +337,7 @@ def _people(session: Session, link: LinkedTrip, trip: Trip, sent: list[dict]) ->
             Origin.server_id == link.host_server_id, Origin.kind == "person",
             Origin.origin_id.in_([p["ref"] for p in sent if p["ref"] not in known])).first():
         raise HostError(link_client.BAD_ANSWER)
-    out, roles, link.you = {}, {}, None
+    out, roles, new, link.you = {}, {}, [], None
     for p in sent:
         if p["is_you"] and mine is not None:
             out[p["ref"]], link.you = mine.id, p["ref"]
@@ -311,12 +347,16 @@ def _people(session: Session, link: LinkedTrip, trip: Trip, sent: list[dict]) ->
         if row is None:
             row = TravelerIdentity(display_name=p["name"], kind="guest", generic=True,
                                    owner_id=link.user_id, link_id=link.id)
-            session.add(row)
-            session.flush()
-            session.add(_origin(link, "person", p["ref"], row.id))
-        else:
-            _set(row, display_name=p["name"])
+            new.append((p["ref"], row))
+            continue
+        _set(row, display_name=p["name"])
         out[p["ref"]] = row.id
+        roles[row.id] = "companion"
+    session.add_all(row for _, row in new)
+    session.flush()                      # their ids
+    for ref, row in new:
+        session.add(_origin(link, "person", ref, row.id))
+        out[ref] = row.id
         roles[row.id] = "companion"
     on = {r.traveler_id: r for r in session.query(TripTraveler).filter(
         TripTraveler.trip_id == trip.id)}
@@ -360,12 +400,16 @@ def _timeline(session: Session, link: LinkedTrip, trip: Trip, sent: list[dict],
         Origin.server_id == link.host_server_id, Origin.kind == "activity",
         Origin.origin_id.in_(new))} if new else set()
     tagged: dict[str, set[int]] = {}
-    for row in session.query(TripActivityTraveler).filter(
+    for aid, tid in session.query(
+            TripActivityTraveler.activity_id, TripActivityTraveler.traveler_id).filter(
             TripActivityTraveler.activity_id.in_(list(here))):
-        tagged.setdefault(row.activity_id, set()).add(row.traveler_id)
+        tagged.setdefault(aid, set()).add(tid)
 
     from app.trips import who
+    # Written in a few statements, however many rows: SQLite has one writer, and everyone
+    # else's changes wait for this one.
     now, keep, fresh, everyone = _now(), set(), [], set(people.values())
+    origins, retagged, tags = [], [], []
     for item in sent:
         if item["ref"] in elsewhere:
             continue
@@ -390,16 +434,22 @@ def _timeline(session: Session, link: LinkedTrip, trip: Trip, sent: list[dict],
             fresh.append({"id": aid, "trip_id": trip.id, **values,
                           "proposed_at": now if proposed else None,
                           "cancelled_at": now if item["cancelled"] else None})
-            session.add(_origin(link, "activity", item["ref"], aid, item.get("version")))
+            origins.append({"user_id": link.user_id, "via": VIA, "kind": "activity",
+                            "server_id": link.host_server_id, "origin_id": item["ref"],
+                            "local_id": aid, "version": item.get("version")})
         keep.add(aid)
         want = {people[r] for r in item["for"]}
         want = set() if want == everyone else want
         if want != tagged.get(aid, set()):
-            session.query(TripActivityTraveler).filter(
-                TripActivityTraveler.activity_id == aid).delete(synchronize_session=False)
-            session.add_all(TripActivityTraveler(activity_id=aid, traveler_id=t) for t in want)
-    if fresh:
-        session.execute(insert(TripActivity), fresh)
+            if aid in tagged:
+                retagged.append(aid)
+            tags += [{"activity_id": aid, "traveler_id": t} for t in want]
+    if retagged:
+        session.query(TripActivityTraveler).filter(
+            TripActivityTraveler.activity_id.in_(retagged)).delete(synchronize_session=False)
+    for model, rows in ((TripActivity, fresh), (Origin, origins), (TripActivityTraveler, tags)):
+        if rows:
+            session.execute(insert(model), rows)
     gone = set(here) - keep
     if gone:
         for model, column in ((TripActivityTraveler, TripActivityTraveler.activity_id),
@@ -503,9 +553,13 @@ def refresh(session_factory, link_id: str, *, again: bool = False) -> str:
                 _release(link)
                 session.commit()
             return "skipped"
-        host_url, etag = link.host_url, link.etag
+        host_url, etag, user_id = link.host_url, link.etag, link.user_id
     try:
-        doc, etag = link_client.fetch(host_url, credential, etag)
+        with _turn(user_id):
+            doc, etag = link_client.fetch(host_url, credential, etag)
+    except _NoTurn:
+        with session_factory() as session:
+            return _failed(session, link_id, token, HostError(link_client.CROWDED))
     except HostError as ex:
         with session_factory() as session:
             return _failed(session, link_id, token, ex)
@@ -517,6 +571,13 @@ def refresh(session_factory, link_id: str, *, again: bool = False) -> str:
             _discard(session, link_id, token)
     say_goodbye([(host_url, credential)])
     return "skipped"
+
+
+def refresh_for(session_factory, user_id: str, link_id: str, *, again: bool = False) -> str:
+    """`refresh`, because this person opened the trip or pressed "Try again". Refused when
+    they did that a lot."""
+    _count(refresh_limiter, user_id)
+    return refresh(session_factory, link_id, again=again)
 
 
 def stale(link: LinkedTrip | None) -> bool:
@@ -534,7 +595,9 @@ OWN_SERVER = "That trip is on this server. Open it here, or ask whoever invited 
              "it with your account."
 NOT_USABLE = "This invitation can't be used. It may have been used already, cancelled or run " \
              "out. Ask for a new one."
-TOO_MANY = "You've tried a lot of invitations. Wait ten minutes and try again."
+TOO_MANY = "You've asked other servers a lot in a short time. Wait ten minutes and try again."
+TRY_AGAIN = "That didn't work. Try the invitation again."
+BUSY_HERE = "Two of your trips are waiting for another server already. Try again in a moment."
 
 _SAYS = {
     link_client.PAUSED: NOT_USABLE,
@@ -592,10 +655,10 @@ def _check_host(session: Session, user_id: str, server_id: str, host_url: str) -
 def preview(session_factory, user_id: str, typed: str) -> tuple[str, link_client.Invitation]:
     """(the host's address, what the invitation is for). Changes nothing on either side."""
     host_url, code = parse(typed)
-    if not ask_limiter.allow(user_id):
-        raise Refused(TOO_MANY)
+    _count(ask_limiter, user_id)
     try:
-        found = link_client.preview(host_url, code)
+        with _turn(user_id):
+            found = link_client.preview(host_url, code)
     except HostError as ex:
         raise Refused(says(ex.code, host_url)) from None
     with session_factory() as session:
@@ -620,8 +683,12 @@ def _start(session: Session, user_id: str, host_url: str, code: str) -> tuple[st
     def known():
         return session.query(LinkedTrip.id).filter_by(user_id=user_id,
                                                       invite_hash=invite_hash).scalar()
+    if not lock_account(session, user_id):       # deleted meanwhile: nothing is left behind
+        session.rollback()
+        raise Refused(TRY_AGAIN)
     link_id = known()
     if link_id is not None:
+        session.rollback()
         return link_id, False
     if session.query(LinkedTrip).filter(LinkedTrip.user_id == user_id,
                                         LinkedTrip.state != ENDED).count() >= MAX_PER_PERSON:
@@ -660,10 +727,12 @@ def join(session_factory, user_id: str, typed: str) -> Joined:
     """Use an invitation and make the copy. Safe to repeat with the same invitation: after
     a lost answer it goes on where it stopped, and once joined it finds the trip."""
     host_url, code = parse(typed)
-    if not ask_limiter.allow(user_id):
-        raise Refused(TOO_MANY)
+    _count(ask_limiter, user_id)
     with session_factory() as session:
-        name, server = introduces(session, session.get(User, user_id))
+        user = session.get(User, user_id)
+        if user is None:
+            raise Refused(TRY_AGAIN)
+        name, server = introduces(session, user)
         link_id, new = _start(session, user_id, host_url, code)
         link = session.get(LinkedTrip, link_id)
         if link is not None and link.trip_id:
@@ -673,13 +742,31 @@ def join(session_factory, user_id: str, typed: str) -> Joined:
     if token is None:
         trip_id = _wait(session_factory, link_id)
         if trip_id is None:
-            raise Refused("That didn't work. Try the invitation again.")
+            raise Refused(TRY_AGAIN)
         return Joined(trip_id)
     if credential is None:
         with session_factory() as session:
             _discard(session, link_id, token)
-        raise Refused("That didn't work. Try the invitation again.")
+        raise Refused(TRY_AGAIN)
 
+    try:
+        with _turn(user_id):
+            doc, etag = _accept(session_factory, user_id, link_id, token, host_url, code,
+                                credential, new=new, name=name, server=server)
+    except _NoTurn:
+        with session_factory() as session:       # nobody was asked
+            if new:
+                _discard(session, link_id, token)
+            elif (link := _hold(session, link_id, token)) is not None:
+                _release(link)
+                session.commit()
+        raise
+    return _finish(session_factory, link_id, token, host_url, credential, doc, etag)
+
+
+def _accept(session_factory, user_id: str, link_id: str, token: str, host_url: str, code: str,
+            credential: str, *, new: bool, name: str | None, server: str | None):
+    """Trade the invitation for the trip: (the trip, its ETag), or Refused."""
     sent = not new
     try:
         if new:
@@ -705,7 +792,7 @@ def join(session_factory, user_id: str, typed: str) -> Joined:
             _check_host(session, user_id, server_id, host_url)
             link = _hold(session, link_id, token)
             if link is None:
-                raise Refused("That didn't work. Try the invitation again.")
+                raise Refused(TRY_AGAIN)
             link.host_server_id, link.name, link.role = server_id, trip_name, role
             session.commit()
         if doc is None:
@@ -714,8 +801,8 @@ def join(session_factory, user_id: str, typed: str) -> Joined:
         _give_up(session_factory, link_id, token, host_url, credential if sent else None)
         raise
     except HostError as ex:
-        return _not_joined(session_factory, link_id, token, host_url, ex, sent)
-    return _finish(session_factory, link_id, token, host_url, credential, doc, etag)
+        _not_joined(session_factory, link_id, token, host_url, ex, sent)
+    return doc, etag
 
 
 def _give_up(session_factory, link_id, token, host_url, credential) -> None:
@@ -725,7 +812,7 @@ def _give_up(session_factory, link_id, token, host_url, credential) -> None:
         say_goodbye([(host_url, credential)])
 
 
-def _not_joined(session_factory, link_id, token, host_url, ex: HostError, sent: bool):
+def _not_joined(session_factory, link_id, token, host_url, ex: HostError, sent: bool) -> NoReturn:
     """The host gave no trip. Whether the row stays depends on whether the host may have
     taken the invitation: if so, only this credential opens it now."""
     with session_factory() as session:
@@ -738,6 +825,11 @@ def _not_joined(session_factory, link_id, token, host_url, ex: HostError, sent: 
                 synchronize_session=False)
             session.commit()
             raise Refused(NOT_USABLE if final else says(ex.code, host_url))
+        if ex.code == link_client.ENDED:             # accepted, and over before it arrived
+            session.delete(link)
+            session.commit()
+            raise Refused("Whoever invited you has stopped sharing this trip, so there is "
+                          "nothing to join. Ask them for a new invitation.")
         accepted = link.host_server_id is not None
         session.commit()
         _failed(session, link_id, token, ex)
@@ -827,6 +919,24 @@ def leave(session: Session, trip: Trip) -> None:
         say_goodbye([(host_url, credential)])
 
 
+def lock_account(session: Session, user_id: str) -> bool:
+    """Hold the account until the caller commits, so that a trip isn't joined while its
+    deletion runs. False when it is gone. An UPDATE that changes nothing, as in
+    `trip_links.lock`."""
+    return bool(session.execute(text("UPDATE users SET id = id WHERE id = :id"),
+                                {"id": user_id}).rowcount)
+
+
+def let_go(session: Session, user_id: str) -> None:
+    """Before an account is deleted: take its links from whatever is refreshing or joining,
+    or wait for the one that is writing. Before any other row of a copy, in the order a
+    refresh takes them, or the two could wait for each other. What they were doing finds
+    its claim gone and writes nothing."""
+    lock_account(session, user_id)
+    session.query(LinkedTrip).filter(LinkedTrip.user_id == user_id).update(
+        {"claim": None, "claim_until": None}, synchronize_session=False)
+
+
 def farewells(session: Session, user_id: str) -> list[tuple[str, str]]:
     """The hosts to tell when this account is deleted, each with its credential."""
     out = []
@@ -837,17 +947,24 @@ def farewells(session: Session, user_id: str) -> list[tuple[str, str]]:
     return out
 
 
-def _tell(host_url: str, credential: str) -> None:
-    try:
-        link_client.leave(host_url, credential)
-    except HostError as ex:
-        # Once is all: the credential is gone from here, and the owner can remove the link.
-        log.info("a host wasn't told that someone left (%s)", ex.code)
+def _tell(host_url: str, credentials: list[str]) -> None:
+    for credential in credentials:
+        try:
+            link_client.leave(host_url, credential)
+        except HostError as ex:
+            # Once is all: the credential is gone from here, and the owner can remove the
+            # link. A host that is away is away for the rest of them too.
+            log.info("a host wasn't told that someone left (%s)", ex.code)
+            if ex.code in (link_client.TIMEOUT, link_client.UNREACHABLE):
+                break
 
 
 def say_goodbye(told: list[tuple[str, str]]) -> None:
+    hosts: dict[str, list[str]] = {}
     for host_url, credential in told:
-        _submit(_tell, host_url, credential)
+        hosts.setdefault(host_url, []).append(credential)
+    for host_url, credentials in hosts.items():
+        _submit(_tell, host_url, credentials)
 
 
 # --------------------------------------------------------------------------- the person's say
@@ -856,7 +973,7 @@ def notices(session: Session, user) -> list[dict]:
     if user is None:
         return []
     return [{"id": r.id, "name": r.name or "A trip", "host": link_client.host_name(r.host_url),
-             "ended": r.state == ENDED}
+             "ended": r.state == ENDED, "arrived": r.refreshed_at is not None}
             for r in session.query(LinkedTrip).filter(
                 LinkedTrip.user_id == user.id, LinkedTrip.trip_id.is_(None),
                 or_(LinkedTrip.state == ENDED, LinkedTrip.host_server_id.isnot(None)))
@@ -951,24 +1068,35 @@ def confirm(session: Session, trip, server_id: str) -> None:
 
 
 # --------------------------------------------------------------------------- in the background
-_pool: ThreadPoolExecutor | None = None
+# Two pools: what people set off (goodbyes, an app opening a trip) never waits for the
+# round, nor the round for them.
+_pools: dict[str, ThreadPoolExecutor] = {}
 _pool_lock = threading.Lock()
 _queued: set[str] = set()
 _stop = threading.Event()
 _thread: threading.Thread | None = None
 EVERY = 60
+HOST_SECONDS = 60                        # of one round, for one host's trips
+_in_hand: set[str] = set()               # hosts an earlier round is still asking
 
 
-def _submit(fn, *args) -> Future | None:
-    """Four at a time, away from any request."""
-    global _pool
+def _pool(name: str) -> ThreadPoolExecutor:
     with _pool_lock:
-        if _pool is None:
-            _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="links")
-        return _pool.submit(fn, *args)
+        if name not in _pools:
+            _pools[name] = ThreadPoolExecutor(max_workers=4, thread_name_prefix=name)
+        return _pools[name]
 
 
-def refresh_soon(session_factory, link_id: str) -> None:
+def _submit(fn, *args) -> None:
+    """Four at a time, away from any request."""
+    _pool("links").submit(fn, *args)
+
+
+def _submit_round(fn, *args) -> None:
+    _pool("links-round").submit(fn, *args)
+
+
+def refresh_soon(session_factory, link_id: str, user_id: str) -> None:
     """For an app or agent that opened the trip: it gets the copy as it is, and the next
     time it asks, what the host said."""
     with _pool_lock:
@@ -978,7 +1106,9 @@ def refresh_soon(session_factory, link_id: str) -> None:
 
     def run():
         try:
-            refresh(session_factory, link_id)
+            refresh_for(session_factory, user_id, link_id)
+        except Refused:
+            pass                         # they opened a lot of them: the next round has it
         except Exception as ex:
             log.error("a linked trip's refresh failed (%s)", type(ex).__name__)
         finally:
@@ -987,25 +1117,27 @@ def refresh_soon(session_factory, link_id: str) -> None:
     _submit(run)
 
 
-def _one_host(session_factory, link_ids: list[str]) -> int:
-    """One link after the other. After a failure the rest wait for the next round, so a
-    host that is down costs one time-out a round, however many trips it has here."""
-    done = 0
-    for link_id in link_ids:
-        try:
-            came = refresh(session_factory, link_id)
-        except Exception as ex:
-            log.error("a linked trip's refresh failed (%s)", type(ex).__name__)
-            break
-        done += 1
-        if came == "failed" or _stop.is_set():
-            break
-    return done
+def _one_host(session_factory, host_url: str, link_ids: list[str]) -> None:
+    """One link after the other. After a failure or a minute the rest wait for the next
+    round, so a host that is down or slow costs little of it, however many trips it has
+    here."""
+    until = time.monotonic() + HOST_SECONDS
+    try:
+        for link_id in link_ids:
+            if (refresh(session_factory, link_id) == "failed" or _stop.is_set()
+                    or time.monotonic() > until):
+                break
+    except Exception as ex:
+        log.error("a linked trip's refresh failed (%s)", type(ex).__name__)
+    finally:
+        with _pool_lock:
+            _in_hand.discard(host_url)
 
 
 def run_due(session_factory) -> int:
     """Refresh the copies whose time has come, of people who can use them. Returns how
-    many were asked for."""
+    many hosts are asked. It waits for none of them: the next round leaves out a host
+    that this one still has in hand, and goes on with the others."""
     if not joining():
         return 0
     with session_factory() as session:
@@ -1018,9 +1150,12 @@ def run_due(session_factory) -> int:
     hosts: dict[str, list[str]] = {}
     for link_id, host_url in due:
         hosts.setdefault(host_url, []).append(link_id)
-    rounds = [_submit(_one_host, session_factory, ids) for ids in hosts.values()]
-    wait(rounds)
-    return sum(f.result() for f in rounds)
+    with _pool_lock:
+        hosts = {url: ids for url, ids in hosts.items() if url not in _in_hand}
+        _in_hand.update(hosts)
+    for host_url, ids in hosts.items():
+        _submit_round(_one_host, session_factory, host_url, ids)
+    return len(hosts)
 
 
 def tidy(session: Session) -> None:
@@ -1062,10 +1197,11 @@ def start(session_factory) -> bool:
 
 
 def stop() -> None:
-    global _pool
     _stop.set()
     with _pool_lock:
-        pool, _pool = _pool, None
+        pools = list(_pools.values())
+        _pools.clear()
         _queued.clear()
-    if pool is not None:
+        _in_hand.clear()
+    for pool in pools:
         pool.shutdown(wait=False, cancel_futures=True)

@@ -126,7 +126,15 @@ port. The host must be reachable from it.
   - **The host learns** the person's name as a traveller, this server's id and its address,
     never the username.
   - **A server id already known at another address** is refused. Leave the old link first.
+  - **A connected assistant or third-party app** can't look at an invitation, join, refresh,
+    confirm a changed server, leave or close a notice (D-292). One that opens a linked trip
+    gets the copy.
   - **Leaving** is on the web only. It deletes the copy at once and tells the host once.
+  - **Limits.** A trip names 5,000 people at most in all of its items together (§4). One
+    person has two requests to other servers under way at a time. In 10 minutes they set off
+    20 to an address they typed (looking at an invitation, joining), and 60 for trips they
+    already joined (opening one, **Try again**). The two are counted apart, so an app that
+    opens trips can't block **Join**.
 
 ## 3. Invitations
 
@@ -146,7 +154,10 @@ port. The host must be reachable from it.
   traveller's once that traveller has an account on the host: they sign in there.
 - **The page hands over in the same way.** It asks for the guest server's address and goes
   to `https://<guest server>/trips/join#<the whole invitation link, percent-encoded>`,
-  over `https` only, so the code isn't in a request there either.
+  over `https` only, so the code isn't in a request there either. If they must sign in first,
+  it waits in that browser tab. A server with single sign-on only shows its sign-in page for
+  this instead of going straight on: a browser carries what is after a `#` through redirects,
+  and the identity provider would get it.
 - **The person confirms on their own server**, signed in, with a form post. A link
   alone never adds a trip to someone's account.
 - The owner may send the invitation by email from the host when mail is configured, or
@@ -214,8 +225,9 @@ treats as an opaque string:
   that is the same on all its trips, so two guests could compare them. The digest stays the
   same for one link, and differs between links.
 
-A trip has at most 2,000 timeline items, 200 people and 5 MB. Over that the answer is `413`,
-and a trip with too many items can't be shared in the first place.
+A trip has at most 2,000 timeline items, 200 people, 5 MB, and 5,000 names in all of its
+items' "who it is for" together (an item for everyone names nobody). Over that the answer is
+`413`, and a trip with too many items or names can't be shared in the first place.
 
 ## 5. The host side
 
@@ -369,7 +381,9 @@ was deleted here. For an item of a linked trip it also holds the `version` the h
 
 People on the trip become traveller rows with a new `link_id` column. They are left
 out of every picker and of name matching on captures, belong to the joining person,
-and go when the link goes. "Me" is the joining person's own traveller. Joining is not a yes
+and go when the link goes. They never enter a household, are linked to an account or
+take a name from one of the person's own people (SPEC-16 §6), and nobody on a linked
+trip waits for its owner to agree to their account. "Me" is the joining person's own traveller. Joining is not a yes
 to counting anyone's preferences (D-289): nobody on a linked trip is asked, counted or
 listed as not included.
 
@@ -417,7 +431,15 @@ listed, and with the host down not one of them changes the copy.
 - If the host's `server_id` changes, refreshing stops until the person confirms.
 - `404`, `413`, `429`, any `5xx` and no answer keep the copy: 15 minutes, 1 hour, 6 hours,
   then once a day, and never sooner than `Retry-After` says (a day at most).
-- No database transaction is open while a host is asked, and at most 6 are asked at once.
+- No database transaction is open while a host is asked, and at most 6 are asked at once,
+  2 of them for one person.
+- What a person sets off is limited (D-293): 20 in 10 minutes for looking at invitations and
+  joining, and apart from those 60 in 10 minutes for **Try again** and opening an old copy.
+  Changes (§9) have their own 120 in 10 minutes. They share the two places of one person.
+- The background round waits for no host. One that is still answering is left out of the next
+  round, and gets a minute of each at most.
+- A trip that ends before it arrived leaves nothing, and the person is told that it stopped
+  being shared.
 - With joining turned off, copies stay as they are, say so, and can still be left.
 - Leaving deletes the copy at once and then tells the host, once. A host that can't be
   reached isn't asked again: its owner sees the link until they remove it.
@@ -429,7 +451,7 @@ listed, and with the host down not one of them changes the copy.
 | A forwarded or leaked invitation | Used once, 7 days, and the owner sees the name and server that joined |
 | A stolen credential | Opens one trip. A traveller's can change its timeline items, within limits, and can't delete one. Removable at once. Hashed on the host, encrypted on the guest server |
 | The address of a host points inside the guest's network | Every call uses `netpolicy.guarded_opener()` (D-152): vetted address, no redirects. `https` only, unless an admin has allowed that host in `TX_INTEGRATION_ALLOWED_HOSTS`, the list D-152 already has |
-| A hostile host | A 5 MB limit, 20 seconds for the whole exchange, at most 2,000 items and 50 stops on one, plain text only. Known fields must match the schema and unknown ones are dropped. Links are shown only if they are `http(s)`. Nothing it sends is run or fetched. A reference is looked up only among the rows of its own copy |
+| A hostile host | A 5 MB limit, 20 seconds for the whole exchange (the name's look-up and connecting included), at most 2,000 items, 50 stops on one and 5,000 people named on them, plain text only. Known fields must match the schema and unknown ones are dropped. Links are shown only if they are `http(s)`. Nothing it sends is run or fetched. A reference is looked up only among the rows of its own copy |
 | A hostile guest server | A change names fields from §4's allow-list and nothing else. Every value is checked here again: type, length, dates, links, and that people and the item are on this trip. What fails is refused with a fixed code that repeats nothing. Its pins are kept as positions and the host asks no other service because of a change: a link in one is opened, or an address looked up, only when somebody on the host saves the item. The job that looks places up after an update leaves these items out |
 | Text from another server reaching an agent | Marked as coming from another server in MCP answers (`from_another_server`). On the host, an item somebody changed through a link says that somebody else wrote some of it (`written_by_others`). Neither is ever treated as instructions. On the guest's server it goes into no prompt |
 | Someone makes a victim join a trip | A signed-in form post with CSRF protection, showing the host |
@@ -513,6 +535,10 @@ notes, sharing and the roster. They stay with people on the host.
 saved, because only the answer may have been lost. Everything typed stays, nothing here
 changes, and saving again is safe. Nothing is queued, as with the apps' own writes (D-264).
 An app or assistant gets `503`, or `409` for a stale item, with the reason in words.
+
+**Someone who waits for the trip's owner** (SPEC-16 §6) changes nothing through a link they
+had before they got an account: it is read-only until the owner lets them in. A manager who
+acts for a person gets nothing from that person's link, on either server.
 
 **It stops at once.** Removing or pausing the link, taking the person off the roster and
 making them a viewer are checked under the lock that writes, so a change on its way when it

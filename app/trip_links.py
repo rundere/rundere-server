@@ -31,14 +31,15 @@ from sqlalchemy.orm import Session
 from app import demo, scope
 from app.auth import RateLimiter
 from app.config import settings
-from app.models import (AccountEvent, TravelerIdentity, Trip, TripActivity, TripLink,
-                        TripTraveler, User)
+from app.models import (AccountEvent, TravelerIdentity, Trip, TripActivity,
+                        TripActivityTraveler, TripLink, TripTraveler, User)
 
 VIEWER, TRAVELLER = "viewer", "traveller"
 CODE_DAYS = 7                    # how long an invitation can be used
 REMEMBER_DAYS = 365              # how long an ended link still answers 410
 MAX_PER_TRIP = 50                # links and invitations together
 MAX_ITEMS = 2000                 # timeline items a linked trip can have (§7)
+MAX_TAGS = 5000                  # "who it is for", over all of its items (§4)
 NAME_MAX = 128
 SEEN_EVERY = timedelta(hours=1)
 SECRET = re.compile(r"[A-Za-z0-9_-]{43}")          # 256 bits, base64url
@@ -138,13 +139,21 @@ def _traveller(session: Session, user, trip, traveler_id: int | None, name) -> T
             raise Refused("Choose someone from the list or type a new name, not both.")
         return free[traveler_id]
     name = _name(name)
-    for t in free.values():
-        if t.display_name == name:
-            return t
-    # Names are unique among a person's own people (D-265); one on a trip they joined
-    # elsewhere isn't theirs, and goes with that link (SPEC-14 §6.1).
-    ident = (session.query(TravelerIdentity).filter_by(owner_id=user.id, display_name=name)
-             .filter(scope.own_people()).one_or_none())
+    # Names are unique among a person's own people (D-265), but someone in their
+    # household can have the same one (SPEC-16 §6). A guess could invite the wrong one.
+    several = f"There is more than one {name}. Put the right one on the trip and pick them here."
+    here = [t for t in free.values() if t.display_name == name]
+    if len(here) > 1:
+        raise Refused(several)
+    if here:
+        return here[0]
+    # Of their own people: a name on a trip they joined elsewhere isn't theirs, and goes
+    # with that link (SPEC-14 §6.1).
+    mine = (session.query(TravelerIdentity).filter_by(owner_id=user.id, display_name=name)
+            .filter(scope.own_people()).all())
+    if len(mine) > 1:
+        raise Refused(several)
+    ident = mine[0] if mine else None
     if ident is not None:
         on_trip = session.get(TripTraveler, {"trip_id": trip.id, "traveler_id": ident.id})
         if on_trip is not None or ident.kind == "self" or who.with_login(session, [ident.id]):
@@ -170,6 +179,12 @@ def invite(session: Session, user, trip, *, role: str, name: str | None = None,
     if session.query(TripActivity).filter(TripActivity.trip_id == trip.id).count() > MAX_ITEMS:
         raise Refused(f"A trip shared with another server can have {MAX_ITEMS} timeline "
                       "items at most.")
+    tags = session.query(TripActivityTraveler).join(
+        TripActivity, TripActivity.id == TripActivityTraveler.activity_id).filter(
+        TripActivity.trip_id == trip.id).count()
+    if tags > MAX_TAGS:
+        raise Refused("Too many of this trip's items are marked for some of its people only to "
+                      f"share it with another server ({MAX_TAGS} names at most).")
     try:
         gone = not lock(session, trip.id)
         if not gone:

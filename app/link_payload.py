@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from app import scope, server_identity
 from app.archive import _s
 from app.models import TravelerIdentity, TripTraveler, User
-from app.trip_links import MAX_ITEMS, NAME_MAX
+from app.trip_links import MAX_ITEMS, MAX_TAGS, NAME_MAX
 from app.trip_outgoing import (FIELDS, TEXT_MAX, TIMES, Pins, day, moment, values_for,
                                year_ok)
 from app.trips import proposals, who
@@ -104,7 +104,12 @@ def document(session: Session, link, trip, *, editing: bool = False) -> dict:
     if len(items) > MAX_ITEMS or len(people) > MAX_PEOPLE:
         raise TooLarge
     refs = {tid: person_ref(link, tid) for tid, _ in people}
-    tagged = who.activity_map(session, [a.id for a in items])
+    # Everyone is said as nobody (app/trips/who.py), also where the roster shrank to them.
+    tagged = {aid: sorted({refs[t] for t in ids if t in refs})
+              for aid, ids in who.activity_map(session, [a.id for a in items]).items()}
+    tagged = {aid: on for aid, on in tagged.items() if len(on) < len(refs)}
+    if sum(map(len, tagged.values())) > MAX_TAGS:
+        raise TooLarge
 
     values = {a.id: values_for(a, notes=notes, booking=booking) for a in items}
     for said in values.values():
@@ -123,7 +128,7 @@ def document(session: Session, link, trip, *, editing: bool = False) -> dict:
             "cancel_reason": (_s(a.cancel_reason) or "")[:300] or None if notes else None,
             "values": values[a.id], "geo": pins.geo(a),
             # Empty: everyone on the trip.
-            "for": sorted(refs[t] for t in tagged.get(a.id, []) if t in refs),
+            "for": tagged.get(a.id, []),
         } for a in items],
     }
     if editing:

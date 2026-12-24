@@ -24,7 +24,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import (account_deletion, account_purge, archive, authn, link_client, link_payload,  # noqa: E402
-                 linked_trips, models as m, scope, secretbox, server_identity)
+                 linked_trips, models as m, netpolicy, scope, secretbox, server_identity)
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
@@ -180,6 +180,7 @@ def me(monkeypatch, host):
                  ("secrets_key", "ab" * 32), ("secrets_keys", ""), ("secrets_key_file", "")):
         monkeypatch.setattr(settings, k, v)
     monkeypatch.setattr(linked_trips.ask_limiter, "_hits", {})
+    monkeypatch.setattr(linked_trips.refresh_limiter, "_hits", {})
     # What runs beside a request runs in it here, so a test can look right after.
     monkeypatch.setattr(linked_trips, "_submit", lambda fn, *a: fn(*a))
     mine = Me()
@@ -328,6 +329,23 @@ def test_accepted_but_the_trip_did_not_arrive(me, host):
     assert _links(me)[0].trip_id
 
 
+def test_over_before_it_arrived(me, host):
+    """The owner stopped sharing between the Join and the trip: nothing is on its way, and
+    no copy was deleted."""
+    host.answers["GET", "/link/v1/trip"] = 410
+    r = me.post("/trips/join", invitation=host.invitation())
+    assert r.status_code == 400 and "stopped sharing" in r.text and "arrived yet" not in r.text
+    _nothing_left(me)
+    # The same, found out by the background round.
+    host.answers["GET", "/link/v1/trip"] = 503
+    me.post("/trips/join", invitation=host.invitation("n" * 43))
+    host.answers["GET", "/link/v1/trip"] = 410
+    assert linked_trips.refresh(SessionLocal, _links(me)[0].id) == "ended"
+    page = me.get("/trips").text
+    assert "no longer shared with you" in page and "arrived here yet" in page
+    assert "copy here was deleted" not in page
+
+
 def test_a_double_click_makes_one_copy(me, host):
     got, gate = [], threading.Barrier(4)
 
@@ -388,7 +406,7 @@ def test_an_invitation_that_is_no_good(me, host):
 def test_guesses_are_limited(me, host):
     host.answers["POST", "/link/v1/preview"] = 404
     said = [me.post("/trips/join/preview", invitation=host.invitation()).text for _ in range(22)]
-    assert "tried a lot" not in said[19] and "tried a lot" in said[20]
+    assert "asked other servers a lot" not in said[19] and "asked other servers a lot" in said[20]
     assert host.count("POST", "/link/v1/preview") == 20
 
 
@@ -418,6 +436,48 @@ def test_signed_out_and_from_another_site(me, host):
     r = me.post("/trips/join", invitation=host.invitation(),
                 headers={"origin": "https://evil.example.test"})
     assert r.status_code == 403 and not host.asked
+
+
+def test_a_connected_assistant_joins_leaves_and_asks_nothing(me, host, monkeypatch):
+    """D-292: it may have read somebody's words that say to. An API token the person made
+    for their own scripts may."""
+    from app import oauth
+    trip_id = _join(me, host)
+    _set(trip_id, state="refused")
+    monkeypatch.setattr(settings, "public_base_url", "https://testserver")
+    with SessionLocal() as s:
+        ben = s.get(m.User, me.id)
+        agent, _ = oauth.register_client(s, name="Agent Example",
+                                         redirect_uris=["https://agent.example.test/cb"])
+        grant = m.OAuthGrant(client_id=agent.id, user_id=ben.id, token_version=ben.token_version,
+                             expires_at=datetime.now(timezone.utc) + timedelta(days=1))
+        s.add(grant)
+        s.commit()
+        tokens = [oauth.issue_access(ben, grant, f"https://testserver{path}")
+                  for path in ("", "/mcp")]
+        own = oauth.create_pat(s, ben, "script")[1]
+    host.asked.clear()
+    try:
+        for token in tokens:
+            head = {"authorization": f"Bearer {token}"}
+            for path, data in (
+                    ("/trips/join/preview", {"invitation": host.invitation("n" * 43)}),
+                    ("/trips/join", {"invitation": host.invitation("n" * 43)}),
+                    (f"/trips/{trip_id}/linked/refresh", {"again": "true"}),
+                    (f"/trips/{trip_id}/linked/confirm", {"server_id": "x"}),
+                    (f"/trips/linked/{_link(trip_id).id}/dismiss", {}),
+                    (f"/trips/{trip_id}/leave", {})):
+                r = client.post(path, data=data, headers=head)
+                assert r.status_code in (401, 403), (path, r.status_code)
+        assert not host.asked and _link(trip_id)
+        r = client.post(f"/trips/{trip_id}/leave", headers={"authorization": f"Bearer {own}"})
+        assert r.status_code == 303 and _link(trip_id) is None
+    finally:
+        with SessionLocal() as s:
+            s.query(m.OAuthGrant).filter_by(user_id=me.id).delete()
+            s.query(m.PersonalApiToken).filter_by(user_id=me.id).delete()
+            s.query(m.OAuthClient).filter_by(name="Agent Example").delete()
+            s.commit()
 
 
 def test_joining_says_nothing_about_preferences(me, host):
@@ -637,6 +697,76 @@ def test_the_host_does_not_know_the_link(me, host):
     assert _link(trip_id).state == "ok"
 
 
+def test_trying_again_is_counted_and_logged_once(me, host):
+    trip_id = _join(me, host)
+    host.answers["GET", "/link/v1/trip"] = 401
+    before, path = host.count("GET"), f"/trips/{trip_id}/linked/refresh"
+    came = [me.post(path, again="true") for _ in range(62)]
+    assert [r.status_code for r in came].count(303) == 60 == host.count("GET") - before
+    assert came[-1].status_code == 429 and "asked other servers a lot" in came[-1].text
+    assert me.post(path, again="true", headers={"hx-request": "true"}).status_code == 204
+    # Opening an old copy is one more, on a page and by an app.
+    _set(trip_id, state="ok", tried_at=None)
+    assert me.post(path, headers={"hx-request": "true"}).status_code == 204
+    assert me.get(f"/api/v1/trips/{trip_id}").status_code == 200
+    assert host.count("GET") - before == 60
+    with SessionLocal() as s:
+        assert s.query(m.AccountEvent).filter_by(user_id=me.id, action="link_refused").count() == 1
+    # Counted apart from addresses they type (D-293): Join still works.
+    look = host.invitation("n" * 43)
+    seen = [me.post("/trips/join/preview", invitation=look) for _ in range(20)]
+    assert [r.status_code for r in seen].count(200) == 19         # joining was the first
+    assert "asked other servers a lot" in seen[-1].text
+
+
+def test_looking_at_invitations_doesnt_stop_a_trip_refreshing(me, host):
+    trip_id = _join(me, host)
+    for _ in range(20):
+        me.post("/trips/join/preview", invitation=host.invitation("n" * 43))
+    before = host.count("GET")
+    r = me.post(f"/trips/{trip_id}/linked/refresh", again="true")
+    assert r.status_code == 303 and host.count("GET") == before + 1
+
+
+def test_one_person_asks_two_things_at_once(me, host):
+    trips = []
+    for c in "hijkl":                                         # each a trip of its own
+        host.doc["trip"]["ref"] = str(uuid.uuid4())
+        host.doc["people"] = [{"ref": uuid.uuid4().hex, "name": "Ana Example", "is_you": False}]
+        host.doc["timeline"] = [_item(uuid.uuid4().hex)]
+        trips.append(_join(me, host, c * 43))
+    now, most, lock = [0], [0], threading.Lock()
+
+    def slow(h):
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        time.sleep(0.4)
+        with lock:
+            now[0] -= 1
+        host.answer(h)
+    host.answers["GET", "/link/v1/trip"] = host.answers["POST", "/link/v1/preview"] = slow
+    came, gate = [], threading.Barrier(8)
+
+    def run(ask):
+        gate.wait()
+        came.append(ask())
+    asks = [lambda t=t: _refresh(t) for t in trips] + [
+        lambda: me.post("/trips/join/preview", invitation=host.invitation("n" * 43)).status_code
+        for _ in range(3)]
+    threads = [threading.Thread(target=run, args=(a,)) for a in asks]
+    [t.start() for t in threads]
+    [t.join(60) for t in threads]
+    assert len(came) == 8 and most[0] == 2, came
+    assert all(_link(t).claim is None and _link(t).state == "ok" for t in trips)
+    assert not linked_trips._asking
+    # A new invitation that found no place is as good as before.
+    with linked_trips._turn(me.id), linked_trips._turn(me.id):
+        r = me.post("/trips/join", invitation=host.invitation("z" * 43))
+        assert r.status_code == 400 and "waiting for another server" in r.text
+    assert len(_links(me)) == 5
+
+
 def test_another_server_at_the_same_address(me, host):
     trip_id = _join(me, host)
     ids = {a.id for a in _items(trip_id).values()}
@@ -671,17 +801,9 @@ def test_when_the_next_refresh_is(me, host):
 def test_the_background_round(me, host):
     trip_id = _join(me, host)
     assert linked_trips.run_due(SessionLocal) == 0            # not its time yet
-
-    class Now:
-        def __init__(self, value):
-            self.value = value
-
-        def result(self):
-            return self.value
     past = datetime.now(timezone.utc) - timedelta(minutes=1)
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(linked_trips, "_submit", lambda fn, *a: Now(fn(*a)))
-        mp.setattr(linked_trips, "wait", lambda futures: None)
+        mp.setattr(linked_trips, "_submit_round", lambda fn, *a: fn(*a))
         _set(trip_id, next_at=past)
         host.change(name="Lakes Renamed")
         assert linked_trips.run_due(SessionLocal) == 1
@@ -691,6 +813,41 @@ def test_the_background_round(me, host):
             s.commit()
         _set(trip_id, next_at=past)
         assert linked_trips.run_due(SessionLocal) == 0
+
+
+def test_a_slow_host_holds_nobody_else_up(me, host, monkeypatch):
+    """One host answers late. The round doesn't wait for it, the next one leaves it out,
+    and another host's trip is refreshed meanwhile."""
+    past, go, other = datetime.now(timezone.utc) - timedelta(minutes=1), threading.Event(), Host()
+    trip_id = _join(me, host)
+    monkeypatch.setattr(settings, "integration_allowed_hosts", f"{host.name},{other.name}")
+    other.doc["people"], other.doc["timeline"] = [], []
+    second = _join(me, other)
+
+    def slow(h):
+        go.wait(20)
+        host.answer(h)
+    host.answers["GET", "/link/v1/trip"] = slow
+    other.change(name="Second Renamed")
+    try:
+        _set(trip_id, next_at=past)
+        began = time.monotonic()
+        assert linked_trips.run_due(SessionLocal) == 1 and time.monotonic() - began < 2
+        _set(second, next_at=past)
+        assert linked_trips.run_due(SessionLocal) == 1        # not the slow one again
+        until = time.monotonic() + 10
+        while _link(second).name != "Second Renamed" and time.monotonic() < until:
+            time.sleep(0.05)
+        assert _link(second).name == "Second Renamed" and _link(trip_id).claim
+    finally:
+        go.set()
+        until = time.monotonic() + 10
+        while linked_trips._in_hand and time.monotonic() < until:
+            time.sleep(0.05)
+        linked_trips.stop()
+        linked_trips._stop.clear()
+        other.close()
+    assert _link(trip_id).claim is None
 
 
 def test_two_refreshes_at_once(me, host):
@@ -803,6 +960,65 @@ def test_deleting_the_account(me, host):
         assert not s.query(m.TravelerIdentity).filter_by(owner_id=me.id).count()
         assert not s.query(m.Trip).filter_by(source="linked", owner_id=me.id).count()
     assert not host.credentials
+
+
+def test_deleting_the_account_while_the_copy_is_written(me, host, monkeypatch):
+    """The refresh holds the link and is about to change the items. On Postgres the two
+    waited for each other when the deletion took the items first."""
+    trip_id = _join(me, host)
+    host.doc["timeline"] = [_item("one", "Bistro Renamed"), _item("new", "Boat trip")]
+    host.change()
+    writing, go, real = threading.Event(), threading.Event(), linked_trips._timeline
+
+    def held(*a):
+        writing.set()
+        go.wait(10)
+        return real(*a)
+    monkeypatch.setattr(linked_trips, "_timeline", held)
+    came = {}
+
+    def run(name, do):
+        try:
+            came[name] = do()
+        except Exception as ex:
+            came[name] = type(ex).__name__
+
+    def delete():
+        with SessionLocal() as s:
+            account_purge.purge(s, me.id)
+            s.commit()
+            return "deleted"
+    threads = [threading.Thread(target=run, args=("refresh", lambda: _refresh(trip_id))),
+               threading.Thread(target=run, args=("delete", delete))]
+    threads[0].start()
+    assert writing.wait(10)
+    threads[1].start()
+    time.sleep(0.7)                                           # it is waiting for something
+    go.set()
+    [t.join(30) for t in threads]
+    assert came == {"refresh": "updated", "delete": "deleted"}
+    _nothing_left(me)
+
+
+@pytest.mark.parametrize("path", ["/link/v1/preview", "/link/v1/join", "/link/v1/trip"])
+def test_deleting_the_account_during_a_join(me, host, path):
+    """Whatever the host is being asked, the deletion leaves nothing and nothing comes
+    after it."""
+    def meanwhile(h):
+        with SessionLocal() as s:
+            account_purge.purge(s, me.id)
+            s.commit()
+        host.answer(h)
+    host.answers["GET" if path.endswith("trip") else "POST", path] = meanwhile
+    with pytest.raises(linked_trips.Refused):
+        linked_trips.join(SessionLocal, me.id, host.invitation())
+    _nothing_left(me)
+    host.answers.clear()
+    with pytest.raises(linked_trips.Refused):                 # nor is one begun for nobody
+        linked_trips.join(SessionLocal, me.id, host.invitation())
+    with SessionLocal() as s, pytest.raises(linked_trips.Refused):
+        linked_trips._start(s, me.id, host.url, CODE)
+    _nothing_left(me)
 
 
 # ------------------------------------------------------------------ the credential
@@ -964,6 +1180,15 @@ def test_only_known_fields_and_plain_text_are_kept(me, host):
         assert b"javascript:alert" not in r.content
 
 
+def test_unseen_characters_go_and_the_ones_writing_needs_stay():
+    gone = [0x61C, 0x200B, 0x200E, 0x200F, 0x202E, 0x2061, 0x2062, 0x2063, 0x2064, 0x2066,
+            0x206F, 0xFEFF, 0xE0041, 0xE0100, 0xE01EF]
+    assert link_client._text("a" + "".join(map(chr, gone)) + "b", 100) == "ab"
+    for kept in ("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",      # Persian, with its joiner
+                 "\U0001f468\u200d\U0001f469\u200d\U0001f467", "\u2764\ufe0f", "\u0915\u094d\u200d\u0937"):
+        assert link_client._text(kept, 100) == kept
+
+
 def test_references_only_reach_this_links_copy(me, host):
     """The same host shares two trips. It can't use the one to change the other, nor turn
     one into the other, whatever references it sends."""
@@ -1062,6 +1287,47 @@ def test_too_much(me, host, monkeypatch):
     assert _refresh(trip_id) == "failed" and _link(trip_id).last_error == "bad_answer"
 
 
+def _crowd(host, items, people, tags):
+    """The largest document there is: many items, each for some of many people."""
+    refs = [uuid.uuid4().hex for _ in range(people)]
+    host.doc["people"] = host.doc["people"][:1] + [
+        {"ref": r, "name": f"Guest {i}", "is_you": False} for i, r in enumerate(refs)]
+    host.doc["timeline"] = [_item(f"n{i}", f"Stop {i} {uuid.uuid4().hex[:6]}", **{"for": [
+        refs[(i + k) % people] for k in range(tags // items)]}) for i in range(items)]
+    host.change()
+
+
+def test_how_many_people_items_can_name(me, host):
+    trip_id = _join(me, host)
+    _crowd(host, 1000, 60, 6000)
+    assert _refresh(trip_id) == "failed" and _link(trip_id).last_error == "too_large"
+    assert len(_items(trip_id)) == 2                          # the copy is as it was
+    _crowd(host, 1000, 60, 5000)
+    assert _refresh(trip_id) == "updated"
+    with SessionLocal() as s:
+        assert s.query(m.TripActivityTraveler).filter(m.TripActivityTraveler.activity_id.in_(
+            [a.id for a in _items(trip_id).values()])).count() == 5000
+
+
+def test_the_largest_trip_is_written_in_a_few_statements(me, host):
+    """SQLite has one writer: whatever a host sends, other people's changes must not wait
+    for a statement per item."""
+    from sqlalchemy import event
+    trip_id, ran = _join(me, host), []
+
+    def note(conn, cursor, statement, *rest):
+        ran.append(statement)
+    for _ in range(2):                                        # new rows, then all of them again
+        _crowd(host, 2000, 190, 4000)
+        ran.clear()
+        event.listen(engine, "before_cursor_execute", note)
+        try:
+            assert _refresh(trip_id) == "updated"
+        finally:
+            event.remove(engine, "before_cursor_execute", note)
+        assert len(ran) < 260, len(ran)                       # a person's id each, at most
+
+
 def test_too_slow(me, host, monkeypatch):
     trip_id = _join(me, host)
     monkeypatch.setattr(link_client, "DEADLINE", 1)
@@ -1080,6 +1346,42 @@ def test_too_slow(me, host, monkeypatch):
     began = time.monotonic()
     assert _refresh(trip_id) == "failed" and time.monotonic() - began < 4
     assert _link(trip_id).last_error == "timeout"
+
+
+def test_too_slow_before_there_is_a_connection(me, host, monkeypatch):
+    """The deadline covers looking the name up and every address behind it."""
+    import socket
+    trip_id, real = _join(me, host), socket.getaddrinfo
+    monkeypatch.setattr(link_client, "DEADLINE", 1)
+
+    def slow_name(*a, **kw):
+        time.sleep(6)
+        return real(*a, **kw)
+    with monkeypatch.context() as mp:
+        mp.setattr(socket, "getaddrinfo", slow_name)
+        began = time.monotonic()
+        assert _refresh(trip_id) == "failed" and time.monotonic() - began < 4
+    assert _link(trip_id).last_error == "timeout"
+
+    tried = []
+
+    class Dead(socket.socket):
+        def connect(self, address):
+            tried.append(self.gettimeout())
+            time.sleep(min(self.gettimeout(), 0.4))
+            raise TimeoutError("nobody there")
+    where = real(*host.name.split(":"), type=socket.SOCK_STREAM)
+    with monkeypatch.context() as mp:
+        mp.setattr(socket, "getaddrinfo", lambda *a, **kw: where * 50)
+        mp.setattr(netpolicy.socket, "socket", Dead)
+        began = time.monotonic()
+        assert _refresh(trip_id) == "failed" and time.monotonic() - began < 4
+        assert 2 <= len(tried) <= 3 and max(tried) <= 1            # never longer than is left
+        monkeypatch.setattr(link_client, "DEADLINE", 20)
+        tried.clear()
+        _refresh(trip_id)
+        assert len(tried) == netpolicy.MAX_ADDRESSES
+    assert _refresh(trip_id) == "same"
 
 
 def test_slow_hosts_take_a_few_places_only(me, host, monkeypatch):
@@ -1112,6 +1414,41 @@ def test_scope_says_no_to_everyone(me, host):
         assert not scope.can_edit_trip(s, ben, trip) and not scope.can_manage_trip(s, ben, trip)
         assert not scope.can_share_trip(ben, trip)
         s.rollback()
+
+
+def test_going_back_before_linked_trips_leaves_nothing_of_a_copy(tmp_path):
+    import os
+    import subprocess
+
+    import sqlalchemy as sa
+    url, root = f"sqlite:///{tmp_path}/mig.db", Path(__file__).resolve().parent.parent
+
+    def alembic(*args):
+        r = subprocess.run([sys.executable, "-m", "alembic", *args], cwd=root, text=True,
+                           env={**os.environ, "TX_DATABASE_URL": url}, capture_output=True)
+        assert r.returncode == 0, r.stderr[-2000:]
+    alembic("upgrade", "head")
+    eng = sa.create_engine(url)
+    with sa.orm.Session(eng) as s:
+        for tid, source in (("own", "manual"), ("copy", "linked")):
+            s.add_all([m.Trip(id=tid, name=tid, source=source, owner_id="u1"),
+                       m.TripActivity(id=f"{tid}-a", trip_id=tid, type="tour", values={}),
+                       m.TripActivityTraveler(activity_id=f"{tid}-a", traveler_id=1)])
+        s.commit()
+
+    def names():
+        with eng.connect() as c:
+            return c.execute(sa.text("SELECT sql FROM sqlite_master WHERE name = "
+                                     "'uq_traveler_identities_owner_name'")).scalar()
+    assert "link_id IS NULL AND household_id IS NULL" in names()
+    alembic("downgrade", "0068")
+    assert names().endswith("WHERE household_id IS NULL")          # as 0068 made it
+    with eng.connect() as c:
+        for table, column in (("trips", "id"), ("trip_activities", "trip_id"),
+                              ("trip_activity_travelers", "activity_id")):
+            left = [r[0] for r in c.execute(sa.text(f"SELECT {column} FROM {table}"))]
+            assert left in (["own"], ["own-a"]), table
+    alembic("upgrade", "head")
 
 
 def test_the_scripts_keep_the_invitation_to_themselves():

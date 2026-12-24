@@ -70,7 +70,8 @@
   document.addEventListener("submit", function (e) {
     var form = e.target;
     if (form.hasAttribute("data-no-submit")) { e.preventDefault(); return; }
-    var q = form.getAttribute("data-confirm");
+    // A form with two buttons can ask a different question for each.
+    var q = (e.submitter && e.submitter.getAttribute("data-confirm")) || form.getAttribute("data-confirm");
     if (q && !window.confirm(q)) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
 

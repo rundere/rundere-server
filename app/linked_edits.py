@@ -298,6 +298,20 @@ def _ask(host_url: str, credential: str, body: dict) -> link_client.Edited:
     return link_client.edit(host_url, credential, body)
 
 
+def _in_turn(user_id: str, *asked) -> link_client.Edited:
+    """`_ask`, in one of the two places a person has. A refresh of theirs may hold one for
+    a moment, so this waits a little."""
+    until = time.monotonic() + CLAIM_WAIT
+    while True:
+        try:
+            with linked_trips._turn(user_id):
+                return _ask(*asked)
+        except linked_trips._NoTurn:
+            if time.monotonic() > until:
+                raise HostError(link_client.CROWDED) from None
+        time.sleep(0.1)
+
+
 def _not_answered(link_id: str, token: str, host: str, ex: HostError) -> NotSaved:
     if ex.code in (link_client.CROWDED, link_client.BUSY):
         _let_go(link_id, token)
@@ -355,6 +369,11 @@ def send(session: Session, user, trip_id: str, change: Change,
         raise NotSaved(STALE, host)
     if change.action == "withdraw" and change.unlock:
         body["unlock"] = True
+    user_id = link.user_id
+    try:
+        linked_trips._count(linked_trips.edit_limiter, user_id)
+    except linked_trips.Refused:
+        raise NotSaved(BUSY, host) from None
     link_id, host_url, credential = link.id, link.host_url, linked_trips._credential(link)
     if credential is None:
         raise NotSaved(OFF, host)
@@ -368,7 +387,7 @@ def send(session: Session, user, trip_id: str, change: Change,
         body["item"] = change.item
     token = _claim(link_id)
     try:
-        said = _ask(host_url, credential, body)
+        said = _in_turn(user_id, host_url, credential, body)
     except HostError as ex:
         raise _not_answered(link_id, token, host, ex) from None
     if said.refused == NOT_ALLOWED:

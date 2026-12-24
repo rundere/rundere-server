@@ -18,7 +18,7 @@ import pytest
 from test_two_accounts import (_ask, _body, _operations, _rows, _takes_an_id,
                                world)   # noqa: F401 - `world` is a fixture
 
-from app import db, models as m, oauth, scope
+from app import authn, db, models as m, oauth, scope
 from app.config import settings
 
 # What a person may do with a linked trip, and nothing else.
@@ -61,6 +61,14 @@ def linked(world, request, monkeypatch):   # noqa: F811
             {"role": "manager"})
         if request.param == "traveller":
             _takes_changes(s, ana, monkeypatch)
+        # A walk before this one may have closed her household or taken her out of it.
+        if s.get(m.HouseholdMember, ana.user.id) is None:
+            home = m.Household(name="again")
+            s.add(home)
+            s.flush()
+            s.add(m.HouseholdMember(user_id=ana.user.id, household_id=home.id, role="manager"))
+        else:
+            s.get(m.HouseholdMember, ana.user.id).role = "manager"
         s.commit()
         manager = SimpleNamespace(user=s.get(m.User, ana.ids["member_id"]))
     asked_about = SimpleNamespace(**{**vars(ana), "ids": {**ana.ids, **ana.joined}})
@@ -108,7 +116,9 @@ def _names_a_trip(path, op, about):
 def test_no_route_changes_a_linked_trip(linked):
     before, bad, asked, sent = _copy(linked.engine, linked.about.joined), [], 0, set()
     assert before
-    for method, path, op in _operations():
+    # These end her place in the household: after the routes that need it.
+    last = re.compile(r"/settings/household/(close|leave|step-down)|/members/")
+    for method, path, op in sorted(_operations(), key=lambda o: bool(last.search(o[1]))):
         if method == "get" or path.startswith(("/users", "/account", "/logout")):
             continue
         if re.search(r"{\w+}", path) and not _takes_an_id(path, linked.about):
@@ -117,6 +127,12 @@ def test_no_route_changes_a_linked_trip(linked):
         if said_yes and "/trips/{trip_id}/" in path:
             continue
         asked += 1
+        its_person = (path not in SAME_FOR_ANY_PERSON and "/household/people/" in path
+                      or path.startswith("/api/")
+                      and "for" in {q["name"] for q in op.get("parameters", [])})
+        if its_person:                # or the 404 would only say that she isn't in a household
+            with db.SessionLocal() as s:
+                assert scope.is_household_manager(s, s.get(m.User, linked.ana.user.id)), path
         r = _ask(linked.client, linked.ana, method, path, op, linked.about, linked.about.ids)
         now = _copy(linked.engine, linked.about.joined)
         if now != before:
@@ -128,6 +144,8 @@ def test_no_route_changes_a_linked_trip(linked):
         elif "{trip_id}" in path and r.status_code not in (403, 404):
             bad.append(f"{method} {path} answered {r.status_code}: refuse it, or list it in "
                        "ALLOWED with the reason")
+        elif its_person and r.status_code != 404:
+            bad.append(f"{method} {path} answered {r.status_code} for one of its people")
         elif _names_a_trip(path, op, linked.about) and not said_yes and r.status_code >= 500:
             bad.append(f"{method} {path}: {r.status_code} {r.text[:200]}")
     assert asked > 100
@@ -168,6 +186,11 @@ SAME_FOR_ANY_ID = {("get", "/trips/{trip_id}/activity/fields"),
                    ("get", "/trips/{trip_id}/adventurelog"),
                    ("post", "/trips/{trip_id}/delete"),
                    ("post", "/trips/{trip_id}/activity/{activity_id}/delete")}
+
+
+# The walk sends no name, which is refused before anyone is looked up. Asked with one in
+# test_its_people_enter_no_household_claim_or_archive.
+SAME_FOR_ANY_PERSON = {"/settings/household/people/{person_id}/rename"}
 
 
 def _tools(client, user):
@@ -316,7 +339,7 @@ def test_the_jobs_that_look_places_up_leave_it_alone(linked):
 
 def test_its_people_are_in_no_picker_or_match(linked):
     """The names on a linked trip belong to nobody here (§6.1)."""
-    from app import acting, accounts_routes, authn, resolving
+    from app import acting, accounts_routes, resolving
     host, name = linked.about.joined["traveler_id"], f"{linked.ana.mark} host"
     with db.SessionLocal() as s:
         for person in (linked.ana, linked.others["admin"]):
@@ -328,10 +351,96 @@ def test_its_people_are_in_no_picker_or_match(linked):
         assert str(host) not in {i.id for i in resolving.load_identities(s)}
         assert host not in {t.id for t in accounts_routes._travelers(s)}
         assert accounts_routes._named_traveler(s, name) is None
-        assert authn.resolve_traveler(s, traveler_id=host, new_name=None) is None
+        for unknown in (host, 2**30):                 # the same answer for both
+            with pytest.raises(authn.InHousehold):
+                authn.resolve_traveler(s, traveler_id=unknown, new_name=None)
         # Another server's names must not show an account here, or be shown one.
         assert linked.ana.user.id not in {u.id for u in s.query(m.User).filter(
             scope.known_account_filter(s, s.get(m.User, linked.others["stranger"].user.id)))}
+
+
+def test_its_people_enter_no_household_claim_or_archive(linked):
+    """SPEC-16 §6: nor do they take a name from one of the person's own people."""
+    from app import accounts_routes, archive, households
+    host, name = linked.about.joined["traveler_id"], f"{linked.ana.mark} host"
+    with db.SessionLocal() as s:
+        ana, admin = (s.get(m.User, p.user.id) for p in (linked.ana, linked.others["admin"]))
+        assert host not in {t.id for t in households.can_bring(s, ana)}
+        with pytest.raises(households.NotFound):
+            households.rename_person(s, ana, host, "Changed")
+        s.rollback()
+        assert name not in {p["name"] for p in archive.people_section(s, ana)["people"]}
+        child = s.get(m.TravelerIdentity, linked.ana.ids["person_id"])
+        child.display_name = name
+        assert households._free_name(s, child, ana.id) == name
+        s.rollback()
+        # An id SQLite gave out again, on an old request to be linked.
+        ana.requested_traveler_id, ana.link_requested_at = host, m._now()
+        s.flush()
+        assert accounts_routes._asked_admins(s, ana) is None
+        s.rollback()
+        with pytest.raises(authn.InHousehold):
+            authn.link_traveller(s, admin, host)
+        s.rollback()
+        with pytest.raises(authn.InHousehold):
+            authn.create_user(s, "hostile-host", "a long password", traveler_id=host)
+        s.rollback()
+
+
+def test_a_child_can_have_a_name_from_a_linked_trip(linked):
+    name = f"{linked.ana.mark} host"
+    head = {"Cookie": f"{settings.auth_cookie_name}={authn.issue_web_token(linked.ana.user)}"}
+    r = linked.client.post("/settings/household/people", data={"name": name}, headers=head)
+    assert "msg=" in r.headers["location"]
+    with db.SessionLocal() as s:
+        new = s.query(m.TravelerIdentity).filter_by(display_name=name, link_id=None).one()
+        assert new.household_id
+        s.delete(new)
+        s.commit()
+
+
+def test_the_admin_tables_show_none_of_it(linked):
+    """Every table under /admin: its list, search, export, form and look-ups, and the
+    addresses that take an id, asked for each row of the copy."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.admin import mount_admin
+    # app.main's own admin reads the database it was started with, not this test's.
+    server = FastAPI()
+    mount_admin(server, linked.engine)
+    web = TestClient(server, raise_server_exceptions=False, follow_redirects=False)
+    before, bad = _copy(linked.engine, linked.about.joined), []
+    joined, mark = linked.about.joined, linked.ana.mark
+    with db.SessionLocal() as s:
+        link = s.query(m.LinkedTrip.id).filter_by(trip_id=joined["trip_id"]).scalar()
+    hidden = [f"{mark} joined", f"{mark} bistro", f"{mark} host",
+              f"{linked.ana.name}-host.example.test"]
+
+    def ask(method, path, **kw):
+        r = web.request(method, path, **kw)
+        if found := [x for x in hidden if x in r.text]:
+            bad.append(f"{method} {path} ({r.status_code}) shows {found}")
+        return r
+    home = ask("get", "/admin/")
+    tables = sorted(set(re.findall(r"/admin/([a-z-]+)/list", home.text)))
+    assert home.status_code == 200 and "traveler-identity" in tables and len(tables) >= 5
+    guest = linked.ana.ids["traveler_id"]                     # one of this server's own opens
+    assert ask("get", f"/admin/traveler-identity/details/{guest}").status_code == 200
+    for table in tables:
+        for path in ("list?pageSize=1000", f"list?search={mark}", "create", "export/csv",
+                     "export/json", f"ajax/lookup?name=owner&term={mark}"):
+            ask("get", f"/admin/{table}/{path}")
+        for pk in (joined["traveler_id"], joined["trip_id"], joined["activity_id"], link):
+            for path in (f"details/{pk}", f"edit/{pk}", f"{pk}/display_name/download/",
+                         f"{pk}/display_name/preview/"):
+                if (r := ask("get", f"/admin/{table}/{path}")).status_code == 200:
+                    bad.append(f"/admin/{table}/{path} opened")
+            ask("post", f"/admin/{table}/edit/{pk}", data={"display_name": "H", "kind": "guest"})
+            for method in ("delete", "post"):
+                ask(method, f"/admin/{table}/delete?pks={pk}")
+    if _copy(linked.engine, joined) != before:
+        bad.append("the copy changed")
+    assert not bad, "\n".join(bad)
 
 
 def test_with_sign_in_off_it_still_cannot_be_changed(linked, monkeypatch):

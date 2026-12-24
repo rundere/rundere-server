@@ -15,6 +15,7 @@ from test_linked_trips import (REF, Host, _item, _items, _join, _link, _refresh,
                                me)   # noqa: F401 - `me` is a fixture
 
 from app import link_client, link_edits, linked_edits, linked_trips, models as m
+from app.auth import RateLimiter
 from app.config import settings
 from app.db import SessionLocal
 from app.main import app
@@ -334,6 +335,25 @@ def test_a_refresh_under_way_is_waited_for(me, host, monkeypatch):   # noqa: F81
     linked_edits._let_go(_link(trip_id).id, token)
     me.post(f"/trips/{trip_id}/activity", **TYPED)
     assert len(host.sent) == 1
+
+
+def test_one_person_has_two_places_and_a_number_of_changes(me, host, monkeypatch):   # noqa: F811
+    trip_id = _join(me, host)
+    monkeypatch.setattr(linked_edits, "CLAIM_WAIT", 0.3)
+    with linked_trips._turn(me.id), linked_trips._turn(me.id):
+        r = me.post(f"/trips/{trip_id}/activity", **TYPED)
+        assert "Nothing was changed" in _text(r) and "Café Example" in r.text and not host.sent
+    monkeypatch.setattr(linked_trips, "edit_limiter", RateLimiter(1, 600))
+    # Joining and "Try again" are counted apart, and so is nothing at all to send.
+    monkeypatch.setattr(linked_trips, "ask_limiter", RateLimiter(0, 600))
+    monkeypatch.setattr(linked_trips, "refresh_limiter", RateLimiter(0, 600))
+    path = f"/api/v1/trips/{trip_id}/activities"
+    same = f"{path}/{_items(trip_id)['Bistro Example'].id}"
+    for _ in range(3):
+        assert me.ask("patch", same, json={}).status_code == 200
+    new = {"type": "dining", "values": {"name": "Kiosk"}}
+    assert [me.ask("post", path, json=new).status_code for _ in range(2)] == [201, 429]
+    assert len(host.sent) == 1 and _link(trip_id).claim is None
 
 
 # ------------------------------------------------------------------ apps and assistants

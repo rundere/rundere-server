@@ -35,7 +35,7 @@ from pathlib import Path
 import jsonschema
 from sqlalchemy.orm import Session
 
-from app import archive_read, link_client, link_payload, trip_links
+from app import archive_read, link_client, link_payload, scope, trip_links
 from app.models import TripActivity, TripLink, TripLinkEdit, TripTraveler
 from app.trip_outgoing import FIELDS, OTHER_LINK, TEXT_MAX, TIMES, _HTTP, year_ok
 from app.trips import geo as geo_svc
@@ -107,9 +107,11 @@ def fits(body) -> None:
 
 def may_edit(session: Session, link, trip) -> bool:
     """Does this link change the trip? The one rule, for what is sent and for what is
-    taken."""
-    return link.role == trip_links.TRAVELLER and session.get(
-        TripTraveler, {"trip_id": trip.id, "traveler_id": link.traveler_id}) is not None
+    taken. Not while the person waits for the trip's owner (SPEC-16 §6): they are only a
+    name on it until then, also with a link from before they had an account."""
+    return link.role == trip_links.TRAVELLER and session.query(TripTraveler.traveler_id).filter(
+        TripTraveler.trip_id == trip.id, TripTraveler.traveler_id == link.traveler_id,
+        scope.open_roster()).first() is not None
 
 
 def _now() -> datetime:

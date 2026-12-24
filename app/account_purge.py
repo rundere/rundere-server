@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import or_
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app import ownership, scope
@@ -46,7 +46,7 @@ from app.models import (AccountDeletion, AccountEvent, AiCall, AlertState, ApiKe
                         OAuthClient, OAuthCode, OAuthGrant, Origin, PackingItem, PackingPlan,
                         PackingProfile, PackingTemplate, PackingTemplateItem,
                         PasswordResetToken, PersonalApiToken, PlaceList, PlaceListMember,
-                        RefreshToken, SavedPlace, SavedPlaceFiling, ServerSetting,
+                        RefreshToken, RosterWait, SavedPlace, SavedPlaceFiling, ServerSetting,
                         TravelItem, TravelerIdentity, Trip, TripActivityTraveler,
                         TripBudgetItem, TripBudgetTraveler, TripExpense,
                         TripExpenseComment, TripExpenseShare, TripLink, TripMember, TripRate,
@@ -56,6 +56,7 @@ from app.models import (AccountDeletion, AccountEvent, AiCall, AlertState, ApiKe
 log = logging.getLogger("yonder.account_purge")
 
 HAND, DELETE = "hand", "delete"
+_PURGE_LOCK = 0x72756E01                # any fixed number no other advisory lock uses
 
 # Which step below deals with each table. Checked against the registry at
 # import: a new table whose deletion treatment isn't "untouched" must be given
@@ -69,7 +70,7 @@ _STEPS: dict[str, str] = {
     "trip_members": "surviving_trips", "trip_links": "surviving_trips",
     "trip_share_requests": "surviving_trips",
     "linked_trips": "linked",
-    "trip_expenses": "surviving_trips",
+    "trip_expenses": "surviving_trips", "roster_waits": "surviving_trips",
     "trip_expense_comments": "surviving_trips", "trip_budget_items": "surviving_trips",
     "trip_rates": "surviving_trips",
     # per-person data on a trip
@@ -148,9 +149,10 @@ def accounts_on(session: Session, trip: Trip, *, leaver_id: str) -> list[User]:
     longest-standing account first. An account that can't use the trip today
     (deactivated, or itself waiting to be deleted) comes after every account
     that can, so a trip isn't handed to someone on their way out while
-    somebody else is there. A guest with no login isn't an account."""
+    somebody else is there. A guest with no login isn't an account, and nor, here,
+    is someone whose account the trip's owner hasn't agreed to (SPEC-16 §6)."""
     roster = [t for (t,) in session.query(TripTraveler.traveler_id)
-              .filter(TripTraveler.trip_id == trip.id)]
+              .filter(TripTraveler.trip_id == trip.id, scope.open_roster())]
     travellers = (session.query(User).filter(User.traveler_id.in_(roster)).all()
                   if roster else [])
     member_ids = [u for (u,) in session.query(TripMember.user_id)
@@ -202,6 +204,7 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
     """Delete the account `user_id` and everything of theirs. The caller
     commits (then calls `remove_files`) or rolls back. `actor_id` and
     `by_admin` only shape the one audit row that remains."""
+    _one_at_a_time(session, user_id)
     user = session.get(User, user_id)
     if user is None:
         raise Refused("no such account")
@@ -221,9 +224,11 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
     _per_person(session, uid, res)
     _own(session, uid, res)
     _captures(session, uid, res)
+    # Before the travellers: the people without a login whom the leaver added stay
+    # with the household, as another manager's (SPEC-16 §6).
+    _household(session, uid, res)
     _traveller(session, uid, tid, doomed_guests, res)
     _owned_travellers(session, uid, res)
-    _household(session, uid, res)
     _sign_in(session, uid, res)
     _unlink(session, uid, res, by_admin)
 
@@ -240,6 +245,19 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
     return res
 
 
+def _one_at_a_time(session: Session, user_id: str) -> None:
+    """Two accounts going at once would each hand trips and people to the other,
+    who is gone by the time both commit. So the second purge waits here, before it
+    reads anything, and then finds the first account gone. Until the commit."""
+    session.flush()                                # expire_all would drop it
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(select(func.pg_advisory_xact_lock(_PURGE_LOCK)))
+    else:                                          # SQLite: its one writer
+        session.query(User).filter(User.id == user_id).update(
+            {"id": User.id}, synchronize_session=False)
+    session.expire_all()
+
+
 def _delete(session: Session, res: Result, model, *where) -> int:
     n = session.query(model).filter(*where).delete(synchronize_session=False)
     res.add(model.__tablename__, n)
@@ -254,6 +272,7 @@ def _linked(session: Session, uid: str, res: Result) -> None:
     from app import linked_trips
     from app.models import LinkedTrip
     from app.trips.purge import purge_trip
+    linked_trips.let_go(session, uid)
     res.farewells = linked_trips.farewells(session, uid)
     copies = session.query(Trip).filter(Trip.owner_id == uid, ~scope.not_linked()).all()
     res.add("linked_trips", session.query(LinkedTrip).filter(LinkedTrip.user_id == uid).count())
@@ -268,6 +287,7 @@ def _trips(session: Session, uid: str, tid: int | None, choices: dict | None,
            res: Result) -> set[int]:
     """Delete or hand over each trip the leaver owns. Returns the guests who
     were on the deleted trips, for `_traveller` to look at afterwards."""
+    from app.trips import who
     from app.trips.purge import purge_trip
     doomed_guests: set[int] = set()
     for trip in session.query(Trip).filter(scope.own_trips(uid)).order_by(Trip.id).all():
@@ -300,6 +320,11 @@ def _trips(session: Session, uid: str, tid: int | None, choices: dict | None,
         purge_trip(session, trip)
         res.trips_deleted += 1
     session.flush()
+    # Whom the leaver never agreed to, their trips' new owners haven't either.
+    waits = [t for (t,) in session.query(RosterWait.traveler_id)
+             .filter(RosterWait.owner_id == uid)]
+    for heir_id in sorted({h for _, h in res.handed}):
+        who.keep_waiting(session, heir_id, waits)
     res.add("trips", res.trips_deleted)
     return doomed_guests
 
@@ -309,6 +334,7 @@ def _surviving_trips(session: Session, uid: str, tid: int | None, res: Result) -
     just handed over."""
     _delete(session, res, TripMember, TripMember.user_id == uid)
     _delete(session, res, TripShareRequest, TripShareRequest.requested_by == uid)
+    _delete(session, res, RosterWait, RosterWait.owner_id == uid)
     session.query(TripShareRequest).filter(TripShareRequest.user_id == uid).update(
         {"user_id": None}, synchronize_session=False)       # D-285: see app/ownership.py
     # Invitations the leaver made on trips they don't own (an admin, for an ownerless
@@ -450,6 +476,7 @@ def _traveller(session: Session, uid: str, tid: int | None, doomed_guests: set[i
     if tid is not None:
         for model in (HomeProfile, PackingProfile, DiscoveryProfile):
             _delete(session, res, model, model.traveler_id == tid)
+        who.stop_waiting(session, tid)
         row = session.get(TravelerIdentity, tid)
         if row is not None and _referenced(session, tid):
             # Other people's timelines still say who flew: the name stays, as a
@@ -465,12 +492,15 @@ def _traveller(session: Session, uid: str, tid: int | None, doomed_guests: set[i
             res.add("traveler_identities", 1)
             res.traveller = "deleted"
     # Guests who were only on the leaver's deleted trips, are on no other trip
-    # and are linked to no account. The ids come from the leaver's own trips.
+    # and are linked to no account. The ids come from the leaver's own trips. Not
+    # someone who belongs to another account: a parent's child, with all that was
+    # entered for them, isn't the owner of a trip's to delete (SPEC-16 §6).
     for gid in sorted(doomed_guests):
         row = session.get(TravelerIdentity, gid)
-        if row is None or row.generic or row.kind == "self":
+        if row is None or row.generic or row.kind == "self" or row.household_id is not None:
             continue
-        if session.query(User).filter(User.traveler_id == gid).count():
+        if session.query(User).filter(or_(User.traveler_id == gid, and_(
+                User.id == row.owner_id, User.id != uid))).count():
             continue
         if _referenced(session, gid):
             continue
@@ -484,8 +514,12 @@ def _traveller(session: Session, uid: str, tid: int | None, doomed_guests: set[i
 def _owned_travellers(session: Session, uid: str, res: Result) -> None:
     """The people the leaver created (D-265). One that a surviving trip still
     lists passes to the owner of the earliest such trip (the backfill's rule,
-    migration 0062), or to nobody (admins only). One that nothing lists, and
-    no account is, was only the leaver's and goes, with its profiles."""
+    migration 0062), or to nobody (admins only), as a name: what the leaver
+    entered for them, such as a child's homes and allergies, isn't the next
+    owner's to read. One that nothing lists, and no account is, was only the
+    leaver's and goes, with its profiles."""
+    from app import households
+    from app.trips import who
     for row in (session.query(TravelerIdentity)
                 .filter(TravelerIdentity.owner_id == uid).all()):
         linked = session.query(User).filter(User.traveler_id == row.id,
@@ -496,7 +530,17 @@ def _owned_travellers(session: Session, uid: str, res: Result) -> None:
                     .filter(TripTraveler.traveler_id == row.id, Trip.owner_id.isnot(None),
                             Trip.owner_id != uid)
                     .order_by(Trip.created_at, Trip.id).first())
-            row.owner_id = heir[0] if heir else None
+            if heir:
+                households.give(session, row, heir[0])     # who may have a Mia already
+            else:
+                row.owner_id = None
+            if not linked:
+                for model in (HomeProfile, PackingProfile, DiscoveryProfile):
+                    _delete(session, res, model, model.traveler_id == row.id)
+                row.aliases = []
+                row.airtrail_user_id = None
+                row.nationality = row.base_currency = row.timezone = row.notes = None
+                who.nobodys_words(session, row)
             continue
         for model in (HomeProfile, PackingProfile, DiscoveryProfile):
             _delete(session, res, model, model.traveler_id == row.id)

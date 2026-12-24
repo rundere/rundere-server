@@ -165,7 +165,7 @@ if DEPS:
         """`additionalProperties: false` on every object a schema defines (§2.3)."""
         names = {p.name for p in SCHEMAS.glob("*.schema.json")}
         assert names == {f"{n}.schema.json" for n in (
-            "manifest", "account", "traveller", "discovery", "packing", "trip", "places",
+            "manifest", "account", "traveller", "people", "discovery", "packing", "trip", "places",
             "journal", "documents", "trip-manifest", "trip-file")}
 
         VALUES = "trip-file.schema.json/properties/timeline/items/properties/values"

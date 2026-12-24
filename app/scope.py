@@ -237,12 +237,20 @@ def _member_trip_ids(session, user) -> set[str]:
             session.query(TripMember.trip_id).filter_by(user_id=user.id).all()}
 
 
+def open_roster():
+    """The roster rows that open their trip to the person's account, for
+    query(TripTraveler). A place on a trip normally does (D-199). It doesn't while
+    the trip's owner hasn't agreed to an account a household manager linked
+    (SPEC-16 §6): that person is still only a name there."""
+    return TripTraveler.awaiting_owner.is_(False)
+
+
 def _roster_trip_ids(session, user) -> set[str]:
     """Trips the user is a TRAVELLER on (implicit full access)."""
     if user is None or getattr(user, "traveler_id", None) is None:
         return set()
-    return {row[0] for row in
-            session.query(TripTraveler.trip_id).filter_by(traveler_id=user.traveler_id).all()}
+    return {row[0] for row in session.query(TripTraveler.trip_id).filter(
+        TripTraveler.traveler_id == user.traveler_id, open_roster()).all()}
 
 
 class Loaded:
@@ -270,8 +278,9 @@ def _is_traveller(session, user, trip, loaded=None) -> bool:
         return False
     if loaded is not None:
         return trip.id in loaded.roster
-    return session.query(TripTraveler).filter_by(
-        trip_id=trip.id, traveler_id=user.traveler_id).count() > 0
+    return session.query(TripTraveler).filter(
+        TripTraveler.trip_id == trip.id, TripTraveler.traveler_id == user.traveler_id,
+        open_roster()).count() > 0
 
 
 def _is_member(session, user, trip, loaded=None) -> bool:
@@ -390,18 +399,73 @@ def household_people(session, user) -> list[tuple[str, int | None]]:
                     User.id != user.id, usable_account())]
 
 
-def visible_traveler_ids(session, user, *, household: bool = True) -> set[int] | None:
+def managed_people(session, user):
+    """The people without a login this person looks after (SPEC-16 §3), as a
+    predicate for query(TravelerIdentity): those in the household they manage now.
+    Never the `self` traveller, whose homes and preferences are also the server's
+    defaults."""
+    from app.models import TravelerIdentity
+    if not is_household_manager(session, user):
+        return false()
+    return and_(TravelerIdentity.household_id == household_of(session, user).household_id,
+                TravelerIdentity.kind != "self", TravelerIdentity.generic.is_(False),
+                no_account())
+
+
+def no_account():
+    """A traveller no account is linked to, open or closed."""
+    from app.models import TravelerIdentity
+    return TravelerIdentity.id.notin_(
+        select(User.traveler_id).where(User.traveler_id.isnot(None)))
+
+
+def acts_for_filter(session, user):
+    """Whose profiles this person may open and change besides their own, for
+    query(TravelerIdentity). The one rule for acting for someone, on the web and
+    in the API:
+
+    - **Never someone with an account** (D-211), nor a placeholder guest, who has
+      no profile (D-100).
+    - **Someone in a household:** its managers, and nobody else. An admin gets
+      nothing there for being one (SPEC-16 §4).
+    - **Anyone else:** an admin, among the people they can see or that belong to
+      nobody (D-265)."""
+    from app.models import TravelerIdentity
+    if user is None:
+        return false()
+    may = managed_people(session, user)
+    if is_admin(user):
+        may = or_(may, and_(TravelerIdentity.household_id.is_(None),
+                            or_(traveler_filter(session, user, household=False),
+                                TravelerIdentity.owner_id.is_(None))))
+    return and_(may, TravelerIdentity.generic.is_(False), own_people(), no_account())
+
+
+def can_act_for(session, user, traveler_id: int) -> bool:
+    """May this person open and change this traveller's profiles? Before a write,
+    ask through `acting.hold`, which keeps the answer true until the commit."""
+    from app.models import TravelerIdentity
+    return session.query(TravelerIdentity.id).filter(
+        TravelerIdentity.id == traveler_id, acts_for_filter(session, user)).first() is not None
+
+
+def visible_traveler_ids(session, user, *, household: bool = True,
+                         accounts: bool = False) -> set[int] | None:
     """The travellers this person may see and pick (D-265), or None meaning
     "all" (auth off). Yourself; the travellers on trips you own, are shared
     or travel on (the guests on them, and through them the users you travel
     with); the owners and sharers of those trips; the travellers you created;
-    and the accounts in your household (SPEC-16 §4). Admins get the same rule here: their pickers don't list
+    the accounts in your household, and for its managers the people without a
+    login in it (SPEC-16 §4). Admins get the same rule here: their pickers don't list
     everyone's people. The admin Travellers page lists all (D-124).
 
     `household=False` is for matching a name nobody picked (a booking's
     passenger, a guest typed by name). Being matched puts someone on a trip, and
     a person on it can edit it (D-199), so a household member is only ever added
-    by being picked."""
+    by being picked.
+
+    `accounts=True` leaves out someone seen only where they are still just a name
+    (`open_roster`), for deciding whose ACCOUNT this person knows."""
     if unrestricted(user):
         return None
     if user is None:
@@ -413,7 +477,8 @@ def visible_traveler_ids(session, user, *, household: bool = True) -> set[int] |
     trips = _own_trip_ids(session, user)
     if trips:
         ids |= {row[0] for row in session.query(TripTraveler.traveler_id)
-                .filter(TripTraveler.trip_id.in_(trips))}
+                .filter(TripTraveler.trip_id.in_(trips),
+                        open_roster() if accounts else true())}
         people = _trip_people(session, trips)
         if people:
             ids |= {row[0] for row in session.query(User.traveler_id)
@@ -422,6 +487,8 @@ def visible_traveler_ids(session, user, *, household: bool = True) -> set[int] |
             .filter(TravelerIdentity.owner_id == user.id, own_people())}
     if household:
         ids |= {tid for _, tid in household_people(session, user) if tid is not None}
+        ids |= {row[0] for row in session.query(TravelerIdentity.id)
+                .filter(managed_people(session, user))}
     return ids
 
 
@@ -446,7 +513,7 @@ def known_account_filter(session, user):
     trips = _own_trip_ids(session, user)
     people = _trip_people(session, trips) if trips else set()
     people |= {uid for uid, _ in household_people(session, user)}
-    seen = visible_traveler_ids(session, user) or set()
+    seen = visible_traveler_ids(session, user, accounts=True) or set()
     return or_(User.id.in_(people), User.traveler_id.in_(seen))
 
 

@@ -217,6 +217,57 @@ def test_no_reference_reaches_outside_the_trip(w, ed):   # noqa: F811
     assert _edits(w) == []
 
 
+def test_a_manager_and_a_waiting_person_gain_nothing(w, ed):   # noqa: F811
+    """SPEC-16 §4, §6. Sam manages the household Mum is in, and Mum changes Ana's trip from
+    another server. Then Mum gets an account, and Ana hasn't agreed to it yet."""
+    from app import authn, scope
+    ref = ed.add().json()["ref"]
+    paths = (f"{API}/trips/{w.trip}", f"{API}/trips/{w.trip}?for={w.people['mum']}",
+             f"/trips/{w.trip}?for={w.people['mum']}")
+
+    def shut_out(head):
+        for path in paths:
+            assert client.get(path, headers=head).status_code == 404, path
+        item = f"{API}/trips/{w.trip}/activities/{ref}"
+        assert client.patch(item, headers=head, json={"cancelled": True}).status_code == 404
+        assert client.post(f"{item}/lock", headers=head).status_code == 404
+        assert ref not in client.get(f"{API}/trips", headers=head).text
+    with SessionLocal() as s:
+        home = m.Household(name="Example home")
+        s.add(home)
+        s.flush()
+        s.add(m.HouseholdMember(user_id=w.ids["sam"], household_id=home.id, role="manager"))
+        s.get(m.TravelerIdentity, w.people["mum"]).household_id = home.id
+        s.commit()
+        home = home.id
+        assert scope.can_act_for(s, s.get(m.User, w.ids["sam"]), w.people["mum"])
+    try:
+        assert ed.send("change", ref, item={"proposed": {"start": "2031-05-03"}}).status_code == 200
+        shut_out(w.heads["sam"])
+        version = ed.item(ref)["version"]
+        with SessionLocal() as s:
+            moe = m.User(username=f"tl-moe-{w.tag}", email=f"moe-{w.tag}@example.test",
+                         auth_source="local", traveler_id=w.people["mum"])
+            s.add(moe)
+            s.get(m.TripTraveler, (w.trip, w.people["mum"])).awaiting_owner = True
+            s.commit()
+            moe, head = moe.id, {"Authorization": f"Bearer {authn.issue_access_token(moe)}"}
+        r = ed.send("lock", ref, version)
+        assert (r.status_code, r.json()["code"]) == (403, "not_allowed")
+        assert "editing" not in ed.doc() and "2031-05-03" not in json.dumps(ed.doc())
+        shut_out(head)
+        w.change(m.TripTraveler, (w.trip, w.people["mum"]), awaiting_owner=False)
+        assert ed.send("lock", ref, version).status_code == 200
+        assert client.get(paths[0], headers=head).status_code == 200
+    finally:
+        with SessionLocal() as s:
+            s.query(m.User).filter_by(username=f"tl-moe-{w.tag}").delete()
+            s.query(m.HouseholdMember).filter_by(household_id=home).delete()
+            s.get(m.TravelerIdentity, w.people["mum"]).household_id = None
+            s.query(m.Household).filter_by(id=home).delete()
+            s.commit()
+
+
 # ------------------------------------------------------------------ versions and repeats
 def test_a_change_to_something_older_is_refused_with_how_it_is_now(w, ed):   # noqa: F811
     ref = w.item("dining", DINNER)
@@ -460,6 +511,13 @@ def test_one_link_can_neither_fill_the_trip_nor_keep_the_server_busy(w, ed, monk
     monkeypatch.setattr(link_edits, "MAX_A_DAY", 4)
     r = ed.send("lock", refs[0])
     assert r.status_code == 429 and r.headers["retry-after"]
+    # Too many people named on the trip's items: refused, and nothing is written.
+    monkeypatch.setattr(link_edits, "MAX_A_DAY", 99)
+    monkeypatch.setattr(link_edits, "MAX_BYTES", 4_000_000)
+    monkeypatch.setattr(link_payload, "MAX_TAGS", 0)
+    r = ed.send("change", refs[0], item={"for": [ed.person("Mum")]})
+    assert (r.status_code, r.json()["code"]) == (422, "full")
+    assert ed.item(refs[0])["for"] == []
     # The rest of the link goes on: a change is counted apart from a refresh.
     monkeypatch.setattr(link_routes, "edit_limiter", RateLimiter(1, 3600))
     doc = ed.doc()

@@ -145,20 +145,6 @@ def mount_admin(app, engine) -> None:
         column_labels = {"display_name": "Name", "kind": "Kind",
                          "generic": "Placeholder guest"}
 
-        # The names on somebody's linked trip are theirs alone (SPEC-14 §6.1): not
-        # listed, and a guessed id opens, changes and deletes nothing.
-        def list_query(self, request):
-            return super().list_query(request).where(scope.own_people())
-
-        def count_query(self, request):
-            return super().count_query(request).where(scope.own_people())
-
-        def form_edit_query(self, request):
-            return super().form_edit_query(request).where(scope.own_people())
-
-        async def get_object_for_delete(self, value):
-            row = await super().get_object_for_delete(value)
-            return row if row is None or row.link_id is None else None
         form_columns = ["display_name", "kind", "generic"]
         # `kind` is a closed vocabulary (self | guest, D-35) — force the choice.
         form_overrides = {"kind": wtforms.SelectField}
@@ -176,7 +162,31 @@ def mount_admin(app, engine) -> None:
                         "an account. Untick it to make this a real traveller."},
         }
 
+        # Someone in a household is its managers' alone (SPEC-16 §4), and a name on a
+        # linked trip its joiner's (SPEC-14 §6.1): not listed, and by id as missing as a
+        # wrong one, for the list, search, details, edit, rename and delete alike.
+        def list_query(self, request):
+            return super().list_query(request).where(
+                scope.own_people(), models.TravelerIdentity.household_id.is_(None))
+
+        def count_query(self, request):
+            return super().count_query(request).where(
+                scope.own_people(), models.TravelerIdentity.household_id.is_(None))
+
+        def _stmt_by_identifier(self, identifier):
+            return super()._stmt_by_identifier(identifier).where(
+                scope.own_people(), models.TravelerIdentity.household_id.is_(None))
+
+        async def on_model_delete(self, model, request):
+            from app.db import SessionLocal
+            from app.trips import who
+            with SessionLocal() as s:                   # SQLite gives the id out again
+                who.stop_waiting(s, model.id)
+                s.commit()
+
         async def on_model_change(self, data, model, is_created, request):
+            if model is None:                           # brought into a household just now
+                raise ValueError("That traveller can't be changed here.")
             # A placeholder is skipped everywhere (D-100): someone with a login
             # would vanish from their trips' preferences unasked (D-289).
             if data.get("generic") and not model.generic and not is_created:
