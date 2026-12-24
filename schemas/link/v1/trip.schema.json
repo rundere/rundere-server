@@ -314,7 +314,7 @@
             "properties": {
               "points": {
                 "type": "array",
-                "maxItems": 200,
+                "maxItems": 50,
                 "items": {
                   "type": "object",
                   "additionalProperties": false,

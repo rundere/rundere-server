@@ -302,12 +302,19 @@ async def same_origin_writes(request, call_next):
 # Nothing bounded a request body before: any signed-in client could stream
 # gigabytes into a form parse or a JSON body. A declared Content-Length over
 # the cap is refused at once; a chunked body is cut off once it passes it.
+from app import import_store  # noqa: E402
+
+
 class _BodyLimit:
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
         limit = settings.max_request_mb * 1024 * 1024
+        if scope["type"] == "http" and scope["path"] == import_store.UPLOAD_PATH:
+            # An import has its own limit, larger or smaller (SPEC-13 §7.7), plus
+            # room for the form around it. The route counts the file itself.
+            limit = (settings.import_max_mb + 1) * 1024 * 1024
         if scope["type"] != "http" or not limit:
             return await self.app(scope, receive, send)
         declared = dict(scope.get("headers") or []).get(b"content-length", b"")
@@ -381,6 +388,11 @@ async def demo_guard(request, call_next):
     return await call_next(request)
 
 
+from app.link_routes import guard as _link_guard  # noqa: E402
+
+app.middleware("http")(_link_guard)             # SPEC-14 §5.2; outermost, so it sees every answer
+
+
 # Review queue (D-18 / OQ-07): server-rendered, reached only via the internal
 # Traefik router — the public router exposes /ingest and nothing else.
 from fastapi.staticfiles import StaticFiles  # noqa: E402
@@ -396,6 +408,7 @@ from app.review.routes import router as review_router  # noqa: E402
 from app.trips.routes import router as trips_router  # noqa: E402
 from app.trips.link_routes import router as trip_links_router  # noqa: E402
 from app.trips.linked_routes import router as linked_trips_router  # noqa: E402
+from app.trips.file_routes import router as trip_file_router  # noqa: E402
 from app.trips.packing_settings import router as packing_settings_router  # noqa: E402
 from app.trips.costs import router as costs_router  # noqa: E402
 
@@ -407,6 +420,7 @@ app.include_router(capture_router)
 app.include_router(packing_settings_router)
 app.include_router(trip_links_router)
 app.include_router(linked_trips_router)       # SPEC-14 §6: /trips/join and the copies
+app.include_router(trip_file_router)      # /trips/import
 app.include_router(trips_router)
 app.include_router(costs_router)
 app.include_router(journal_router)

@@ -37,6 +37,7 @@ def purge_trip(session: Session, trip, *, link_id: str | None = None) -> None:
     expenses_svc.purge_trip(session, tid)
     documents.purge_trip(session, tid)          # its files go at once (D-196)
     from app import trip_links
+    trip_links.lock(session, tid)               # or an invitation could slip in after this
     trip_links.end(session, TripLink.trip_id == tid)
     if scope.is_linked(trip):
         from app import linked_trips

@@ -248,6 +248,9 @@ class Settings(BaseSettings):
     # waits to be downloaded (7 days). Empty = <artifacts_dir>/exports. Never
     # under a web root, and best kept out of backups (docs/self-hosting.md).
     export_dir: str = ""
+    # SPEC-13 §7.7 (D-276): the largest archive or trip file someone may upload to
+    # import. Its own limit, because it can exceed max_request_mb.
+    import_max_mb: int = 100
     inbox_dropped_days: int = 30
     inbox_trash_folder: str = ""
     # Absolute base (e.g. https://rundere.example.com) for links in emails. Empty

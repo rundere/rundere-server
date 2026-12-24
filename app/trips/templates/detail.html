@@ -57,6 +57,22 @@
       {% if not read_only %}
       <button class="btn btn-secondary"
               hx-get="/trips/{{ trip.id }}/edit?next=/trips/{{ trip.id }}" hx-target="#modal-root">Edit trip</button>
+      {% if can_make_file %}
+      {# SPEC-13 §7.6, D-276: a plain form, both boxes off unless the owner ticks them. #}
+      <details class="yn-menu">
+        <summary class="btn btn-secondary" title="Send someone a copy they can import into their own Run·dere">Trip file</summary>
+        <form class="yn-menu-list yn-pdf-form" method="post" action="/trips/{{ trip.id }}/trip-file">
+          <p class="yn-pdf-hint">A copy of this trip to send to someone, who can import it into their own Run·dere. It holds the timeline, places, and everyone's names. Never costs, files, Discover, packing or proposed times.</p>
+          <fieldset>
+            <legend>Also include</legend>
+            <label><input type="checkbox" name="notes" value="1"> Notes and cancellation reasons</label>
+            <label><input type="checkbox" name="booking" value="1"> Booking references (codes, seats, sources)</label>
+          </fieldset>
+          <p class="yn-pdf-hint">Once you've sent it you can't take it back or change it. Notes can hold codes too. Names, addresses, and a drive's stops and distance always go, even if Run·dere filled them in from a link in Source.</p>
+          <button class="btn btn-primary bp-sm" type="submit">Download trip file</button>
+        </form>
+      </details>
+      {% endif %}
       {% if my_role in ("owner", "admin") %}
       {% if trip.cancelled %}
       <button class="btn btn-secondary" title="Put the trip back on your plans"

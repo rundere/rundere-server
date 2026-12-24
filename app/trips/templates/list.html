@@ -6,6 +6,7 @@
   {% if not demo_mode() %}{# D-198 / YONDER-261 #}
   <div class="bp-head-actions">
     {% if can_join %}<a class="btn btn-secondary" href="/trips/join">Join a trip</a>{% endif %}
+    {% if can_import %}<a class="btn btn-ghost" href="/trips/import">Import a trip file</a>{% endif %}
     <button class="btn btn-primary" hx-get="/trips/new" hx-target="#modal-root">+ New trip</button>
   </div>
   {% endif %}

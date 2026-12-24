@@ -475,6 +475,26 @@ def is_first_party(request) -> bool:
     return bool(request.cookies.get(settings.auth_cookie_name))
 
 
+def is_connected_app(request) -> bool:
+    """Does this request carry the token of a connected assistant or another app (an
+    OAuth client that isn't the built-in one)? Narrower than `not is_first_party`: a
+    personal API token, which the person made for their own scripts, isn't one."""
+    authz = request.headers.get("authorization", "")
+    if authz[:7].lower() != "bearer ":
+        return False
+    claims = jwt_decode(authz[7:].strip()) or {}
+    return claims.get("typ") == "oauth" and not is_first_party(request)
+
+
+def refuse_connected_apps(request: "Request") -> None:
+    """FastAPI dependency for what sends a person's data off this server: only they
+    decide that, not an assistant that may have read somebody else's words."""
+    from fastapi import HTTPException
+    if is_connected_app(request):
+        raise HTTPException(status_code=403, detail="do this in the Run·dere app or on the "
+                            "web — connected assistants and apps can't")
+
+
 def first_party_user(request: "Request") -> "User":
     """FastAPI dependency: an authenticated user on a first-party credential
     (403 for connected apps and API tokens)."""

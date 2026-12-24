@@ -153,7 +153,8 @@
         var m = L.circleMarker([p.lat, lon], prop
           ? { radius: 7, color: f.colour, weight: 2, dashArray: '3 3', fillColor: f.colour, fillOpacity: 0.3 }
           : { radius: 7, color: '#fff', weight: 2, fillColor: f.colour, fillOpacity: 1 }).bindPopup(function () { return popup(f); });
-        if (p.label) m.bindTooltip(p.label, { direction: 'top', offset: [0, -6] });
+        // A text node: a label is text, whatever it holds.
+        if (p.label) m.bindTooltip(document.createTextNode(p.label), { direction: 'top', offset: [0, -6] });
         m.addTo(group);
       });
     });

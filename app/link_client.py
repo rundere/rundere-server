@@ -21,7 +21,6 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
-import math
 import re
 import ssl
 import threading
@@ -31,10 +30,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from app import link_payload, netpolicy
+from app import archive_read, link_payload, netpolicy
 from app.trip_links import MAX_ITEMS, SECRET
-from app.trip_outgoing import (FIELDS, MAX_LINE, MAX_LINES, TEXT_MAX, TIMES, _HTTP,
-                               _OTHER_LINK, _road, _when, day, year_ok)
+from app.trip_outgoing import (FIELDS, MAX_LINE, MAX_LINES, MAX_STOPS, OTHER_LINK, TEXT_MAX,
+                               TIMES, _HTTP, day, decode_road, moment, year_ok)
 
 READ_TIMEOUT = 10                        # one read, in seconds
 DEADLINE = 20                            # everything, from connecting to the last byte
@@ -211,21 +210,18 @@ def _status(ex) -> HostError:
                      _retry_after(ex.headers) if code in (429, 503) else None)
 
 
-def _object(data: bytes) -> dict:
-    """The JSON object in an answer. Python's reader also takes NaN and Infinity, which
-    no database column or page here does, and an exponent can still make the second."""
-    def no(_):
-        raise ValueError
+# A trip of 2,000 items that fills the 5 MB has fewer values than this, and what is
+# parsed stays a few dozen times smaller than what brackets alone could ask for.
+_JSON = archive_read.Limits(max_json=link_payload.MAX_BYTES, max_values=600_000)
 
-    def number(text):
-        value = float(text)
-        if not math.isfinite(value):
-            raise ValueError
-        return value
+
+def _object(data: bytes) -> dict:
+    """The JSON object in an answer, by the checks an uploaded trip file gets (SPEC-13
+    §7.6): no NaN, no repeated key, no string a database can't hold."""
     try:
-        doc = json.loads(data.decode("utf-8"), parse_constant=no, parse_float=number)
-    except (ValueError, RecursionError):         # UnicodeDecodeError is a ValueError
-        doc = None
+        doc = archive_read.parse_json(data, _JSON)
+    except archive_read.BadArchive as ex:
+        raise HostError(TOO_LARGE if str(ex) == archive_read.TOO_BIG else BAD_ANSWER) from None
     if not isinstance(doc, dict):
         raise HostError(BAD_ANSWER)
     return doc
@@ -282,15 +278,14 @@ _UNSEEN = dict.fromkeys([*range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200B,
 
 
 def _text(value, limit: int, *, lines: bool = False) -> str | None:
-    """Plain text, or None. No control characters: Postgres refuses NUL, and a lone
-    half of a surrogate pair can't be written at all."""
+    """Plain text, or None, without control characters. `_object` refused what can't be
+    stored at all."""
     if not isinstance(value, str):
         return None
     value = value[:limit * 2].replace("\r\n", "\n")
     out = "".join(c if c >= " " and c != "\x7f" and not "\x80" <= c <= "\x9f"
                   else c if lines and c in "\n\t" else " " if c in "\n\t\r" else ""
-                  for c in value.translate(_UNSEEN)
-                  if not "\ud800" <= c <= "\udfff")
+                  for c in value.translate(_UNSEEN))
     return out.strip()[:limit].strip() or None
 
 
@@ -356,13 +351,13 @@ def _values(kind: str, sent: dict) -> dict:
     for key in fields.always + fields.booking + fields.notes:
         value = sent.get(key)
         if key in TIMES:
-            value = _when(value) if isinstance(value, str) else None
+            value = moment(value) if isinstance(value, str) else None
             value = value if year_ok(value) else None
         else:
             value = _text(value, TEXT_MAX, lines=key in ("notes", "text"))
             if value and key == "mapLink" and not (_HTTP.match(value) and " " not in value):
                 value = None
-            elif value and key == "sourceLink" and _OTHER_LINK.match(value):
+            elif value and key == "sourceLink" and OTHER_LINK.match(value):
                 value = None
         if value:
             out[key] = value
@@ -390,7 +385,7 @@ class _Pins:
     def geo(self, sent) -> dict | None:
         if not isinstance(sent, dict):
             return None
-        points, sent_points = [], _list(sent.get("points", []), 200)
+        points, sent_points = [], _list(sent.get("points", []), MAX_STOPS)
         for p in sent_points:
             p = _dict(p)
             lat, lon = _number(p.get("lat"), -90, 90), _number(p.get("lon"), -180, 180)
@@ -409,7 +404,7 @@ class _Pins:
         if not isinstance(sent, dict):
             return None
         line, minutes = sent.get("polyline"), _number(sent.get("duration_minutes"), 0, 1_000_000)
-        road = _road(line) if isinstance(line, str) and len(line) <= 28_000 else None
+        road = decode_road(line) if isinstance(line, str) and len(line) <= 28_000 else None
         if not road or len(road) > min(MAX_LINE, self._road_left):
             line = None                          # the map joins the stops instead
         else:

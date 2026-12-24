@@ -15,7 +15,8 @@ from email.message import EmailMessage
 from app.config import settings
 
 log = logging.getLogger("yonder.email")
-_TOKEN = re.compile(r"[A-Za-z0-9_-]{40,}")
+# Also inside a quoted message: base64, and quoted-printable's broken lines.
+_TOKEN = re.compile(r"(?:[A-Za-z0-9_+/=-]|\\[rn]){40,}")
 
 
 def email_configured() -> bool:

@@ -795,6 +795,8 @@ def _bad(host, doc=None, **kw):
 @pytest.mark.parametrize("name,body", [
     ("not json", b"<html>hello</html>"), ("empty", b""), ("a list", b"[]"),
     ("not text", b"\xff\xfe\x00"), ("deep", b"[" * 200_000), ("nan", b'{"version": NaN}'),
+    ("nul", b'{"version": 1, "x": "\\u0000"}'), ("half a pair", b'{"x": "\\ud800"}'),
+    ("a key twice", b'{"version": 1, "version": 1}'), ("infinity", b'{"x": 1e999}'),
     ("no fields", b"{}"), ("version", b'{"version": 2}')])
 def test_an_answer_that_is_not_a_trip(me, host, name, body):
     trip_id = _join(me, host)
@@ -819,6 +821,8 @@ def _broken(change):
     lambda d: d["people"].append("Ana"), lambda d: d["timeline"].append(None),
     lambda d: d["timeline"][0].update(ref=7), lambda d: d["timeline"][0].update(values=[1]),
     lambda d: d["timeline"][0].update(geo={"points": "x"}), lambda d: d.update(server_id="x" * 99),
+    lambda d: d["timeline"][0].update(geo={"points": [
+        {"role": "via", "lat": 1, "lon": 2}] * 51}),
     lambda d: d.update(timeline=[_item(f"n{i}") for i in range(2001)]),
     lambda d: d.update(people=[{"ref": f"{i:032x}", "name": "N"} for i in range(201)]),
 ])
@@ -835,7 +839,7 @@ def test_only_known_fields_and_plain_text_are_kept(me, host):
     trip_id = _join(me, host)
     d = host.doc
     d["evil"] = d["trip"]["owner_id"] = d["people"][0]["email"] = "stray"
-    d["trip"]["name"] = "Lakes\x00\u202e<script>alert(1)</script>\ud800" + "x" * 500
+    d["trip"]["name"] = "Lakes\x07\u202e<script>alert(1)</script>" + "x" * 500
     d["trip"]["start_date"], d["trip"]["end_date"] = "0001-01-01", "2031-02-31"
     d["people"][0]["name"] = "A\nna" + "y" * 500
     d["people"].append({**d["people"][0], "name": "Twice"})
@@ -853,7 +857,6 @@ def test_only_known_fields_and_plain_text_are_kept(me, host):
         {**_item("future"), "type": "teleport"},
         _item("far", "Far away", geo={"points": [{**pin, "lat": 95}]}),
     ]
-    # json.dumps writes the lone surrogate as an escape, as a hostile host would.
     host.change()
     assert _refresh(trip_id) == "updated"
     items = _items(trip_id)
@@ -959,6 +962,13 @@ def test_too_much(me, host, monkeypatch):
             pass
     host.answers["GET", "/link/v1/trip"] = endless
     assert _refresh(trip_id) == "failed" and _link(trip_id).last_error == "too_large"
+    # Small to send and large to hold: refused before it is parsed.
+    monkeypatch.setattr(link_payload, "MAX_BYTES", 5 * 1024 * 1024)
+    host.answers["GET", "/link/v1/trip"] = b"[" + b"[]," * 700_000 + b"[]]"
+    assert _refresh(trip_id) == "failed" and _link(trip_id).last_error == "too_large"
+    monkeypatch.setattr(link_payload, "MAX_BYTES", 50_000)
+    host.answers["GET", "/link/v1/trip"] = endless
+    assert _refresh(trip_id) == "failed"
     time.sleep(0.2)
     assert sum(sent) < 40_000_000                             # hung up on, not read out
     host.answers["GET", "/link/v1/trip"] = lambda h: h.say(200, b"x" * 100,

@@ -49,7 +49,9 @@ _CLOSED_PREFIX = ("/oauth/", "/oidc/", "/.well-known/oauth", "/ingest", "/reset/
                   # D-242: nor account deletion.
                   "/account/delete",
                   # SPEC-14 §8: nor links to other servers.
-                  "/link/", "/trips/join/", "/trips/linked/")
+                   "/link/", "/trips/join/", "/trips/linked/",
+                   # D-276: nor importing a trip file (making one is refused as a write).
+                   "/trips/import")
 _READ_METHODS = ("GET", "HEAD", "OPTIONS")
 
 

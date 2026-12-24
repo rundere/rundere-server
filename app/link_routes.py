@@ -12,10 +12,18 @@ credential, never a session, an app's token or a personal token, and a credentia
 is looked up only here. Bodies are read by hand, because a validation error from
 FastAPI repeats what was sent, and what is sent is secret.
 
-With hosting off, all of it is a 404 like any address that isn't there.
+**Limits.** A code or credential is looked up before anything is refused, so a
+stranger who shares a guest's address (a home, a phone network, a proxy that
+doesn't pass addresses on) can't lock the guest out by guessing. Only failures are
+counted, and only they are refused. `address_limiter` bounds the work itself, far
+above what a real server asks.
+
+`guard` stands in front of all of it (app/main.py): nothing is stored on the way,
+and with hosting off every method gets the 404 of an address that isn't there.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -33,31 +41,46 @@ from app.models import Trip
 log = logging.getLogger("rundere.links")
 
 MAX_BODY = 8192
-_NO_STORE = {"Cache-Control": "no-store"}
+BODY_SECONDS = 5                         # for all of it: a trickle holds a request slot
 _SERVER_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # A host name (or address) and a port: nothing a sentence could hide in.
 _SERVER = re.compile(r"(?=.{1,255}\Z)([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])"
                      r"(:\d{1,5})?")
 
-# Preview and join, by address. A server with many people joins from one address.
-code_limiter = RateLimiter(30, 10 * 60)
-# Unknown credentials, by address: only failures count, because all the people of
-# one server refresh from the same place.
+# Codes that can't be used and credentials nobody has, by address.
+bad_code_limiter = RateLimiter(30, 10 * 60)
 bad_credential_limiter = RateLimiter(30, 10 * 60)
+# Everything, by address, good or bad: five a second, for ten minutes.
+address_limiter = RateLimiter(3000, 10 * 60)
 # Everything a known link asks, by link. A refresh is due every 5 minutes at most.
 link_limiter = RateLimiter(120, 60 * 60)
 
 
-def _hosting() -> None:
+async def guard(request: Request, call_next):
+    """Middleware, so that it covers what never reaches a route here: a method a
+    path doesn't have, an unknown path, a body refused for its size, a demo server's
+    own 404. With hosting off the request goes on to an address nothing answers, so
+    its 404 is the usual one, headers and all."""
+    path = request.url.path
+    if path != "/join" and not path.startswith("/link/"):
+        return await call_next(request)
     if not trip_links.hosting():
-        raise HTTPException(404)
+        request.scope["path"] = "/link/-"
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
-router = APIRouter(dependencies=[Depends(_hosting)], include_in_schema=False)
+def _limit_address(request: Request) -> None:
+    if not address_limiter.allow(client_ip(request)):
+        raise _slow_down()
+
+
+router = APIRouter(include_in_schema=False)
 
 
 def _fail(status: int, detail: str, **headers) -> HTTPException:
-    return HTTPException(status, detail, headers={**_NO_STORE, **headers})
+    return HTTPException(status, detail, headers=headers)
 
 
 def _slow_down() -> HTTPException:
@@ -68,30 +91,35 @@ def _gone() -> HTTPException:
     return _fail(410, "this trip is no longer shared")
 
 
-NO_INVITATION = "this invitation can't be used"
-
-
 # --------------------------------------------------------------------------- the page
 @router.get("/join", response_class=HTMLResponse)
 def join_page(request: Request):
     from app.accounts_routes import templates
     return templates.TemplateResponse(request, "join.html", {}, headers={
-        **_NO_STORE, "Referrer-Policy": "no-referrer"})
+        "Referrer-Policy": "no-referrer"})
 
 
 # --------------------------------------------------------------------------- codes
-def _limit_codes(request: Request) -> None:
-    if not code_limiter.allow(client_ip(request)):
-        raise _slow_down()
+def _no_invitation(request: Request) -> HTTPException:
+    """The one answer for every code that can't be used, until there were too many."""
+    address = client_ip(request)
+    if bad_code_limiter.blocked(address):
+        return _slow_down()
+    bad_code_limiter.record(address)
+    return _fail(404, "this invitation can't be used")
 
 
 async def _body(request: Request) -> dict:
     """The JSON object sent, or a 400 that repeats none of it."""
     raw = b""
-    async for chunk in request.stream():
-        raw += chunk
-        if len(raw) > MAX_BODY:
-            raise _fail(413, "request too large")
+    try:
+        async with asyncio.timeout(BODY_SECONDS):
+            async for chunk in request.stream():
+                raw += chunk
+                if len(raw) > MAX_BODY:
+                    raise _fail(413, "request too large")
+    except TimeoutError:
+        raise _fail(408, "the request took too long to arrive") from None
     try:
         body = json.loads(raw)
     except (ValueError, RecursionError):
@@ -108,11 +136,11 @@ def _secret(body: dict, key: str) -> str:
     return value
 
 
-def _code(body: dict) -> str:
+def _code(request: Request, body: dict) -> str:
     """A code of the wrong shape is one more wrong code."""
     value = body.get("code")
     if not isinstance(value, str) or not trip_links.SECRET.fullmatch(value):
-        raise _fail(404, NO_INVITATION)
+        raise _no_invitation(request)
     return value
 
 
@@ -131,27 +159,30 @@ def _invitation(link, trip) -> dict:
             "role": link.role, "details": bool(link.details), "trip": link_payload.header(trip)}
 
 
-@router.post("/link/v1/preview", dependencies=[Depends(_limit_codes)])
-def preview(body: dict = Depends(_body), session: Session = Depends(get_session)):
-    found = trip_links.preview(session, _code(body))
+@router.post("/link/v1/preview", dependencies=[Depends(_limit_address)])
+def preview(request: Request, body: dict = Depends(_body), session: Session = Depends(get_session)):
+    found = trip_links.preview(session, _code(request, body))
     if found is None:
-        raise _fail(404, NO_INVITATION)
+        raise _no_invitation(request)
     link, trip = found
     return JSONResponse({**_invitation(link, trip),
-                         "invited_by": trip_links.inviter(session, trip, link)},
-                        headers=_NO_STORE)
+                         "invited_by": trip_links.inviter(session, trip, link)})
 
 
-@router.post("/link/v1/join", dependencies=[Depends(_limit_codes)])
-def join(body: dict = Depends(_body), session: Session = Depends(get_session)):
+@router.post("/link/v1/join", dependencies=[Depends(_limit_address)])
+def join(request: Request, body: dict = Depends(_body), session: Session = Depends(get_session)):
     credential, name = _secret(body, "credential"), _plain(body.get("name"))
     server_id, server = body.get("server_id"), body.get("server")
     if not isinstance(server_id, str) or not _SERVER_ID.fullmatch(server_id):
         raise _fail(400, "server_id: expected the id at /.well-known/rundere")
     if server is not None and not (isinstance(server, str) and _SERVER.fullmatch(server)):
         raise _fail(400, "server: expected a host name")
+    code = _code(request, body)
+    if code == credential:
+        # The owner, and whoever they sent the link through, know the code.
+        raise _fail(400, "credential: make one, don't send the code")
     try:
-        found = trip_links.join(session, _code(body), credential, name=name,
+        found = trip_links.join(session, code, credential, name=name,
                                 server_id=server_id, server=server)
     except SQLAlchemyError as ex:
         # Not the error itself: a database's message holds the values it was given.
@@ -159,21 +190,22 @@ def join(body: dict = Depends(_body), session: Session = Depends(get_session)):
         log.error("a link could not be joined (%s)", type(ex).__name__)
         raise _fail(503, "try again shortly", **{"Retry-After": "5"}) from None
     if found is None:
-        raise _fail(404, NO_INVITATION)
-    return JSONResponse(_invitation(*found), headers=_NO_STORE)
+        raise _no_invitation(request)
+    return JSONResponse(_invitation(*found))
 
 
 # --------------------------------------------------------------------------- credentials
 def _link(request: Request, session: Session = Depends(get_session)):
     """The link whose credential this is. 401 for one never seen, 410 for one that
     ended, which is said to nobody else."""
-    address = client_ip(request)
-    if bad_credential_limiter.blocked(address):
-        raise _slow_down()
+    _limit_address(request)
     scheme, _, credential = request.headers.get("authorization", "").partition(" ")
     link = (trip_links.find(session, credential)
             if scheme.lower() == "bearer" and trip_links.SECRET.fullmatch(credential) else None)
     if link is None:
+        address = client_ip(request)
+        if bad_credential_limiter.blocked(address):
+            raise _slow_down()
         bad_credential_limiter.record(address)
         raise _fail(401, "unknown link", **{"WWW-Authenticate": "Bearer"})
     if not link_limiter.allow(link.id):
@@ -210,7 +242,7 @@ def trip(request: Request, link=Depends(_link), session: Session = Depends(get_s
         log.error("trip %s could not be written for another server", found.id)
         raise _fail(500, "this trip can't be read right now") from None
     trip_links.seen(session, link)
-    headers = {**_NO_STORE, "ETag": etag}
+    headers = {"ETag": etag}
     if fresh:
         return Response(status_code=304, headers=headers)
     return Response(data, media_type="application/json", headers=headers)
@@ -220,4 +252,4 @@ def trip(request: Request, link=Depends(_link), session: Session = Depends(get_s
 def leave(link=Depends(_link), session: Session = Depends(get_session)):
     """Works while the owner is away too: leaving takes nobody's agreement."""
     trip_links.leave(session, link)
-    return Response(status_code=204, headers=_NO_STORE)
+    return Response(status_code=204)

@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Import a trip file{% endblock %}
+{# SPEC-13 §7.6, D-276. Everything from the file is text someone else wrote. #}
+{% block content %}
+<a class="bp-back" href="/trips">← All trips</a>
+{% if error %}<div class="bp-error" role="alert">{{ error }}</div>{% endif %}
+
+{% if not file %}
+<section class="card blueprint bp-trip-header">
+  <h1 class="bp-h1">Import a trip file</h1>
+  <p class="bp-trip-notes">Someone with Run·dere can send you one of their trips as a file. Importing it
+    makes a copy that is yours: change it as you like, and nothing you do reaches them.
+    You'll see what is in it before anything is added.</p>
+  <form method="post" action="/trips/import" enctype="multipart/form-data" class="yn-import">
+    <div class="field">
+      <label for="trip-file">Trip file</label>
+      <input class="input" type="file" id="trip-file" name="file" accept=".zip,application/zip" required>
+      <p class="yn-help">The .zip as you received it, {{ max_mb }} MB at most.</p>
+    </div>
+    <div class="yn-import-go"><button class="btn btn-primary" type="submit">See what's in it</button></div>
+  </form>
+  {% if waiting %}
+  <p class="bp-trip-notes">You have a file waiting. <a href="/trips/import/{{ waiting }}">Go back to it</a></p>
+  {% endif %}
+</section>
+
+{% else %}
+<section class="card blueprint bp-trip-header">
+  <h1 class="bp-h1 yn-import-name">{{ file.trip.name }}{% if file.trip.cancelled_at %} <span class="tag yn-cancelled-badge">Cancelled</span>{% endif %}</h1>
+  <div class="bp-daterange">{% if start or end %}{{ start or '—' }} – {{ end or '—' }}{% else %}No dates{% endif %}</div>
+  <p class="bp-trip-notes">{% if file.made_by %}The file says <strong>{{ file.made_by }}</strong> made it on {{ made_on }}.{% else %}The file was made on {{ made_on }} and doesn't say by whom.{% endif %}
+    Run·dere can't check that, so import it only if you know who sent it.</p>
+
+  {% if already %}
+  <p class="bp-trip-notes" role="status"><strong>You already have this trip.</strong> Importing it again adds nothing.
+    To take in a newer version, delete your copy first.</p>
+  <div class="yn-import-go"><a class="btn btn-primary" href="/trips/{{ already.id }}">Open {{ already.name }}</a></div>
+  {% endif %}
+
+  <h2 class="bp-group-label">What's in it</h2>
+  <ul class="yn-import-list">
+    {% for c in counts %}<li>{{ c.label }}: {{ c.count }}</li>{% else %}<li>No timeline items</li>{% endfor %}
+    {% if cancelled_items %}<li>{{ cancelled_items }} of these {{ 'is' if cancelled_items == 1 else 'are' }} cancelled, and {{ 'stays' if cancelled_items == 1 else 'stay' }} cancelled</li>{% endif %}
+    {% if people %}<li>People: {{ people | length }}</li>{% endif %}
+  </ul>
+
+  <h2 class="bp-group-label">What's left out</h2>
+  <ul class="yn-import-list">
+    {% if not file.notes %}<li>Notes: the sender didn't include them</li>{% endif %}
+    {% if not file.booking %}<li>Booking references: the sender didn't include them</li>{% endif %}
+    <li>Costs, documents, Discover, packing, comments and proposed times are never in a trip file</li>
+    {% if file.unknown_types %}<li>{{ file.unknown_types }} timeline item{{ '' if file.unknown_types == 1 else 's' }} of a kind this server doesn't know</li>{% endif %}
+    {% if file.unknown %}<li>{{ file.unknown }} detail{{ '' if file.unknown == 1 else 's' }} this server doesn't know</li>{% endif %}
+  </ul>
+</section>
+
+{% if not already %}
+<form method="post" action="/trips/import/{{ token }}" class="card blueprint yn-import">
+  {% if people %}
+  <h2 class="bp-group-label">Who's on it</h2>
+  <p class="yn-help">Each name is added to your people as someone without a login. Nobody is told.</p>
+  {% if can_be_me %}
+  <div class="field">
+    <label for="import-me">Which one is you?</label>
+    <select class="input" id="import-me" name="me">
+      <option value="">None of them: I'm not on this trip</option>
+      {% for p in people %}<option value="{{ p.ref }}"{% if p.ref == me_ref %} selected{% endif %}>{{ p.name }}{% if p.made_it %} (made the file){% endif %}</option>{% endfor %}
+    </select>
+  </div>
+  {% endif %}
+  <ul class="yn-import-list yn-import-people">
+    {% for p in people %}
+    <li><span>{{ p.name }}{% if p.made_it %} <span class="bp-muted">made the file</span>{% endif %}</span>
+      {% if p.known %}<label class="yn-check"><input type="checkbox" name="with-{{ p.ref }}" value="mine"> The same person as {{ p.name }} in my people</label>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if gone %}
+  <p class="bp-trip-notes"><strong>You imported this trip before and deleted it since.</strong></p>
+  <label class="yn-check"><input type="checkbox" name="again" value="1" required> Bring it back</label>
+  {% endif %}
+  <div class="yn-import-go"><button class="btn btn-primary" type="submit">Import this trip</button></div>
+</form>
+{% endif %}
+<form method="post" action="/trips/import/{{ token }}/cancel" class="yn-import-go">
+  <button class="btn btn-ghost" type="submit">{% if already %}Done with this file{% else %}Don't import it{% endif %}</button>
+</form>
+{% endif %}
+{% endblock %}

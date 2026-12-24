@@ -69,9 +69,9 @@ def header(trip) -> dict:
 
 
 def document(session: Session, link, trip) -> dict:
-    items, everything = scope.linked_activities(session, trip)
     notes = booking = bool(link.details)
-    items = [a for a in items if a.type in FIELDS and (notes or a.type != proposals.NOTE)]
+    items = [a for a in scope.linked_activities(session, trip)
+             if a.type in FIELDS and (notes or a.type != proposals.NOTE)]
     items.sort(key=lambda a: (a.starts_at or "", a.id))
     people = (session.query(TravelerIdentity.id, TravelerIdentity.display_name)
               .join(TripTraveler, TripTraveler.traveler_id == TravelerIdentity.id)
@@ -86,7 +86,7 @@ def document(session: Session, link, trip) -> dict:
         for key in TIMES & said.keys():
             if not year_ok(said[key]):
                 del said[key]
-    pins = Pins(everything, values)
+    pins = Pins(items, values, booking=booking)
     return {
         "version": VERSION, "server_id": server_identity.server_id(),
         "role": link.role, "details": bool(link.details),

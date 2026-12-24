@@ -109,6 +109,12 @@ port. The host must be reachable from it.
     unused invitations.
   - **A traveller's link always includes notes and booking references**, because a traveller
     edits the items (§4).
+- **D-292 — What sends a trip off this server is the person's to decide, and errs towards
+  keeping back.** From the security review of the host side.
+  - **A connected assistant or third-party app can't invite, or change what a link shows**
+    (§5.3).
+  - **A copied pin is sent only where a pin that may be sent is** (§4). It holds for a trip
+    file too (SPEC-13 §7.6), which follows the same rules in the same code.
 
 ## 3. Invitations
 
@@ -123,8 +129,9 @@ port. The host must be reachable from it.
   in one step. If the answer is lost, sending the same code and the same credential
   again succeeds, until the invitation would have run out. A different credential fails.
 - **Nothing is sent while nobody could take it back.** An invitation can't be used while
-  the trip's owner is deactivated or waiting to be deleted (§5.4). Nor can a traveller's
-  once that traveller has an account on the host: they sign in there.
+  the trip's owner is deactivated or waiting to be deleted (§5.4), nor once whoever made it
+  no longer decides who sees the trip, such as an admin who isn't one any more. Nor can a
+  traveller's once that traveller has an account on the host: they sign in there.
 - **The page hands over in the same way.** It asks for the guest server's address and goes
   to `https://<guest server>/trips/join#<the whole invitation link, percent-encoded>`,
   over `https` only, so the code isn't in a request there either.
@@ -133,7 +140,9 @@ port. The host must be reachable from it.
 - The owner may send the invitation by email from the host when mail is configured, or
   copy it. The email holds the link, the owner's name and the trip's name. The address
   isn't stored (a send that fails logs it, as for all mail here), and a person can send
-  20 a day.
+  20 a day. The subject never changes. The trip's name is cut as in the document (§4), and
+  either name is left out when it holds something a mail app could turn into a link: the
+  mail comes from this server, to someone who may not know it.
 - The owner sees the link once, on the page that answers the form. It isn't in a redirect,
   a cookie or the database.
 
@@ -167,6 +176,12 @@ edits the items. The invitation screen says so, and that a copy can't be called 
 - a source link isn't sent, nor a map link that leads anywhere but to a map;
 - a pin, label or address that came from a withheld link isn't sent, nor its copy on
   another item. An item can therefore arrive with no place.
+- **A copied pin says only that it was copied,** not from where, and the first item can be
+  changed or deleted later. So it is sent only if a pin that is sent anyway, on an item that
+  is sent, is at the same spot (D-292). This can hold back a harmless pin, never the reverse.
+- **A name, an address, and a drive's stops and distance are sent as text, also when Run·dere
+  filled them in from a withheld link.** Once saved they are the item's own text, which the owner sees and can change, and nothing records
+  where they came from. The page says so beside the choice.
 
 The trip's own cancellation reason crosses with the trip's notes, not before. An item that
 is only a proposal (D-252) doesn't cross while proposed times don't.
@@ -234,10 +249,15 @@ a link credential works nowhere else.
   server knows to delete its copy. An unknown credential gets `401`.
 - `410` means it ended for good. While the owner is away (§5.4) or hosting is off (§8)
   the answer is a plain `404`: the guest server keeps its copy and tries again later.
-- Each has its own rate limit: by address for `preview`, `join` and unknown credentials,
-  by link for the rest. The answer is `429` with `Retry-After`.
+- **Rate limits** (`429` with `Retry-After`): codes that can't be used and unknown
+  credentials by address, 30 in 10 minutes each, and a known link's requests by link, 120 an
+  hour. A code or credential is looked up first, so a valid one works however many wrong
+  ones came from the same address. A ceiling of 3,000 requests in 10 minutes from one
+  address covers all of them together. A request's body must arrive within 5 seconds.
+- `join` refuses a credential that is the code: others have seen the code.
 - `last_seen_at` is written at most once an hour.
-- No answer may be stored by a proxy or browser, and none repeats what was sent.
+- No answer may be stored by a proxy or browser, whatever its status, and none repeats what
+  was sent.
 
 ### 5.3 The owner's controls
 
@@ -245,6 +265,10 @@ The Sharing tab lists links beside shares: name, server, role, last seen, **Remo
 Only the owner (or an admin for an ownerless trip, D-211) can invite or remove, the
 rule sharing has now. The API gets the same (`/trips/{id}/links`). There are no MCP
 tools for it, as for sharing (owner, 2026-11-25).
+
+**A connected assistant or third-party app can't invite, nor turn on `details`:** its token
+gets `403`. Both send the trip off this server, and an assistant may be acting on words it
+read somewhere (D-292). The Run·dere apps, a browser and a person's own API tokens can.
 
 Nobody else is shown the links, unlike shares: not the trip's travellers or viewers, nor an
 admin under support access. A link names a person and their server.
@@ -260,6 +284,9 @@ can sign in.
 |---|---|
 | The owner removes one, or the guest leaves | Ends. The traveller stays on the roster |
 | A traveller is taken off the roster | Their link ends |
+| A traveller with a joined link gets an account on the host | The link stays. The owner sees it in the list and can remove it. An unused invitation stops working |
+| Whoever made an unused invitation can no longer share the trip | The invitation stops working. A joined link goes on |
+| The host is restored from an older backup | It is as it was then: **a link removed since is back,** and one made since is unknown (`401`). The owners must look at the Sharing tab after a restore |
 | The trip is deleted, also with its owner's account | All end |
 | The trip gets another owner (an admin assigns one, or an account deletion hands it over, D-242) | Go on, for the new owner to keep or remove. Unused invitations are deleted: they were the last owner's to give |
 | The owner is deactivated, or their account is waiting to be deleted | Pause: `404`, because nobody could take the trip back. They go on if the owner returns. The guest can still leave |

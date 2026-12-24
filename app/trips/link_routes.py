@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
-from app import scope, trip_links
+from app import authn, scope, trip_links
 from app.db import get_session
 from app.trips.routes import _to_sharing, templates
 
@@ -36,7 +36,8 @@ def _page(request: Request, trip, status: int = 200, **ctx) -> HTMLResponse:
         status_code=status, headers={"Cache-Control": "no-store"})
 
 
-@router.post("/{trip_id}/links", response_class=HTMLResponse)
+@router.post("/{trip_id}/links", response_class=HTMLResponse,
+             dependencies=[Depends(authn.refuse_connected_apps)])
 def invite(trip_id: str, request: Request, role: str = Form(""), name: str = Form(""),
            traveler_id: str = Form(""), details: bool = Form(False), email: str = Form(""),
            session: Session = Depends(get_session)):
@@ -55,7 +56,8 @@ def invite(trip_id: str, request: Request, role: str = Form(""), name: str = For
                  to=to, sent=sent)
 
 
-@router.post("/{trip_id}/links/{link_id}/details")
+@router.post("/{trip_id}/links/{link_id}/details",
+             dependencies=[Depends(authn.refuse_connected_apps)])
 def details(trip_id: str, link_id: str, request: Request, details: bool = Form(False),
             session: Session = Depends(get_session)) -> RedirectResponse:
     trip, _ = _trip(session, request, trip_id)

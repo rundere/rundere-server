@@ -17,7 +17,9 @@
   <h2 class="bp-group-label">What {{ link.name }} will get</h2>
   <ul class="yn-link-gets">
     <li>The trip's name and dates, who is on it, and the timeline with its places</li>
-    {% if link.details %}<li>Notes on timeline items, and booking references</li>{% endif %}
+    {% if link.details %}<li>Notes on timeline items, and booking references</li>
+    {% else %}<li>No notes or booking references. Names, addresses, and a drive's stops and distance are sent,
+      even if Run·dere filled them in from a link in Source</li>{% endif %}
     <li>Never costs, documents, Discover, packing, journals or anyone's preferences</li>
   </ul>
   <p class="bp-trip-notes">The copy lives on their server. You can remove them at any time, but what already reached

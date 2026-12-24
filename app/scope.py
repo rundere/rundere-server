@@ -552,14 +552,13 @@ def has_manager(session, trip) -> bool:
     return owner is not None and bool(owner.is_active) and owner.deletion_due_at is None
 
 
-def linked_activities(session, trip) -> tuple[list, list]:
-    """(what someone on another server may see, everything on the timeline). Both
-    roles only read for now and see what a viewer here sees, so no pure proposal
-    (D-252). The writer gets everything too, to know which places to hold back."""
+def linked_activities(session, trip) -> list:
+    """What someone on another server may see. Both roles only read for now and see
+    what a viewer here sees, so no pure proposal (D-252)."""
     from app.models import TripActivity
     from app.trips import proposals
     acts = session.query(TripActivity).filter(TripActivity.trip_id == trip.id).all()
-    return [a for a in acts if not proposals.is_pure_proposal(a)], acts
+    return [a for a in acts if not proposals.is_pure_proposal(a)]
 
 
 # Back-compat alias — "access" means view.

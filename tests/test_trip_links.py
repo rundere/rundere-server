@@ -137,8 +137,9 @@ def w(monkeypatch):
     for k, v in (("auth_required", True), ("auth_cookie_secure", False), ("links_host", True),
                  ("public_base_url", HOST), ("demo_mode", False)):
         monkeypatch.setattr(settings, k, v)
-    for limiter in (link_routes.code_limiter, link_routes.bad_credential_limiter,
-                    link_routes.link_limiter, trip_links.email_limiter):
+    for limiter in (link_routes.bad_code_limiter, link_routes.bad_credential_limiter,
+                    link_routes.address_limiter, link_routes.link_limiter,
+                    trip_links.email_limiter):
         monkeypatch.setattr(limiter, "_hits", {})
     world = World()
     yield world
@@ -371,6 +372,99 @@ def test_only_whoever_decides_who_sees_the_trip(w):
     assert w.invite("ada", w.open).status_code == 201
 
 
+def test_a_household_manager_decides_nothing_about_a_members_trip(w):
+    """Managing a household opens nobody's trips (SPEC-16)."""
+    from app import households
+    g = w.guest()
+    path = f"{API}/trips/{w.trip}/links"
+    with SessionLocal() as s:
+        sam = s.get(m.User, w.ids["sam"])
+        home = households.create(s, sam, "Home")
+        s.add(m.HouseholdMember(household_id=home, user_id=w.ids["ana"], role="member"))
+        s.commit()
+    try:
+        h = w.heads["sam"]
+        assert [r.status_code for r in (
+            client.get(path, headers=h), w.invite("sam"), w.remove(g.link, "sam"),
+            client.get(f"{path}?for={w.people['ana']}", headers=h),
+            client.patch(f"{path}/{g.link}", headers=h, json={"details": True}))] == [404] * 5
+        assert g.trip().json()["details"] is False
+    finally:
+        with SessionLocal() as s:
+            s.query(m.HouseholdMember).filter_by(household_id=home).delete()
+            s.query(m.Household).filter_by(id=home).delete()
+            s.commit()
+
+
+def test_support_access_and_acting_for_someone_give_no_say(w):
+    """An admin who may read Ana's trip, and who names her traveller as the one they
+    act for, still can't share it."""
+    w.change(m.User, w.ids["ana"], share_with_admins=True)
+    g, h = w.guest(), w.heads["ada"]
+    assert client.get(f"{API}/trips/{w.trip}", headers=h).status_code == 200
+    for who_ in ("", f"?for={w.people['ana']}"):
+        path = f"{API}/trips/{w.trip}/links"
+        web = f"/trips/{w.trip}/links"
+        assert [r.status_code for r in (
+            client.get(path + who_, headers=h),
+            client.post(path + who_, headers=h, json={"role": "viewer", "name": "Eve"}),
+            client.patch(f"{path}/{g.link}{who_}", headers=h, json={"details": True}),
+            client.delete(f"{path}/{g.link}{who_}", headers=h),
+            client.post(web + who_, headers=h, data={"role": "viewer", "name": "Eve"}),
+            client.post(f"{web}/{g.link}/remove{who_}", headers=h))] == [403] * 6
+    assert g.trip().status_code == 200
+
+
+def test_a_connected_assistant_cannot_invite(w):
+    """It may have read somebody else's words. The apps, a browser and the person's
+    own tokens can."""
+    g, cookie = w.guest(), settings.auth_cookie_name
+    with SessionLocal() as s:
+        ana = s.get(m.User, w.ids["ana"])
+        agent, _ = oauth.register_client(s, name="Agent",
+                                         redirect_uris=["https://a.example.test/cb"])
+        tokens = {}
+        oauth.ensure_app_client(s)
+        for kind, cid in (("agent", agent.id), ("app", oauth.APP_CLIENT_ID)):
+            for aud in (HOST, f"{HOST}/mcp"):
+                grant = m.OAuthGrant(client_id=cid, user_id=ana.id,
+                                     token_version=ana.token_version,
+                                     expires_at=NOW + timedelta(days=1))
+                s.add(grant)
+                s.commit()
+                tokens[kind, aud] = oauth.issue_access(ana, grant, aud)
+        tokens["personal", ""] = oauth.create_pat(s, ana, "script")[1]
+        browser = authn.issue_web_token(ana)
+        agent_id = agent.id
+    path, web = f"{API}/trips/{w.trip}/links", f"/trips/{w.trip}/links"
+    try:
+        for (kind, _), token in tokens.items():
+            h = {"Authorization": f"Bearer {token}"}
+            assert client.get(f"{API}/trips/{w.trip}", headers=h).status_code == 200, kind
+            answers = [client.post(path, headers=h, json={"role": "viewer", "name": "Eve"}),
+                       client.patch(f"{path}/{g.link}", headers=h, json={"details": True}),
+                       client.post(web, headers=h, data={"role": "viewer", "name": "Eve"}),
+                       client.post(f"{web}/{g.link}/details", headers=h, data={"details": "1"})]
+            assert [r.status_code for r in answers] == (
+                [403] * 4 if kind == "agent" else [201, 200, 200, 303]), kind
+            if kind == "agent":
+                # Nor by sending the person's cookie along.
+                assert client.post(path, headers={**h, "Cookie": f"{cookie}={browser}"},
+                                   json={"role": "viewer", "name": "Eve"}).status_code == 403
+        # No MCP tool either.
+        import asyncio
+
+        from app import mcp_server
+        names = {t.name for t in asyncio.run(mcp_server.mcp.list_tools())}
+        assert names and not [n for n in names if "invite" in n or "share" in n or "link" in n]
+    finally:
+        with SessionLocal() as s:
+            s.query(m.OAuthGrant).filter_by(user_id=w.ids["ana"]).delete()
+            s.query(m.PersonalApiToken).filter_by(user_id=w.ids["ana"]).delete()
+            s.query(m.OAuthClient).filter_by(id=agent_id).delete()
+            s.commit()
+
+
 def test_a_travellers_link_is_for_someone_without_an_account(w):
     offered = client.get(f"{API}/trips/{w.trip}/links", headers=w.heads["ana"]).json()
     assert [t["id"] for t in offered["travellers"]] == [w.people["mum"]]
@@ -425,6 +519,77 @@ def test_nobody_to_take_it_back_means_nothing_is_sent(w):
     w.change(m.User, w.ids["ana"], is_active=False)
     assert g.leave().status_code == 204                    # leaving still works
     assert g.trip().status_code == 410
+
+
+def test_an_invitation_stops_with_whoever_made_it(w):
+    """Ada, an admin, invites to a trip nobody owns."""
+    joined, unused = (Guest(w.invite("ada", w.open, name=n).json()["url"]) for n in "ab")
+    joined.join()
+    for gone in ({"is_admin": False}, {"is_active": False},
+                 {"deletion_due_at": NOW + timedelta(days=3)}):
+        w.change(m.User, w.ids["ada"], **gone)
+        assert unused.preview().status_code == unused.join().status_code == 404, gone
+        assert joined.trip().status_code == 200            # the other admins have it
+        w.change(m.User, w.ids["ada"], is_admin=True, is_active=True, deletion_due_at=None)
+        assert unused.preview().status_code == 200
+    with SessionLocal() as s:
+        account_purge.purge(s, w.ids["ada"])
+        s.commit()
+        (row,) = s.query(m.TripLink).filter_by(trip_id=w.open)
+        assert row.joined_at and row.created_by is None
+    assert unused.preview().status_code == 404 and joined.trip().status_code == 200
+
+
+def test_a_joined_traveller_who_gets_an_account_keeps_the_link(w):
+    g = w.guest(role="traveller", name=None, traveler_id=w.people["mum"])
+    w.change(m.User, w.ids["sam"], traveler_id=w.people["mum"])
+    assert g.trip().status_code == g.join().status_code == 200
+    (row,) = w.links()
+    assert row["traveler_id"] == w.people["mum"] and w.remove(row["id"]).status_code == 204
+    assert g.trip().status_code == 410
+
+
+def _at_once(*calls):
+    start, out = threading.Barrier(len(calls)), [None] * len(calls)
+
+    def go(i, call):
+        start.wait()
+        out[i] = call()
+    threads = [threading.Thread(target=go, args=x) for x in enumerate(calls)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    return out
+
+
+def test_the_limit_holds_when_people_are_invited_at_once(w, monkeypatch):
+    monkeypatch.setattr(trip_links, "MAX_PER_TRIP", 3)
+    for _ in range(4):
+        answers = _at_once(*[lambda n=n: w.invite(name=f"P{n}").status_code for n in range(8)])
+        assert sorted(answers) == [201] * 3 + [422] * 5 and len(w.links()) == 3
+        for row in w.links():
+            w.remove(row["id"])
+
+
+def test_inviting_while_the_trip_gets_an_owner(w):
+    """Whichever comes first, no invitation of the admin's is left."""
+    give = {"headers": w.heads["ada"], "json": {"user_id": w.ids["ana"]}}
+    for _ in range(12):
+        asked, given = _at_once(lambda: w.invite("ada", w.open).status_code, lambda: client.put(
+            f"{API}/trips/{w.open}/owner", **give).status_code)
+        assert given == 200 and asked in (201, 403, 404, 422)
+        assert w.links("ana", w.open) == []
+        w.change(m.Trip, w.open, owner_id=None)
+
+
+def test_inviting_to_a_trip_that_is_gone(w):
+    with SessionLocal() as s, SessionLocal() as other:
+        ana, trip = s.get(m.User, w.ids["ana"]), s.get(m.Trip, w.other)
+        s.commit()
+        other.query(m.Trip).filter_by(id=w.other).delete()
+        other.commit()
+        with pytest.raises(trip_links.Refused):
+            trip_links.invite(s, ana, trip, role="viewer", name="Ben")
+        assert not s.query(m.TripLink).filter_by(trip_id=w.other).count()
 
 
 def test_the_owners_account_is_deleted(w):
@@ -571,6 +736,74 @@ def test_nothing_outside_the_spec_crosses(w, role):
             s.commit()
 
 
+SPOT = {"lat": 12.345678, "lon": 23.456789}
+
+
+def _pin(source, **kw):
+    return {"key": "k", "complete": True, "points": [
+        {**SPOT, "role": "place", "label": "Walk", "source": source}], **kw}
+
+
+def test_a_copied_pin_stays_hidden_whatever_happens_to_the_first(w):
+    """Through the API, while the link is live: the place came from a link the owner
+    kept back, and nothing on the second item says so."""
+    link = "https://maps.app.goo.gl/" + SECRET
+    first = w.item("tour", {"name": "Grandma's cottage", "when": "2031-05-04T10:00",
+                            "sourceLink": link}, geo=_pin("link"))
+    path, h = f"{API}/trips/{w.trip}/activities", w.heads["ana"]
+
+    def add(type, **values):
+        r = client.post(path, headers=h, json={"type": type, "values": values})
+        assert r.status_code == 201, r.text
+        return r.json()["id"]
+    second = add("tour", name="Grandma's cottage", when="2031-05-05T10:00")
+    drive = add("drive", **{"from": "Grandma's cottage", "to": "Nowhere", "when": "2031-05-06"})
+    with SessionLocal() as s:
+        assert [s.get(m.TripActivity, i).geo["points"][0]["source"]
+                for i in (second, drive)] == ["trip", "trip"]
+    g = w.guest()
+
+    def shown():
+        return "12.345678" in g.trip().text
+    assert not shown()
+    one = f"{path}/{first}"
+    for body in ({"cancelled": True}, {"cancelled": False},
+                 {"values": {"name": "Grandma's cottage", "when": "2031-05-04T10:00"}},
+                 {"values": {"name": "Somewhere else", "when": "2031-05-04T10:00"}},
+                 {"type": "note", "values": {"title": "x"}}):
+        assert client.patch(one, headers=h, json=body).status_code == 200, body
+        assert not shown(), body
+    # A copy of the copy is a copy.
+    add("dining", name="Grandma's cottage", when="2031-05-07T18:00")
+    for gone in (first, second):
+        assert client.delete(f"{path}/{gone}", headers=h).status_code == 204
+        assert not shown()
+    client.patch(f"{API}/trips/{w.trip}/links/{g.link}", headers=h, json={"details": True})
+    assert shown()
+
+
+def test_a_copied_pin_goes_with_one_that_is_sent(w):
+    """The same place, found from words the guest has: nothing to hide. Not when the
+    item that found it isn't sent."""
+    found = w.item("lodging", {"name": "Walk", "when": "2031-05-04"}, geo=_pin("photon"))
+    w.item("tour", {"name": "Walk", "when": "2031-05-05"}, geo=_pin("trip"))
+    g = w.guest()
+    assert [bool(a["geo"]) for a in g.trip().json()["timeline"]] == [True, True]
+    w.change(m.TripActivity, found, starts_at="", values={"name": "Walk"},
+             proposed_start="2031-05-04T10:00", proposed_at=NOW, proposed_by=w.ids["ana"])
+    assert [a["geo"] for a in g.trip().json()["timeline"]] == [None]
+
+
+def test_a_road_through_a_withheld_stop_is_withheld(w):
+    road = {"polyline": None, "distance_km": 4321.5, "duration_minutes": 9, "provider": "osrm"}
+    w.item("drive", {"from": "Walk", "to": "Harbour", "when": "2031-05-05"}, geo=_pin(
+        "trip", route=road, points=[
+            {**SPOT, "role": "from", "label": "Walk", "source": "trip"},
+            {"lat": 1.0, "lon": 2.0, "role": "to", "label": "Harbour", "source": "photon"}]))
+    text = w.guest().trip().text
+    assert "12.345678" not in text and "4321" not in text and '"lat":1.0' in text
+
+
 def test_a_persons_reference_is_steady_and_the_links_own(w):
     def refs(g):
         return {p["name"]: p["ref"] for p in g.trip().json()["people"]}
@@ -650,18 +883,53 @@ def test_secrets_stay_out_of_logs_errors_and_events(w, caplog, monkeypatch):
     assert trip_links.digest(g.code) not in logged
 
 
-def test_rate_limits(w):
-    g = w.guest()
-    for _ in range(link_routes.code_limiter.limit):
-        last = Guest(f"{HOST}/join#{secrets.token_urlsafe(32)}").preview()
-    assert last.status_code == 429 and last.headers["retry-after"]
-    for _ in range(link_routes.bad_credential_limiter.limit):
-        assert Guest(f"{HOST}/join#x").trip().status_code == 401
-    assert Guest(f"{HOST}/join#x").trip().status_code == 429
-    link_routes.bad_credential_limiter._hits.clear()
+def test_guessing_is_limited_and_never_locks_a_guest_out(w):
+    """Everyone here shares one address, as people behind one router do."""
+    g, new = w.guest(), w.guest(joined=False, name="New")
+
+    def wrong():
+        return Guest(f"{HOST}/join#{secrets.token_urlsafe(32)}")
+    for call, limiter, status in ((lambda: wrong().preview(), link_routes.bad_code_limiter, 404),
+                                  (lambda: wrong().join(), link_routes.bad_code_limiter, 404),
+                                  (lambda: wrong().trip(), link_routes.bad_credential_limiter,
+                                   401)):
+        limiter._hits.clear()
+        assert {call().status_code for _ in range(limiter.limit)} == {status}
+        refused = call()
+        assert refused.status_code == 429 and refused.headers["retry-after"]
+    assert new.preview().status_code == new.join().status_code == 200
+    assert g.trip().status_code == new.trip().status_code == 200
+    # One link has its own limit, and leaving another alone.
     for _ in range(link_routes.link_limiter.limit):
-        last = g.trip()
-    assert g.trip().status_code == 429
+        g.trip()
+    assert g.trip().status_code == 429 and new.trip().status_code == 200
+    w.remove(new.link)
+    assert new.trip().status_code == 410
+
+
+def test_there_is_a_ceiling_on_all_of_it(w, monkeypatch):
+    g = w.guest()
+    monkeypatch.setattr(link_routes.address_limiter, "limit", 3)
+    link_routes.address_limiter._hits.clear()
+    assert [g.trip().status_code for _ in range(4)] == [200, 200, 200, 429]
+    assert g.preview().status_code == 429
+
+
+def test_a_body_that_trickles_in_is_cut_off(monkeypatch):
+    """Each piece in time, the whole not."""
+    import asyncio
+
+    from fastapi import HTTPException
+    monkeypatch.setattr(link_routes, "BODY_SECONDS", 0.1)
+
+    class Slow:
+        async def stream(self):
+            for _ in range(100):
+                await asyncio.sleep(0.02)
+                yield b" "
+    with pytest.raises(HTTPException) as cut:
+        asyncio.run(link_routes._body(Slow()))
+    assert cut.value.status_code == 408
 
 
 # ------------------------------------------------------------------ the setting
@@ -676,18 +944,72 @@ def test_with_hosting_off_there_is_nothing_here(w, monkeypatch, off):
         for k, v in off.items():
             mp.setattr(settings, k, v)
         answers = [client.get("/join"), g.trip(), g.leave(), unused.preview(), unused.join()]
-        assert [r.status_code for r in answers] == [404] * 5
+        answers += [client.request(how, path) for how in ("GET", "POST", "PUT", "OPTIONS")
+                    for path in ("/join", "/link/v1/trip", "/link/v1/join", "/link/none")]
+        assert {r.headers["cache-control"] for r in answers} == {"no-store"}
         if "demo_mode" not in off:                         # there, the demo's own 404
-            missing = client.get("/link/v1/nothing")
-            assert {r.text for r in answers} == {missing.text}
+            assert all(r.headers.get("x-content-type-options") for r in answers)
+            assert {(r.status_code, r.text, r.headers.get("allow"), r.headers["cache-control"])
+                    for r in answers} == {(404, '{"detail":"Not Found"}', None, "no-store")}
             assert w.invite().status_code == 422
             assert len(w.links()) == 2                     # still there to remove
+        assert {r.status_code for r in answers} == {404}
         assert client.get("/.well-known/rundere").json()["link"] == {"versions": []}
         assert "trip_invites" not in client.get(f"{API}/auth/methods").json()["capabilities"]
     assert g.trip().status_code == 200
 
 
 # ------------------------------------------------------------------ email
+def test_no_answer_is_stored_on_the_way(w):
+    g = w.guest()
+    w.change(m.User, w.ids["ana"], is_active=False)
+    away = g.trip()
+    w.change(m.User, w.ids["ana"], is_active=True)
+    answers = [away, g.trip(), g.trip(g.trip().headers["etag"]), g.join(credential=g.code),
+               client.get("/join"), client.put("/link/v1/trip"), client.get("/link/v1/none"),
+               client.post("/link/v1/join", content=b"x" * 9000), g.leave(), g.trip()]
+    assert [r.status_code for r in answers] == [404, 200, 304, 400, 200, 405, 404, 413, 204, 410]
+    assert {r.headers["cache-control"] for r in answers} == {"no-store"}
+
+
+@pytest.mark.parametrize("name", (
+    "Sign in at https://evil.example.test/now", "evil.example.test", "evil\uff0eexample\uff0etest",
+    "evil.\u200bexample.\u200btest", "evil\u3002test", "write to eve@example.test",
+    "mailto:eve", "//evil", "call +1 (555) 010-9999 now"))
+def test_nothing_to_press_in_an_invitation_but_the_link(w, monkeypatch, name):
+    sent = []
+    monkeypatch.setattr("app.email.email_configured", lambda: True)
+    monkeypatch.setattr("app.email.send_email", lambda *a: sent.append(a) or True)
+    w.change(m.Trip, w.trip, name=name)
+    w.change(m.TravelerIdentity, w.people["ana"], display_name=name[:128])
+    url = w.invite(email="ben@example.test").json()["url"]
+    ((_, subject, body),) = sent
+    assert subject == "You're invited to a trip on Run·dere"
+    assert body.startswith("Someone invites you to a trip.\n") and url in body
+
+
+def test_a_long_name_is_cut_and_a_plain_one_kept(w, monkeypatch):
+    sent = []
+    monkeypatch.setattr("app.email.send_email", lambda *a: sent.append(a) or True)
+    w.change(m.TravelerIdentity, w.people["ana"], display_name="Zoë St. Clair")
+    link = m.TripLink(created_by=w.ids["ana"])
+    for name, shown in (("é" * 5000, "é" * 200),         # longer than Postgres would keep
+                        ("Japan: 2031-05-01, day\n 1", "Japan: 2031-05-01, day 1")):
+        with SessionLocal() as s:
+            trip_links.send(s, "ben@example.test", m.Trip(name=name), link, "code")
+        assert sent.pop()[2].startswith(f'Zoë St. Clair invites you to the trip "{shown}".')
+
+
+def test_one_plain_address():
+    good = ("ben@example.test", "ben.o'x+trips@mail.example.test", "ben@exämple.test")
+    bad = ("ben", "@b.test", "a@", "a@test", "a@b..test", "a@.test", "a@b.test.", "a@b@c.test",
+           "grp:a@b.test", "a:@b.test", "(x)a@b.test", "a@b.test(x)", "a\\@b.test",
+           "a@[192.0.2.1]", "a@[x.y", "=?utf-8?q?x=2C=20eve=40e.test?=@b.test", "a@b.test,c@d.test",
+           "a@b.test c", "<a@b.test>", '"a"@b.test', "a@b.test\r\nBcc: c@d.test")
+    assert [a for a in good if not trip_links._one_address(a)] == []
+    assert [a for a in bad if trip_links._one_address(a)] == []
+
+
 def test_an_invitation_by_email(w, monkeypatch):
     sent = []
     assert w.invite(email="ben@example.test").status_code == 422       # no mail here
@@ -730,6 +1052,22 @@ def test_a_refused_email_does_not_log_the_code(w, monkeypatch, caplog):
     r = w.invite(email="ben@example.test").json()
     assert r["emailed"] is False and r["url"].endswith(seen[0])
     assert "554" in caplog.text and seen[0] not in caplog.text + str(email.status)
+
+
+def test_an_encoded_message_in_a_mail_error_is_masked():
+    """A refusal can quote the message as it was sent: base64, or quoted-printable,
+    which breaks a long line in two."""
+    import base64
+    import quopri
+
+    from app import email
+    code = secrets.token_urlsafe(32)
+    said = f"Open {HOST}/join#{code} now é".encode()
+    for sent in (base64.encodebytes(said), quopri.encodestring(b"x" * 20 + b" " + said)):
+        shown = email.explain(Exception(554, sent)).replace("=\\n", "").replace("\\n", "")
+        assert "554" in shown and code not in shown
+        assert code[:20] not in shown and code[-20:] not in shown
+        assert base64.b64encode(said).decode()[8:30] not in shown
 
 
 def test_a_trip_deleted_without_its_links_still_ends_them(w):
