@@ -58,12 +58,15 @@ link_limiter = RateLimiter(120, 60 * 60)
 
 async def guard(request: Request, call_next):
     """Middleware, so that it covers what never reaches a route here: a method a
-    path doesn't have, an unknown path, a body refused for its size."""
+    path doesn't have, an unknown path, a body refused for its size, a demo server's
+    own 404. With hosting off the request goes on to an address nothing answers, so
+    its 404 is the usual one, headers and all."""
     path = request.url.path
     if path != "/join" and not path.startswith("/link/"):
         return await call_next(request)
-    response = (await call_next(request) if trip_links.hosting()
-                else JSONResponse({"detail": "Not Found"}, status_code=404))
+    if not trip_links.hosting():
+        request.scope["path"] = "/link/-"
+    response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     return response
 

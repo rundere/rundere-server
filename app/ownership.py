@@ -193,7 +193,9 @@ _ENTRIES: tuple[Entry, ...] = (
           deletion_note="with a deleted trip: ended, leaving a hash and a date that name "
                         "nobody, so the other server learns to delete its copy. On a trip "
                         "handed over: a link stays, for the new owner to keep or remove, "
-                        "with created_by cleared, and unused invitations are deleted"),
+                        "with created_by cleared, and unused invitations are deleted. On "
+                        "any other trip: the leaver's unused invitations are deleted, and "
+                        "created_by is cleared on the rest"),
     Entry("trip_travelers", TRIP, EXPORT_NAMES, WITH_TRIP, _t("traveler_id"),
           deletion_note="on a surviving trip the row stays, now a guest"),
     Entry("trip_activities", TRIP, EXPORT_TRIP, WITH_TRIP, parent="trips.id",

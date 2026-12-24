@@ -386,7 +386,8 @@ def test_a_household_manager_decides_nothing_about_a_members_trip(w):
         h = w.heads["sam"]
         assert [r.status_code for r in (
             client.get(path, headers=h), w.invite("sam"), w.remove(g.link, "sam"),
-            client.patch(f"{path}/{g.link}", headers=h, json={"details": True}))] == [404] * 4
+            client.get(f"{path}?for={w.people['ana']}", headers=h),
+            client.patch(f"{path}/{g.link}", headers=h, json={"details": True}))] == [404] * 5
         assert g.trip().json()["details"] is False
     finally:
         with SessionLocal() as s:
@@ -945,7 +946,9 @@ def test_with_hosting_off_there_is_nothing_here(w, monkeypatch, off):
         answers = [client.get("/join"), g.trip(), g.leave(), unused.preview(), unused.join()]
         answers += [client.request(how, path) for how in ("GET", "POST", "PUT", "OPTIONS")
                     for path in ("/join", "/link/v1/trip", "/link/v1/join", "/link/none")]
+        assert {r.headers["cache-control"] for r in answers} == {"no-store"}
         if "demo_mode" not in off:                         # there, the demo's own 404
+            assert all(r.headers.get("x-content-type-options") for r in answers)
             assert {(r.status_code, r.text, r.headers.get("allow"), r.headers["cache-control"])
                     for r in answers} == {(404, '{"detail":"Not Found"}', None, "no-store")}
             assert w.invite().status_code == 422
