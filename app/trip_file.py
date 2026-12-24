@@ -127,7 +127,7 @@ def trip_document(session: Session, user: User, trip: Trip, *, notes: bool,
     if not all(map(year_ok, [start, end, *(v.get(k) for v in values.values() for k in TIMES)])):
         raise NotPossible(f"A date on this trip is before {FIRST_YEAR} or after {LAST_YEAR}. "
                           "Correct it, then make the file.")
-    pins = Pins(items, values, booking=booking)
+    pins = Pins(items, values)
 
     def cancelled(row) -> dict:
         reason = _s(row.cancel_reason) if notes else None      # free text, like a note

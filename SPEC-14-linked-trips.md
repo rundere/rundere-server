@@ -113,8 +113,10 @@ port. The host must be reachable from it.
   keeping back.** From the security review of the host side.
   - **A connected assistant or third-party app can't invite, or change what a link shows**
     (§5.3).
-  - **A copied pin is sent only where a pin that may be sent is** (§4). It holds for a trip
-    file too (SPEC-13 §7.6), which follows the same rules in the same code.
+  - **A copied pin is sent only where a pin that may be sent is** (§4), whatever is ticked:
+    with booking references sent too, the item it was copied from may be deleted or only
+    proposed. It holds for a trip file too (SPEC-13 §7.6), which follows the same rules in
+    the same code.
 
 ## 3. Invitations
 
@@ -141,8 +143,9 @@ port. The host must be reachable from it.
   copy it. The email holds the link, the owner's name and the trip's name. The address
   isn't stored (a send that fails logs it, as for all mail here), and a person can send
   20 a day. The subject never changes. The trip's name is cut as in the document (§4), and
-  either name is left out when it holds something a mail app could turn into a link: the
-  mail comes from this server, to someone who may not know it.
+  either name is left out when it holds something a mail app could turn into a link, also
+  when it is written with lookalike dots, marks or characters nobody sees, and when in
+  doubt: the mail comes from this server, to someone who may not know it.
 - The owner sees the link once, on the page that answers the form. It isn't in a redirect,
   a cookie or the database.
 
@@ -178,10 +181,12 @@ edits the items. The invitation screen says so, and that a copy can't be called 
   another item. An item can therefore arrive with no place.
 - **A copied pin says only that it was copied,** not from where, and the first item can be
   changed or deleted later. So it is sent only if a pin that is sent anyway, on an item that
-  is sent, is at the same spot (D-292). This can hold back a harmless pin, never the reverse.
+  is sent, is at the same spot (D-292), with details on as well. This can hold back a
+  harmless pin, never the reverse.
 - **A name, an address, and a drive's stops and distance are sent as text, also when Run·dere
-  filled them in from a withheld link.** Once saved they are the item's own text, which the owner sees and can change, and nothing records
-  where they came from. The page says so beside the choice.
+  filled them in from a withheld link.** Once saved they are the item's own text, which the
+  owner sees and can change, and nothing records where they came from. The page says so
+  beside the choice.
 
 The trip's own cancellation reason crosses with the trip's notes, not before. An item that
 is only a proposal (D-252) doesn't cross while proposed times don't.
@@ -251,9 +256,16 @@ a link credential works nowhere else.
   the answer is a plain `404`: the guest server keeps its copy and tries again later.
 - **Rate limits** (`429` with `Retry-After`): codes that can't be used and unknown
   credentials by address, 30 in 10 minutes each, and a known link's requests by link, 120 an
-  hour. A code or credential is looked up first, so a valid one works however many wrong
-  ones came from the same address. A ceiling of 3,000 requests in 10 minutes from one
-  address covers all of them together. A request's body must arrive within 5 seconds.
+  hour. A code or credential is looked up first and only a failed one is refused by address,
+  so a valid one works however much junk came from the same address. A request's body must
+  arrive within 5 seconds.
+  - **The limits are per process:** each server process counts for itself, in memory, and
+    starts again at zero when it restarts. Run·dere runs as one process; with more, each
+    limit is multiplied by their number.
+  - **Left for the proxy:** how many requests arrive. A junk request costs Run·dere one
+    indexed lookup at most, also once it is refused, and there is no limit on their number
+    here, because a limit by address would lock out guests who share it. Against a flood,
+    limit requests and connections to `/link/` in the proxy, well above what guests need.
 - `join` refuses a credential that is the code: others have seen the code.
 - `last_seen_at` is written at most once an hour.
 - No answer may be stored by a proxy or browser, whatever its status, and none repeats what

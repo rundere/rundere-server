@@ -24,6 +24,7 @@ from app.config import settings  # noqa: E402
 from app.db import SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.trips import who  # noqa: E402
+from app.trips.routes import preference_questions  # noqa: E402
 from app.trips.types import all_types  # noqa: E402
 
 m.Base.metadata.create_all(engine)
@@ -138,8 +139,7 @@ def w(monkeypatch):
                  ("public_base_url", HOST), ("demo_mode", False)):
         monkeypatch.setattr(settings, k, v)
     for limiter in (link_routes.bad_code_limiter, link_routes.bad_credential_limiter,
-                    link_routes.address_limiter, link_routes.link_limiter,
-                    trip_links.email_limiter):
+                    link_routes.link_limiter, trip_links.email_limiter):
         monkeypatch.setattr(limiter, "_hits", {})
     world = World()
     yield world
@@ -501,6 +501,41 @@ def test_a_travellers_link_is_for_someone_without_an_account(w):
     assert kid.preview().status_code == kid.join().status_code == 404
 
 
+def test_joining_says_nothing_about_preferences(w):
+    """D-289: a yes is the person's own, on this server. Mum used to have a login, so
+    without one she can't be asked here; Nan is only a name; Tess hasn't answered."""
+    with SessionLocal() as s:
+        s.get(m.TravelerIdentity, w.people["mum"]).profile_user_id = w.ids["sam"]
+        s.add_all([m.DiscoveryProfile(traveler_id=i, values={"food": {"allergies": NEVER}})
+                   for i in w.people.values()])
+        s.commit()
+
+    def state():
+        with SessionLocal() as s:
+            rows = s.query(m.TripTraveler).filter_by(trip_id=w.trip).all()
+            asked = [n for n in w.ids if preference_questions(
+                s, s.get(m.User, w.ids[n]), [s.get(m.Trip, w.trip)])]
+            return (tuple([t.display_name for t in side]
+                          for side in who.preference_split(s, w.trip)), asked,
+                    [r.traveler_id for r in rows if r.prefs_yes_at or r.prefs_no_at])
+    before = state()
+    assert before == (([], [f"{n} {w.tag}" for n in ("Ana", "Mum", "Tess")]), ["ana", "tess"], [])
+    answers = []
+    for person in ({"traveler_id": w.people["mum"], "name": None}, {"name": "Nan"}):
+        r = w.invite(role="traveller", **person)
+        g = Guest(r.json()["url"])
+        answers += [r, g.preview(), g.join(), g.trip()]
+        assert [a.status_code for a in answers[-4:]] == [201, 200, 200, 200]
+    assert state() == before
+    answers.append(client.get(f"{API}/trips/{w.trip}/links", headers=w.heads["ana"]))
+    for word in (NEVER, "allerg", "prefer", "prefs", "not_included"):
+        assert [a.url for a in answers if word in a.text] == [], word
+    with SessionLocal() as s:
+        s.query(m.DiscoveryProfile).filter(
+            m.DiscoveryProfile.traveler_id.in_(w.people.values())).delete()
+        s.commit()
+
+
 def test_off_the_roster_is_off_the_trip(w):
     g = w.guest(role="traveller", name=None, traveler_id=w.people["mum"])
     r = client.delete(f"{API}/trips/{w.trip}/travelers/{w.people['mum']}", headers=w.heads["ana"])
@@ -778,8 +813,11 @@ def test_a_copied_pin_stays_hidden_whatever_happens_to_the_first(w):
     for gone in (first, second):
         assert client.delete(f"{path}/{gone}", headers=h).status_code == 204
         assert not shown()
+    # With details on as well: the place it came from is nowhere in what is sent.
     client.patch(f"{API}/trips/{w.trip}/links/{g.link}", headers=h, json={"details": True})
-    assert shown()
+    assert not shown()
+    w.item("tour", {"name": "Cottage", "when": "2031-05-08", "sourceLink": link}, geo=_pin("link"))
+    assert len([a for a in g.trip().json()["timeline"] if a["geo"]]) > 1
 
 
 def test_a_copied_pin_goes_with_one_that_is_sent(w):
@@ -907,12 +945,29 @@ def test_guessing_is_limited_and_never_locks_a_guest_out(w):
     assert new.trip().status_code == 410
 
 
-def test_there_is_a_ceiling_on_all_of_it(w, monkeypatch):
-    g = w.guest()
-    monkeypatch.setattr(link_routes.address_limiter, "limit", 3)
-    link_routes.address_limiter._hits.clear()
-    assert [g.trip().status_code for _ in range(4)] == [200, 200, 200, 429]
-    assert g.preview().status_code == 429
+def test_no_limit_by_address_comes_before_the_lookup(w):
+    """With every limit there is used up for the address they share, a guest gets in and
+    a stranger is refused, for one read of the database."""
+    from sqlalchemy import event
+    g, new = w.guest(), w.guest(joined=False, name="New")
+    for limiter in vars(link_routes).values():
+        if isinstance(limiter, link_routes.RateLimiter):
+            for _ in range(limiter.limit):
+                limiter.record("testclient")
+    assert new.preview().status_code == new.join().status_code == 200
+    assert g.trip().status_code == new.trip().status_code == 200
+    asked = []
+
+    def count(conn, cursor, statement, *_):
+        asked.append(statement)
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        for call in (Guest.preview, Guest.join, Guest.trip, Guest.leave):
+            asked.clear()
+            assert call(Guest(f"{HOST}/join#{secrets.token_urlsafe(32)}")).status_code == 429
+            assert len(asked) == 1 and asked[0].startswith("SELECT"), asked
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
 
 
 def test_a_body_that_trickles_in_is_cut_off(monkeypatch):
@@ -975,7 +1030,11 @@ def test_no_answer_is_stored_on_the_way(w):
 @pytest.mark.parametrize("name", (
     "Sign in at https://evil.example.test/now", "evil.example.test", "evil\uff0eexample\uff0etest",
     "evil.\u200bexample.\u200btest", "evil\u3002test", "write to eve@example.test",
-    "mailto:eve", "//evil", "call +1 (555) 010-9999 now"))
+    "mailto:eve", "//evil", "call +1 (555) 010-9999 now",
+    "evil\ua4f8example\ua4f8test", "evil\u06d4test", "evil\u2024test", "evil\uff61test",
+    "evil\u00b7test", "evil\u30fbtest", "evil\u0660test", "evil.\u0301test", "evil\u06d4\u0332test",
+    "evil.\ufe0ftest", "evil.\u3164test", "evil.\U000e0100test", "h:\u0338/\u0338/x",
+    "eve\uff20\u034fhost"))
 def test_nothing_to_press_in_an_invitation_but_the_link(w, monkeypatch, name):
     sent = []
     monkeypatch.setattr("app.email.email_configured", lambda: True)
@@ -994,7 +1053,8 @@ def test_a_long_name_is_cut_and_a_plain_one_kept(w, monkeypatch):
     w.change(m.TravelerIdentity, w.people["ana"], display_name="Zoë St. Clair")
     link = m.TripLink(created_by=w.ids["ana"])
     for name, shown in (("é" * 5000, "é" * 200),         # longer than Postgres would keep
-                        ("Japan: 2031-05-01, day\n 1", "Japan: 2031-05-01, day 1")):
+                        ("Japan: 2031-05-01, day\n 1", "Japan: 2031-05-01, day 1"),
+                        ("レオ・ダ・ヴィンチ", "レオ・ダ・ヴィンチ"), ("مايو ٢٠٣١", "مايو ٢٠٣١")):
         with SessionLocal() as s:
             trip_links.send(s, "ben@example.test", m.Trip(name=name), link, "code")
         assert sent.pop()[2].startswith(f'Zoë St. Clair invites you to the trip "{shown}".')

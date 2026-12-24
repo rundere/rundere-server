@@ -319,7 +319,8 @@ if DEPS:
                                         "cancelled", "type changed", "only proposed"])
     def test_a_copied_pin_stays_behind_whatever_became_of_the_first(change):
         """D-292: the taxi's pin was copied from the stay, which got it from a link that
-        is kept back. The taxi doesn't record that, and the stay may not be there to ask."""
+        is kept back. The taxi doesn't record that, and the stay may not be there to ask.
+        With booking references in the file it goes only where the stay's own pin does."""
         ana = _user("ana")
         link = "https://www.google.com/maps/place/x/@64.5,-21.9,17z"
         day = {"when": "2027-05-02"}
@@ -345,13 +346,15 @@ if DEPS:
                 stay.proposed_start, stay.proposed_at = "2027-05-02T15:00", datetime.now(timezone.utc)
             s.commit()
 
+        there = change in ("nothing", "cancelled")
+
         def taxi(**ticked):
             _, doc = _open(_make(ana, tid, **ticked))
-            assert ticked or "64.51" not in json.dumps(doc)
+            assert there and ticked or "64.51" not in json.dumps(doc)
             (item,) = [i for i in doc["timeline"] if i["type"] == "taxi"]
             return [p["lat"] for p in item["geo"]["points"]], item["geo"]["complete"]
         assert taxi() == ([64.2], False)
-        assert taxi(booking=True) == ([64.2, 64.51], True)
+        assert taxi(booking=True) == (([64.2, 64.51], True) if there else ([64.2], False))
 
     def test_a_copied_pin_goes_with_one_that_is_in_the_file():
         """Found from words the file holds: nothing to keep back. Not when that item has

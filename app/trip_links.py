@@ -234,18 +234,37 @@ def check_email(user, to: str) -> str:
     return to
 
 
-# What a mail app may turn into something to press: a scheme, a host name, an email
-# address, a phone number. Tested on compatibility-normalised text, where "．" is ".".
-_PRESSABLE = re.compile(r"://|//|[^\W\d_]:\S|@|[.\u3002]\w|(?:\d[\s().+-]{0,3}){9}")
+# What a mail app may turn into something to press, or a reader into an address to type:
+# a scheme, a host name, an email address, a phone number. Tested on `_plainest` text. The
+# Japanese middle dot and the Arabic zeros are ordinary in names and dates, so they count
+# as dots only in front of a Latin letter or digit.
+_PRESSABLE = re.compile(r"://|//|[^\W\d_]:\S|@|\.\w|[\u30fb\u0660\u06f0][A-Za-z0-9]"
+                        r"|(?:\d[\s().+-]{0,3}){9}")
+# Dots of other scripts, and dots set higher, that pass for a full stop.
+_DOTS = dict.fromkeys(map(ord, (
+    "\u3002\u06d4\ua4f8\ua4fa\ua4fb\u0701\u0702\u1803\u2cf9\u2e3c\ua60e\U00010a50\U0001d16d"
+    "\u00b7\u1427\u16eb\u2022\u2027\u2219\u22c5\u2e31\u2e33\ua78f\U00010101")), ".")
+# Letters and a symbol that show as nothing. Unicode's other ignorable characters are
+# marks (M*) or formats and unassigned (C*).
+_BLANK = "\u115f\u1160\u2800"
+
+
+def _plainest(text: str) -> str:
+    """The text without what hides an address from a test: other forms of the same
+    character (NFKC), marks set on it, characters nobody sees, dots that aren't "."."""
+    split = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", text))
+    return unicodedata.normalize("NFKC", "".join(
+        c for c in split if c not in _BLANK and unicodedata.category(c)[0] not in "MC"
+    ).translate(_DOTS))
 
 
 def _for_mail(name: str | None) -> str | None:
     """A name someone typed, for a mail this server sends to a stranger in its own
-    name. None, so left out, when it holds anything that looks like an address: taken
-    apart it would still be somebody else's message."""
+    name. None, so left out, when it holds anything that looks like an address, and
+    when in doubt: taken apart it would still be somebody else's message."""
     shown = " ".join("".join(c if c.isprintable() else " " if c.isspace() else ""
                              for c in name or "").split())
-    return None if _PRESSABLE.search(unicodedata.normalize("NFKC", shown)) else shown or None
+    return None if _PRESSABLE.search(_plainest(shown)) else shown or None
 
 
 def send(session: Session, to: str, trip, link, code: str) -> bool:

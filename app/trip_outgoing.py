@@ -205,11 +205,7 @@ class Pins:
     """Where a trip's items are, as far as another server may know. A pin, label or
     address leaves only if the field it came from does (SPEC-13 §7.6)."""
 
-    def __init__(self, items: list[TripActivity], values: dict[str, dict], *,
-                 booking: bool = False):
-        """`booking`: booking references are sent, so no link is kept back and no
-        copied pin needs holding back either."""
-        self._booking = booking
+    def __init__(self, items: list[TripActivity], values: dict[str, dict]):
         self._values = values            # activity id -> what is sent of it
         self._road_left = MAX_LINES
         # Where the items that are sent lead by themselves. A pin with source "trip"
@@ -217,6 +213,8 @@ class Pins:
         # recorded which: a withheld link may have led there. So it goes only if one
         # of these is at the same spot. Asking instead whether a withheld link leads
         # there would send the pin once that item is deleted or its link changes.
+        # Booking references being sent changes nothing here (D-292): the first item
+        # may be deleted, or only proposed, and then its place isn't sent either.
         self._sent = {(p["lat"], p["lon"]) for a in items
                       if a.id in values and len(self._of(a)) <= MAX_STOPS
                       for p in self._of(a)
@@ -257,8 +255,8 @@ class Pins:
         the owner chose to leave out."""
         points = []
         for p in self._of(a):
-            if self._from_hidden_link(a, p) or (not self._booking and p.get("source") == "trip"
-                                                and (p["lat"], p["lon"]) not in self._sent):
+            if self._from_hidden_link(a, p) or (
+                    p.get("source") == "trip" and (p["lat"], p["lon"]) not in self._sent):
                 continue
             label, address = self._label(a, p)
             points.append({"role": p["role"], "label": label, "lat": p["lat"], "lon": p["lon"],
