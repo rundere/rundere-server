@@ -140,6 +140,10 @@
       <a href="/admin/traveler-identity/create" target="_blank" rel="noopener">Add a traveller</a>
       (mark yourself “self”), then reopen this item.</p>
   {% endif %}
+  {% if pax.to_tick %}
+    <p class="hint">The document lists <b>{{ pax.to_tick|join(', ') }}</b>, who is in your
+      household. Tick them if they flew: they can then see and edit the trip.</p>
+  {% endif %}
   {% if pax.unmatched %}
     <p class="hint">The document lists <b>{{ pax.unmatched|join(', ') }}</b>, matching no
       traveller. <a href="/admin/traveler-identity/create" target="_blank" rel="noopener">Create a

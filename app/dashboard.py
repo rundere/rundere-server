@@ -248,7 +248,7 @@ def _capture_activity(session: Session, today: str, user=None) -> dict:
 
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, session: Session = Depends(get_session)):
-    from app import clock
+    from app import clock, households
     from app.trips import nextup
     from app.trips.routes import share_requests
     user = scope.user_of(request)
@@ -263,6 +263,8 @@ def dashboard(request: Request, session: Session = Depends(get_session)):
                          if t.start_date and _trip_status(t, today, statuses) == "upcoming")
     return templates.TemplateResponse(request, "dashboard.html", {
         "share_requests": share_requests(session, user),       # D-285
+        "household_invites": ([] if scope.household_of(session, user) is not None
+                              else households.incoming(session, user)),    # SPEC-16 §6
         "next_trip": _next_trip(trips, today, statuses),
         "next_up": _next_up(session, trips, today, user, now=nextup.now_key(now),
                             statuses=statuses),

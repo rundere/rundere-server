@@ -409,6 +409,10 @@ class ReviewItemDetail(ReviewItemOut):
     # Flights: "Who flew" — chosen from Travellers, never free text.
     passengers: list[TravelerOptionOut] | None = None
     passenger_names_unmatched: list[str] = []
+    # People in the caller's household whom the booking names and nobody has ticked
+    # (SPEC-16 §4). They are in `passengers`; ticking one puts them on the trip. Only
+    # ever filled for the capture's owner.
+    passenger_names_in_household: list[str] = []
     # Others filed to a 2+ traveller trip: "Who is this for" (that trip's roster).
     who: list[TravelerOptionOut] | None = None
     trip_options: list[TripOptionOut] = []   # trips the caller can FILE into
@@ -1178,7 +1182,8 @@ def _review_detail(session: Session, item: TravelItem, user) -> ReviewItemDetail
                                                           load_enablement(session))]
                   if item.extraction else [])
     from app.review.routes import default_traveler
-    pax = _passenger_context(session, payload, default_traveler(session, item), item.owner_id)
+    pax = _passenger_context(session, payload, default_traveler(session, item), item.owner_id,
+                             item, getattr(user, "id", None))
     who_ctx = _who_context(session, item, payload)
     start, end = (item_date_span(payload) or (None, None))
     trip_opts = []
@@ -1216,6 +1221,7 @@ def _review_detail(session: Session, item: TravelItem, user) -> ReviewItemDetail
                      for i in pax["identities"]]
                     if pax else None),
         passenger_names_unmatched=(pax or {}).get("unmatched") or [],
+        passenger_names_in_household=(pax or {}).get("to_tick") or [],
         who=([TravelerOptionOut(id=str(t["id"]), name=t["name"], kind=t["kind"],
                                 has_account=t["has_account"], selected=t["checked"])
               for t in who_ctx["travelers"]] if who_ctx else None),

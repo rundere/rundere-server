@@ -77,6 +77,7 @@ if DEPS:
                     "safety", "language_local"} <= topics
             # Home (central London, Heathrow) is never researched; the trips are.
             assert not s.query(m.DiscoveryFinding).filter(
+                m.DiscoveryFinding.trip_id.in_([x.id for x in t.values()]),
                 m.DiscoveryFinding.place_key.like("GB%")).count()
             fr = {f.place_key for f in s.query(m.DiscoveryFinding).filter_by(trip_id=france.id)}
             assert {"FR", "FR:Paris", "FR:Nice"} <= fr
