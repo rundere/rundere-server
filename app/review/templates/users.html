@@ -206,20 +206,21 @@
         <p class="why">Address changes from before version 5.3 weren't recorded. Setup links go to
           the addresses above, so look through them first.</p>
         {% if step_recent %}
-        <p class="why"><b>New in the last 30 days.</b> Check that you know each of these. Someone with
-          an admin's password could have made an account of their own.</p>
+        <p class="why"><b>Every other admin, and accounts from the last 30 days.</b> Check that you know
+          each of these. Someone with an admin's password could have made an account of their own.</p>
         <ul class="why" style="padding-left:18px">
         {% for r in step_recent %}
           <li><b>{{ r.user.username }}</b>{% if r.user.is_admin %}, <b>admin</b>{% endif %}{% if r.user.email %} <span class="mono" style="overflow-wrap:anywhere">{{ r.user.email }}</span>{% endif %}:
-            {% if r.new %}account made {{ r.user.created_at.strftime("%-d %b %Y") }}{% if r.by %} by {{ r.by }}{% endif %}{% endif %}{% if r.new and r.admin_at %}, {% endif %}{% if r.admin_at %}made an admin {{ r.admin_at.strftime("%-d %b %Y") }}{% if r.admin_by %} by {{ r.admin_by }}{% endif %}{% endif %}</li>
+            account made {{ r.user.created_at.strftime("%-d %b %Y") }}{% if r.by %} by {{ r.by }}{% endif %}{% if r.admin_at %}, {% endif %}{% if r.admin_at %}made an admin {{ r.admin_at.strftime("%-d %b %Y") }}{% if r.admin_by %} by {{ r.admin_by }}{% endif %}{% endif %}</li>
         {% endfor %}
         </ul>{% endif %}
         <form method="post" action="/users/security/require" style="margin-top:10px">
           <input type="hidden" name="seen" value="{{ step_seen_recent }}">
           {% if step_counts.tokens %}
-          <label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0"><input type="checkbox" name="end_tokens" value="1" checked style="width:auto">
-            <span>Also revoke {{ step_counts.tokens }} API token(s) made without one</span></label>
-          {% else %}<input type="hidden" name="end_tokens" value="1">{% endif %}
+          <label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0"><input type="checkbox" name="keep_tokens" value="1" style="width:auto">
+            <span>Keep {{ step_counts.tokens }} API token(s) made without one. They belong to
+              {% for name, n in step_counts.token_owners %}{{ name }}{% if n > 1 %} ({{ n }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}. Otherwise they are revoked.</span></label>
+          {% endif %}
           <button class="act primary" type="submit">Require a second step</button></form>
       {% endif %}
 

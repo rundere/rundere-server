@@ -8,7 +8,7 @@
       <code id="handover-link" style="user-select:all;word-break:break-all">{{ link }}</code></div>
     <p><button class="act" type="button" data-copy="handover-link">Copy</button></p>
     <p class="why">Give it to {{ u.username }} yourself, in person or by phone. It works once, for
-      {{ hours }} hours, and only together with their password. Whoever has both can set up the
+      {{ hours }} hours, and only together with their {{ "password" if u.auth_source == "local" else "sign-in at the provider" }}. Whoever has both can set up the
       second step on this account.</p>
     <p><a class="act" href="/users">Back to Users</a></p>
   </div>

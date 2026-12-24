@@ -196,14 +196,15 @@
     {% if step_available %}
     {# SPEC-17 (D-287). #}
     <h3 style="margin-top:28px" id="second-step">Second step at sign-in</h3>
-    <p class="why">{% if own_step %}<b>On.</b> Signing in takes your password and a code from your
+    <p class="why">{% if own_step %}<b>On.</b> Signing in takes your {{ "password" if u.auth_source == "local" else "sign-in provider" }} and a code from your
       phone.{% else %}<b>Off.</b> Turn it on so that a password alone lets nobody in.{% endif %}</p>
-    <p><a class="act" href="/account/second-step">{{ "Manage it" if own_step else "Set it up" }}</a></p>
+    <p><a class="act" href="/account/second-step">{{ "Manage it" if own_step else "Set it up" }}</a>
+      <a class="act" href="/account/access">Who can reach your trips</a></p>
     {% if sign_in_log %}
     <details><summary>Recent changes to how you sign in</summary>
       <ul class="why">{% for e in sign_in_log %}
         <li>{{ e.at.strftime("%-d %b %Y %H:%M") }}: {{ e.text }}{% if e.by %} ({{ e.by }}){% endif %}{% if e.times > 1 %}, {{ e.times }} times since {{ e.first.strftime("%-d %b %Y") }}{% endif %}</li>{% endfor %}</ul>
-      <p class="why">If one of these wasn't you, change your password and tell whoever runs your
+      <p class="why">If one of these wasn't you, change your password{{ "" if u.auth_source == "local" else " at your sign-in provider" }} and tell whoever runs your
         server.</p></details>
     {% endif %}
     {% endif %}

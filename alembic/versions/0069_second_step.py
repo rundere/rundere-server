@@ -8,7 +8,10 @@
   nobody out.
 - `personal_api_tokens.mfa_waived`: tokens an admin chose to keep.
 - `users.email_unproven_at` and `user_mfa.proven`/`link_proven` (§3.1): what a
-  password alone may have set up. `enrolment_id` and the counts of wrong codes (§4). Nothing is known about earlier changes.
+  password alone may have set up. `enrolment_id` and the counts of wrong codes (§4).
+  Nothing is known about earlier changes.
+- `trip_links.made_with` (§3.2): NULL, so made with only a password, for every
+  link there is.
 - `users.password_chosen_by` (§4.2): "earlier" for every password whose owner
   the records can't show chose it. That limits what admins can do to the
   account; it changes nothing about signing in.
@@ -93,6 +96,9 @@ def upgrade() -> None:
             sa.Column("wrong_since", sa.DateTime(timezone=True)),
             sa.Column("known_wrong", sa.Integer(), nullable=False, server_default="0"),
             sa.Column("known_since", sa.DateTime(timezone=True)),
+            sa.Column("given_back_at", sa.DateTime(timezone=True)),
+            sa.Column("given_back_before", sa.DateTime(timezone=True)),
+            sa.Column("reviewed_at", sa.DateTime(timezone=True)),
         )
         op.create_index("ix_user_mfa_user_id", "user_mfa", ["user_id"], unique=True)
         op.create_index("ix_user_mfa_link_hash", "user_mfa", ["link_hash"])
@@ -111,13 +117,20 @@ def upgrade() -> None:
             ("proven", sa.Boolean(), sa.false()), ("link_proven", sa.Boolean(), sa.false()),
             ("enrolment_id", sa.String(16), None),
             ("wrong", sa.Integer(), "0"), ("wrong_since", sa.DateTime(timezone=True), None),
-            ("known_wrong", sa.Integer(), "0"), ("known_since", sa.DateTime(timezone=True), None)):
+            ("known_wrong", sa.Integer(), "0"), ("known_since", sa.DateTime(timezone=True), None),
+            ("given_back_at", sa.DateTime(timezone=True), None),
+            ("given_back_before", sa.DateTime(timezone=True), None),
+            ("reviewed_at", sa.DateTime(timezone=True), None)):
         if name not in have:
             op.add_column("user_mfa", sa.Column(name, kind, nullable=default is None,
                                                 server_default=default))
+    if "made_with" not in {c["name"] for c in insp.get_columns("trip_links")}:
+        op.add_column("trip_links", sa.Column("made_with", sa.String(8)))
 
 
 def downgrade() -> None:
+    with op.batch_alter_table("trip_links") as batch:
+        batch.drop_column("made_with")
     op.drop_table("mfa_recovery_codes")
     op.drop_table("user_mfa")
     for table, column in FLAGS:

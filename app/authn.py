@@ -368,6 +368,9 @@ def provision_oidc_user(session, *, sub: str, username: str, email: str | None =
     session.add(user)
     session.commit()
     session.refresh(user)
+    if is_admin:
+        from app import second_step
+        second_step.admin_made(session, user, None)
     user.just_created = True
     return user
 
@@ -412,10 +415,13 @@ def link_oidc_user(session, user: User, *, sub: str, email: str | None = None,
         user.auth_source = "oidc"
     if email and not user.email:
         user.email, user.email_unproven_at = email, None
-    if is_admin and not user.is_admin:
+    if named := is_admin and not user.is_admin:
         user.is_admin = True
         session.add(AccountEvent(user_id=user.id, actor_id=None, action="admin_on", detail="sso"))
     session.commit()
+    if named:
+        from app import second_step
+        second_step.admin_made(session, user, None)
     return user
 
 

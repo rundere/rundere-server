@@ -4,7 +4,7 @@
 <div class="card">
   <div class="brand"><h1><span class="rd-lockup-stacked" role="img" aria-label="Run·dere"></span></h1><span>set up your second step</span></div>
   <p class="sub">Signed in as <b>{{ u.username }}</b>, almost. This server needs a second step
-    as well as your password: a code from an authenticator app on your phone.</p>
+    as well as your {{ "password" if u.auth_source == "local" else "sign-in provider" }}: a code from an authenticator app on your phone.</p>
   {% if error %}<div class="err">{{ error }}</div>{% endif %}
   {% if key_problem %}
   <div class="err">This server can't store a second step yet. Ask whoever runs it: its encryption

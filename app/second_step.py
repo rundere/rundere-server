@@ -33,7 +33,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlencode
 
-from sqlalchemy import case, or_, update
+from sqlalchemy import case, func, or_, update
 
 from app import secretbox
 from app.auth import Backoff, RateLimiter, client_ip
@@ -157,6 +157,13 @@ def doubt(session, user) -> str:
     return EMAIL_DOUBTED if link_reaches(user) and email_doubted(user) else ""
 
 
+def has_proven(session, user) -> bool:
+    """A second step of their own that shows it's them."""
+    return session.query(UserMfa.id).filter(
+        UserMfa.user_id == user.id, UserMfa.confirmed_at.isnot(None),
+        UserMfa.proven.is_(True)).first() is not None
+
+
 def held(session, user) -> str:
     return doubt(session, user) if required(session) else ""
 
@@ -226,24 +233,19 @@ RECENT = timedelta(days=30)
 
 
 def recent(session, admin: User) -> list[dict]:
-    """Accounts made and admins named lately, to look through before a second
+    """Every other admin, and accounts made lately, to look through before a second
     step is required: someone with an admin's password could have made one."""
     since = _now() - RECENT
     events = session.query(AccountEvent).filter(
-        AccountEvent.at >= since, AccountEvent.action.in_(("account_created", "admin_on"))
-        ).order_by(AccountEvent.at).all()
+        AccountEvent.action.in_(("account_created", "admin_on"))).order_by(AccountEvent.at).all()
     by = {(e.user_id, e.action): e for e in events}
-    ids = {uid for (uid, action) in by if action == "admin_on"}
     names = dict(session.query(User.id, User.username).all())
     out = []
     for user in session.query(User).filter(
-            User.id != admin.id, or_(User.created_at >= since, User.id.in_(ids))
-            ).order_by(User.created_at):
+            User.id != admin.id, or_(User.created_at >= since, User.is_admin.is_(True))
+            ).order_by(User.is_admin.desc(), User.created_at):
         made, named = by.get((user.id, "account_created")), by.get((user.id, "admin_on"))
-        new = _epoch(user.created_at) >= since.timestamp()
-        if not new and not user.is_admin:
-            continue
-        out.append({"user": user, "new": new, "by": names.get(made.actor_id) if made else None,
+        out.append({"user": user, "by": names.get(made.actor_id) if made else None,
                     "admin_at": named.at if named and user.is_admin else None,
                     "admin_by": names.get(named.actor_id) if named else None})
     return out
@@ -275,6 +277,8 @@ def _trust(session, user) -> None:
     user.email_unproven_at = None
     session.query(UserMfa).filter_by(user_id=user.id).update(
         {UserMfa.proven: UserMfa.confirmed_at.isnot(None)}, synchronize_session=False)
+    from app import access_review
+    access_review.step_proven(session, user)
 
 
 def notice_due(session) -> bool:
@@ -320,6 +324,12 @@ def affected(session) -> dict[str, int]:
         "tokens": session.query(PersonalApiToken).filter(
             *_open(PersonalApiToken, or_(PersonalApiToken.expires_at.is_(None),
                                          PersonalApiToken.expires_at > now))).count(),
+        "token_owners": [(name, n) for name, n in session.query(
+            User.username, func.count(PersonalApiToken.id)).join(
+                PersonalApiToken, PersonalApiToken.user_id == User.id).filter(
+                *_open(PersonalApiToken, or_(PersonalApiToken.expires_at.is_(None),
+                                             PersonalApiToken.expires_at > now))
+                ).group_by(User.username).order_by(User.username)],
         "kept": session.query(PersonalApiToken).filter(
             *_open(PersonalApiToken, PersonalApiToken.mfa_waived.is_(True))).count(),
     }
@@ -367,7 +377,15 @@ def turn_off(session, admin: User) -> None:
                           "their own second step.")
 
 
-def _tell_admins(session, text: str) -> None:
+def admin_made(session, user: User, by: User | None) -> None:
+    """Tell every other admin (§3). A new admin can let people in, so one made with a
+    stolen password mustn't go unnoticed. `by` None: the server or its provider."""
+    _tell_admins(session, f"{user.username} was made an admin by "
+                          f"{by.username if by else 'whoever runs the server or its sign-in'}.",
+                 but=user)
+
+
+def _tell_admins(session, text: str, but: User | None = None) -> None:
     from app import notify
     from app.email import send_email
     try:
@@ -375,7 +393,8 @@ def _tell_admins(session, text: str) -> None:
     except Exception:                                  # never fail the change itself
         log.warning("sign-in security: admin notification failed")
     for admin in session.query(User).filter(User.is_admin.is_(True), User.is_active.is_(True),
-                                            User.email.isnot(None)).all():
+                                            User.email.isnot(None),
+                                            User.id != (but.id if but else "")).all():
         send_email(admin.email, "Run·dere: sign-in security changed",
                    f"{text}\n\nIf you didn't expect this, check Users › Sign-in security.")
 
@@ -535,14 +554,15 @@ def verify(session, user, code: str) -> bool:
 #   ceiling as well, and so do all the ones we know, apart: a guesser can't use up
 #   the tries of a browser its owner has used.
 # - Those are in memory. What bounds a guesser for good is the month's allowance,
-#   in the database: `_BUDGET`. A code is one of a million and three are good at a
-#   time, so 150 tries in 30 days (300 across two windows) hit 9 times in 10,000.
+#   in the database: `_BUDGET`. Any 30 days touch two windows, 2 x (60 + 40) tries,
+#   and two emailed resets, 2 x 60 more (`give_back`): 320. A code is one of a
+#   million and three are good at a time, so that hits less than once in 1,000.
 # - A recovery code gets past all of it: at 80 random bits it can't be guessed.
 _counting = threading.Lock()
 _codes = Backoff(settings.login_rate_limit)
 _ceilings = {False: Backoff(settings.login_rate_limit * 2),        # by "is it known?"
              True: Backoff(settings.login_rate_limit * 2)}
-_BUDGET = {False: 100, True: 50}
+_BUDGET = {False: 60, True: 40}
 _BUDGET_DAYS = 30
 _passwords = RateLimiter(settings.login_rate_limit, settings.login_rate_window_seconds)
 TOO_MANY = "Too many attempts. Wait a while and try again, or use a recovery code."
@@ -622,6 +642,26 @@ def forgive_codes(session, user) -> None:
             ceiling.reset(user.id)
 
 
+def give_back(session, user) -> bool:
+    """They reset their password with an emailed link, so whoever was guessing no
+    longer has it: new browsers can be used again. A reset takes only the mailbox,
+    so whoever reads it could guess for ever: at most two in any 30 days give tries
+    back, the month itself runs on, and an address in doubt gives none (§4)."""
+    lock(session, user)
+    row = _row(session, user)
+    if (row is None or row.confirmed_at is None or not link_reaches(user) or email_doubted(user)
+            or (row.given_back_before is not None and _epoch(row.given_back_before)
+                > (_now() - timedelta(days=_BUDGET_DAYS)).timestamp())
+            or not (row.wrong or _ceilings[False].blocked(user.id))):
+        session.rollback()
+        return False
+    row.wrong, row.given_back_before, row.given_back_at = 0, row.given_back_at, _now()
+    session.commit()
+    with _counting:
+        _ceilings[False].reset(user.id)
+    return True
+
+
 def try_code(request, session, user, code: str) -> bool | None:
     """`verify`, counted: True, False, or None when there have been too many. A
     try counts before it is checked and is taken back if it was right, so
@@ -665,9 +705,12 @@ def _tell_guessing(session, user) -> None:
     session.commit()
     if mail:
         _mail(user, "Someone is guessing codes for your Run·dere account",
-              "Someone gave the right password and then too many wrong codes. They didn't get "
-              "in, and have to wait before trying again. Unless it was you, your password is "
-              "known to someone: change it now.")
+              ("Someone gave the right password" if user.auth_source == "local"
+               else "Someone signed in as you through your sign-in provider")
+              + " and then too many wrong codes. They didn't get in, and have to wait before "
+              "trying again. Unless it was you, your password "
+              + ("" if user.auth_source == "local" else "there ")
+              + "is known to someone: change it now.")
 
 
 def _tell_stopped(session, user, known: bool) -> None:
@@ -675,12 +718,20 @@ def _tell_stopped(session, user, known: bool) -> None:
     audit(session, user, "mfa_codes_stopped", None, "known browsers" if known else "")
     session.commit()
     _mail(user, "Codes are paused on your Run·dere account",
-          f"There were {_BUDGET[known]} wrong codes, each after the right password, so codes from "
-          f"{where} are refused for up to {_BUDGET_DAYS} days. A recovery code still signs you "
-          "in. Changing your password under Account, with a code, ends the pause.")
-    _tell_admins(session, f"Someone who has {user.username}'s password gave {_BUDGET[known]} wrong "
-                          "codes. They didn't get in, and more are refused for now. Ask "
-                          f"{user.username} to change their password.")
+          f"There were {_BUDGET[known]} wrong codes, each after "
+          + ("the right password" if user.auth_source == "local"
+             else "a sign-in through your sign-in provider")
+          + f", so codes from {where} are refused for up to {_BUDGET_DAYS} days. A recovery code "
+          "still signs you in. "
+          + ("Changing your password under Account, with a code, ends the pause. So does resetting "
+             "it with an emailed link, for new browsers and twice a month at most."
+             if user.auth_source == "local" else
+             "Change your password at that provider. Then setting up your authenticator app again "
+             "under Account, with another recovery code, ends the pause."))
+    _tell_admins(session, f"Someone who can sign in as {user.username} up to the second step gave "
+                          f"{_BUDGET[known]} wrong codes. They didn't get in, and more are refused "
+                          f"for now. Ask {user.username} to change their password"
+                          + ("." if user.auth_source == "local" else " at the sign-in provider."))
 
 
 def reauthenticate(request, session, user, password: str, code: str) -> str:
@@ -770,7 +821,13 @@ def finish(session, user, code: str, *, replacing: bool, link: str | None = None
             PersonalApiToken.token_version == before).update(
             {PersonalApiToken.token_version: user.token_version}, synchronize_session=False)
     audit(session, user, "mfa_replaced" if replacing else "mfa_set_up", user)
+    from app import access_review
+    access_review.step_proven(session, user)
     session.commit()
+    if replacing:
+        # It took a code of theirs, and a guess at the old key is worth nothing now.
+        # For someone with no password here, it is what ends the pause (§4).
+        forgive_codes(session, user)
     _mail(user, "A second step was set up on your Run·dere account",
           "Signing in now also needs a code from the authenticator app that was just set up. "
           "Every other device was signed out.")
@@ -878,11 +935,15 @@ def email_link(session, user) -> str:
     else:
         how = ("In the browser you're signing in with, go to /second-step/link on your "
                f"Run·dere server's address and paste this in:\n\n{opaque}")
+    first, also, risk = (
+        ("with the right password", "your password", "knows your password")
+        if user.auth_source == "local" else
+        ("through your sign-in provider", "that sign-in", "can use your account there"))
     ok = send_email(to, "Set up your second step for Run·dere",
-                    f"Someone signed in to Run·dere as {user.username} with the right password, "
+                    f"Someone signed in to Run·dere as {user.username} {first}, "
                     f"and needs to set up a second step.\n\n{how}\n\nIt works once, for an hour, "
-                    "and only together with your password.\n\nIf this wasn't you, don't open or "
-                    "share it: someone knows your password. Change it now.")
+                    f"and only together with {also}.\n\nIf this wasn't you, don't open or "
+                    f"share it: someone {risk}. Change your password now.")
     return "sent" if ok else "failed"
 
 
@@ -1016,7 +1077,8 @@ def _mail(user: User, subject: str, body: str) -> None:
     if user.email:
         send_email(user.email, subject,
                    f"{body}\n\nAccount: {user.username}\n\nIf this wasn't you, change your "
-                   "password and tell whoever runs your server.")
+                   f"password{'' if user.auth_source == 'local' else ' at your sign-in provider'} "
+                   "and tell whoever runs your server.")
 
 
 def rotate(session) -> int:

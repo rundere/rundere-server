@@ -332,6 +332,11 @@ class UserMfa(Base):
     wrong_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     known_wrong: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     known_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The last two emailed password resets that gave tries back (§4).
+    given_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    given_back_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When they looked through what can reach their trips (§3.2).
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MfaRecoveryCode(Base):
@@ -726,6 +731,10 @@ class TripLink(Base):
     guest_server_id: Mapped[str | None] = mapped_column(String(64))
     guest_server: Mapped[str | None] = mapped_column(String(255))
     created_by: Mapped[str | None] = mapped_column(String(36))
+    # SPEC-17 §3.2 (D-287): "step" when the session that made it, or later kept
+    # it, had passed the person's own second step; "paused" until they say.
+    # NULL: only a password. app/trip_links.py `paused` reads it.
+    made_with: Mapped[str | None] = mapped_column(String(8))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

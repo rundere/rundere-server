@@ -147,6 +147,9 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         except authn.TravellerTaken as e:
             print(e)
             return 1
+        if user.is_admin:
+            from app import second_step
+            second_step.admin_made(session, user, None)
         print(f"created user {username!r}"
               + (" (admin)" if user.is_admin else "")
               + (f", linked to traveler {traveler_id}" if traveler_id else ""))
@@ -237,6 +240,9 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         session.add(AccountEvent(user_id=user.id, actor_id=None, detail="cli",
                                  action="admin_on" if user.is_admin else "admin_off"))
         session.commit()
+        if user.is_admin:
+            from app import second_step
+            second_step.admin_made(session, user, None)
         print(f"{username!r} is now {'a regular user' if '--revoke' in args else 'an admin'}")
         return 0
 

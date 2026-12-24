@@ -30,7 +30,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
-from app import authn, confirm, secretbox, second_step
+from app import access_review, authn, confirm, secretbox, second_step
 from app.authn_routes import _safe_next
 from app.config import settings
 from app.db import get_session
@@ -77,6 +77,15 @@ def _onward(user: User, nxt: str) -> str:
     if authn.must_choose_password(user):
         return f"/second-step/password?next={quote(nxt, safe='')}"
     return nxt
+
+
+def _reviewing(session: Session, user: User, nxt: str) -> str:
+    """By way of the page that lists what can reach their trips, when their first
+    second step was just set up and there is something on it (§3.2)."""
+    nxt = _safe_next(nxt)
+    if not access_review.due(session, user):
+        return nxt
+    return f"{access_review.PATH}?next={quote(nxt, safe='')}"
 
 
 def _link_sso(session: Session, user: User, sso: dict | None):
@@ -296,7 +305,7 @@ def setup_finish(request: Request, code: str = Form(""), next: str = Form("/"),
     if (failed := _link_sso(session, user, claims.get("sso"))) is not None:
         second_step.clear_cookies(failed)
         return failed
-    resp = _codes_page(request, codes, _onward(user, next))
+    resp = _codes_page(request, codes, _onward(user, _reviewing(session, user, next)))
     second_step.clear_cookies(resp)
     second_step.remember_browser(request, resp, session, user)
     return _open_session(resp, session, user, True)
@@ -427,7 +436,7 @@ def own_finish(request: Request, code: str = Form(""), user: User = Depends(conf
     if codes is None:
         return _own_page(request, session, person, error=_WRONG_FIRST, status=400)
     # Every session ended, this one too; the browser that did it gets a new one.
-    resp = _codes_page(request, codes, ACCOUNT)
+    resp = _codes_page(request, codes, _reviewing(session, person, ACCOUNT))
     authn.set_session_cookie(resp, authn.issue_web_token(person, mfa=True))
     second_step.clear_cookies(resp)
     second_step.remember_browser(request, resp, session, person)
@@ -477,6 +486,46 @@ def own_remove(request: Request, user: User = Depends(confirm.web_user),
     return resp
 
 
+# --------------------------------------------------------------------------- what can reach your trips (§3.2)
+def _access_page(request: Request, session: Session, user: User, nxt: str, *, passed: bool,
+                 msg: str = "", error: str = "", status: int = 200):
+    rows = access_review.items(session, user)
+    return _page(request, "access_review.html", {
+        "u": user, "items": rows, "seen": access_review.seen(rows), "next": _safe_next(nxt),
+        "home": access_review.household(session, user), "due": access_review.due(session, user),
+        "can_finish": second_step.proven_session(session, user, passed),
+        "msg": msg, "error": error}, status)
+
+
+@router.get(access_review.PATH, response_class=HTMLResponse)
+def access_page(request: Request, next: str = ACCOUNT, user: User = Depends(confirm.web_user),
+                session: Session = Depends(get_session)):
+    _available()
+    return _access_page(request, session, session.get(User, user.id), next,
+                        passed=user.passed_second_step)
+
+
+@router.post(access_review.PATH)
+def access_submit(request: Request, next: str = Form(ACCOUNT), seen: str = Form(""),
+                  remove: str = Form(""), done: str = Form(""), end: list[str] = Form([]),
+                  user: User = Depends(confirm.web_user), session: Session = Depends(get_session)):
+    """Remove one thing, or say that the rest is all right."""
+    _available()
+    person, passed = session.get(User, user.id), user.passed_second_step
+    if remove:
+        gone = access_review.remove(session, person, remove)
+        return _access_page(request, session, person, next, passed=passed,
+                            msg="Removed." if gone else "That was already gone.")
+    if not second_step.proven_session(session, person, passed):
+        # With only the password, a thief could wave through what they made themselves.
+        return _access_page(request, session, person, next, passed=passed, status=403,
+                            error="Sign in with your second step to do this.")
+    if done and not access_review.finish(session, person, shown=seen, end_tokens=end):
+        return _access_page(request, session, person, next, passed=passed, status=409,
+                            error="Something changed since you opened the page. Look again.")
+    return RedirectResponse(_safe_next(next), status_code=303)
+
+
 # --------------------------------------------------------------------------- admin: Users › Sign-in security
 def _users(msg: str = "", err: str = "") -> RedirectResponse:
     q = f"msg={quote_plus(msg)}" if msg else f"err={quote_plus(err)}"
@@ -489,7 +538,7 @@ def _confirm_first() -> RedirectResponse:
 
 
 @router.post("/users/security/require")
-def security_require(request: Request, end_tokens: str = Form(""), seen: str = Form(""),
+def security_require(request: Request, keep_tokens: str = Form(""), seen: str = Form(""),
                      admin: User = Depends(authn.require_admin),
                      session: Session = Depends(get_session)):
     if second_step.required(session):
@@ -501,7 +550,7 @@ def security_require(request: Request, end_tokens: str = Form(""), seen: str = F
     if seen != second_step.seen_recent(session, admin):
         return _users(err="Accounts were added or changed since you opened the page. Look through "
                           "the list again.")
-    second_step.turn_on(session, session.get(User, admin.id), keep_tokens=end_tokens != "1")
+    second_step.turn_on(session, session.get(User, admin.id), keep_tokens=keep_tokens == "1")
     return _users(msg="Everyone now needs a second step to sign in.")
 
 

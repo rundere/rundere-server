@@ -82,6 +82,69 @@ def can_control(user, trip) -> bool:
     return scope.can_share_trip(user, trip) and not demo.read_only()
 
 
+# --------------------------------------------------------------------------- pausing
+# `TripLink.made_with` (SPEC-17 §3.2). NULL is a password alone.
+STEP, PAUSED = "step", "paused"
+
+
+def _answers_for(session: Session, link, trip) -> User | None:
+    """Whose say the link is: the trip's owner, or for an ownerless trip whoever
+    made it."""
+    return session.get(User, trip.owner_id or link.created_by or "")
+
+
+def paused(session: Session, link, trip) -> bool:
+    """Every reason a link waits though nobody ended it (D-290, SPEC-14 §5.4). Its
+    server gets a 404 and keeps its copy, and an invitation can't be used.
+
+    - Nobody could take the trip back (`scope.has_manager`).
+    - It was made with only a password, and now a second step stands between that
+      password and the trip (SPEC-17 §3.2): the server requires one, or the person
+      has their own. It waits until they say it was them."""
+    if not scope.has_manager(session, trip):
+        return True
+    return link.made_with != STEP and (link.made_with == PAUSED
+                                       or _step_matters(session, _answers_for(session, link, trip)))
+
+
+def _step_matters(session: Session, person) -> bool:
+    from app import second_step
+    return second_step.required(session) or (person is not None
+                                             and second_step.has_proven(session, person))
+
+
+def step_proven(session: Session, user) -> None:
+    """This person's second step shows it's them from now on: what only their
+    password made ends if nobody has used it, and waits for them if somebody has.
+    The caller commits."""
+    own = session.query(Trip.id).filter(Trip.owner_id == user.id)
+    ownerless = session.query(Trip.id).filter(Trip.owner_id.is_(None))
+    theirs = (TripLink.made_with.is_(None), TripLink.ended_at.is_(None), or_(
+        TripLink.trip_id.in_(own),
+        (TripLink.created_by == user.id) & TripLink.trip_id.in_(ownerless)))
+    session.query(TripLink).filter(*theirs, TripLink.joined_at.is_(None)).delete(
+        synchronize_session=False)
+    session.query(TripLink).filter(*theirs).update({"made_with": PAUSED},
+                                                   synchronize_session=False)
+
+
+def reviewable(session: Session, user) -> list[tuple[TripLink, Trip]]:
+    """The links and usable invitations this person answers for. An ownerless trip's
+    is any admin's, once it waits: whoever made it may be gone."""
+    rows = (session.query(TripLink, Trip).join(Trip, Trip.id == TripLink.trip_id)
+            .filter(_live(), or_(Trip.owner_id == user.id, Trip.owner_id.is_(None)))
+            .order_by(Trip.name, TripLink.created_at, TripLink.id).all())
+    return [(link, trip) for link, trip in rows if can_control(user, trip)
+            and (trip.owner_id or link.created_by == user.id or paused(session, link, trip))]
+
+
+def keep(session: Session, link_ids: list[str]) -> None:
+    """The person says these are theirs. The caller has checked who asks, and commits."""
+    if link_ids:
+        session.query(TripLink).filter(TripLink.id.in_(link_ids), TripLink.ended_at.is_(None)
+                                       ).update({"made_with": STEP}, synchronize_session=False)
+
+
 def _live():
     return TripLink.ended_at.is_(None) & or_(TripLink.joined_at.isnot(None),
                                              TripLink.code_expires_at > _now())
@@ -188,10 +251,15 @@ def invite(session: Session, user, trip, *, role: str, name: str | None = None,
             _discard(session, r.id)
         if len(listing(session, trip)) >= MAX_PER_TRIP:
             raise Refused(f"A trip can have {MAX_PER_TRIP} links to other servers at most.")
+        from app import second_step
+        passed = second_step.proven_session(session, user, user.passed_second_step)
+        if not passed and _step_matters(session, user):
+            raise Refused("Sign in with your second step to invite someone from another server.")
         code = secrets.token_urlsafe(32)
         link = TripLink(trip_id=trip.id, role=role, details=bool(details), name=name,
                         traveler_id=traveler_id, code_hash=digest(code),
-                        code_expires_at=_now() + timedelta(days=CODE_DAYS), created_by=user.id)
+                        code_expires_at=_now() + timedelta(days=CODE_DAYS), created_by=user.id,
+                        made_with=STEP if passed else None)
         session.add(link)
         session.flush()
         _event(session, trip, link, "link_invited", user.id)
@@ -202,7 +270,40 @@ def invite(session: Session, user, trip, *, role: str, name: str | None = None,
     except IntegrityError:               # the same person, invited twice at once
         session.rollback()
         raise Refused("They were just invited in another window. Check the list.") from None
+    if (mail := owner_mail(session, link, trip, joined=False)) is not None:
+        tell(mail)
     return link, code
+
+
+_told = RateLimiter(20, 24 * 3600)          # so a thief can't bury a mailbox in these
+
+
+def owner_mail(session: Session, link, trip, *, joined: bool) -> tuple[str, str, str] | None:
+    """The mail that tells whoever answers for the trip that it is going to another
+    server: someone with only their password could be sending it (SPEC-17 §3.2). The
+    trip's name and nothing else of it. Not to an address in doubt."""
+    from app import second_step
+    from app.link_payload import header
+    person = _answers_for(session, link, trip)
+    if (person is None or not second_step.link_reaches(person)
+            or second_step.email_doubted(person) or not _told.allow(person.id)):
+        return None
+    name = _for_mail(header(trip)["name"])
+    trip_name = f"your trip \"{name}\"" if name else "one of your trips"
+    what = (f"Someone on another Run·dere server joined {trip_name}. A copy of it is on their "
+            "server now." if joined else
+            f"An invitation to {trip_name} was made for someone on another Run·dere server. It "
+            f"works once, for {CODE_DAYS} days.")
+    return (person.email,
+            "Someone joined your trip from another server" if joined
+            else "Your trip was shared with another server",
+            f"{what}\n\nAccount: {person.username}\n\nIf this wasn't you, remove it on the trip's "
+            "Sharing tab and change your password.")
+
+
+def tell(mail: tuple[str, str, str]) -> None:
+    from app.email import send_email
+    send_email(*mail)
 
 
 def url(code: str) -> str:
@@ -319,6 +420,7 @@ def end(session: Session, *where) -> None:
         "ended_at": _now(), "trip_id": None, "role": None, "details": False, "name": None,
         "traveler_id": None, "code_hash": None, "code_expires_at": None, "guest_name": None,
         "guest_server_id": None, "guest_server": None, "created_by": None, "joined_at": None,
+        "made_with": None,
         "last_seen_at": None}, synchronize_session=False)
 
 
@@ -358,9 +460,9 @@ def inviter(session: Session, trip, link) -> str | None:
 
 
 def open_trip(session: Session, link) -> Trip | None:
-    """The link's trip, while there is someone here who could take it back."""
+    """The link's trip, unless the link is paused."""
     trip = session.get(Trip, link.trip_id) if link.trip_id else None
-    return trip if trip is not None and scope.has_manager(session, trip) else None
+    return trip if trip is not None and not paused(session, link, trip) else None
 
 
 def _usable(session: Session, link) -> Trip | None:
@@ -387,7 +489,7 @@ def preview(session: Session, code: str) -> tuple[TripLink, Trip] | None:
 
 
 def join(session: Session, code: str, credential: str, *, name: str | None,
-         server_id: str, server: str | None) -> tuple[TripLink, Trip] | None:
+         server_id: str, server: str | None) -> tuple[TripLink, Trip, bool] | None:
     """Trade a code for a credential. One conditional UPDATE decides who gets it, so
     of two requests at once one wins, on Postgres and SQLite. The same code with the
     same credential succeeds again: the answer to the first may be lost."""
@@ -418,7 +520,7 @@ def join(session: Session, code: str, credential: str, *, name: str | None,
     if first:
         _event(session, trip, link, "link_joined", None)
     session.commit()
-    return link, trip
+    return link, trip, bool(first)
 
 
 def find(session: Session, credential: str) -> TripLink | None:

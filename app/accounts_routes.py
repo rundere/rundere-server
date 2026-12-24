@@ -389,6 +389,7 @@ def reset_submit(request: Request, token: str, password: str = Form(...),
     if user is None:
         return templates.TemplateResponse(
             request, "reset.html", {"token": token, "valid": False}, status_code=400)
+    second_step.give_back(session, user)
     resp = RedirectResponse("/login?msg=reset", status_code=303)
     if known:
         # A new password ends every remembered browser but the one it was set in,
@@ -411,6 +412,7 @@ _SIGN_IN_EVENTS = {
     "mfa_link_shown": "setup link handed over",
     "mfa_codes_blocked": "too many wrong codes, after the right password",
     "mfa_codes_stopped": "codes paused after many wrong ones",
+    "access_reviewed": "you looked through what can reach your trips",
     "password_sign_in_on": "password sign-in turned on",
     "password_sign_in_off": "password sign-in turned off"}
 
@@ -864,11 +866,13 @@ def users_create(request: Request, username: str = Form(...), password: str = Fo
     try:
         tid = authn.resolve_traveler(session, traveler_id=traveler_id, new_name=new_traveler,
                                      reuse_existing=True)    # admin: typing a name = picking it
-        authn.create_user(session, username, password, email=email or None,
-                          is_admin=bool(is_admin), traveler_id=tid, by=admin,
-                          doubted=not second_step.proven_session(session, admin, passed))
+        made = authn.create_user(session, username, password, email=email or None,
+                                 is_admin=bool(is_admin), traveler_id=tid, by=admin,
+                                 doubted=not second_step.proven_session(session, admin, passed))
     except (authn.PlaceholderGuest, authn.TravellerTaken) as e:   # D-249: promote them first
         return RedirectResponse(f"/users?err={quote_plus(str(e))}", status_code=303)
+    if is_admin:
+        second_step.admin_made(session, made, admin)
     return RedirectResponse(f"/users?msg=Created+{username.strip()}", status_code=303)
 
 
@@ -1022,6 +1026,8 @@ def users_toggle_admin(user_id: str, admin: User = Depends(authn.require_admin),
     _audit(session, user, admin, "admin_on" if user.is_admin else "admin_off")
     session.commit()
     _notify_private(user, "granted you admin" if user.is_admin else "removed your admin role")
+    if user.is_admin:
+        second_step.admin_made(session, user, admin)
     return RedirectResponse(f"/users?msg=Updated+{user.username}", status_code=303)
 
 

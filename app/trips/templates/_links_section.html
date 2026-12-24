@@ -16,6 +16,8 @@
         {% if l.joined %}Joined{% if l.guest_name %} as “{{ l.guest_name }}”{% endif %}{% if l.guest_server %} from {{ l.guest_server }}{% endif %}
         · {% if l.seen %}last seen {{ l.seen }}{% else %}not seen since{% endif %}
         {% else %}Invited · the link works until {{ l.until }}{% endif %}
+        {% if l.paused and links.on %}<br><strong>Paused:</strong> made with only a password.
+        {% if l.joined %}<a href="/account/access">Say whether it was you</a>{% else %}Make a new link{% endif %}{% endif %}
       </div>
     </div>
     {% if l.role == "viewer" %}

@@ -6,7 +6,7 @@
   {% if msg %}<div class="saved-note">{{ msg }}</div>{% endif %}
   {% if error %}<div class="violations">{{ error }}</div>{% endif %}
   <div style="padding:16px;max-width:640px">
-    <p class="why">{% if on %}<b>On.</b> Signing in takes your password and a code from your
+    <p class="why">{% if on %}<b>On.</b> Signing in takes your {{ "password" if u.auth_source == "local" else "sign-in provider" }} and a code from your
       authenticator app. You have {{ left }} recovery code{{ "" if left == 1 else "s" }} left.
       {% else %}<b>Off.</b> With it on, signing in also takes a code from an app on your phone, so
       a password alone lets nobody in.{% endif %}
