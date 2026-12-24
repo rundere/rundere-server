@@ -160,6 +160,12 @@ trip is yours from then on, and importing the same file again adds nothing.
 Add companions from your saved Travellers, or quick-add a generic guest by
 name. The `self` traveller is linked automatically when you create a trip.
 
+Someone with a login whom you add is asked, on their Home and on the trip page,
+whether their food, allergy, budget, interest and mobility preferences count in
+its plans. Until they say yes, the trip says "Not included" with their name.
+Others may have saved nothing, so ask everyone about allergies yourself. They can change their answer on the trip
+page, and nobody can answer for them.
+
 ### Discovery — the pre-trip briefing
 
 Click **Run Discovery** on a trip to generate a local research pass over nine

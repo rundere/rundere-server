@@ -518,6 +518,20 @@ def test_a_better_or_moved_location_still_replaces_the_pin():
     assert geo.keep_better(None, moved) is moved
 
 
+def test_the_food_section_says_to_ask_everyone(trip):
+    """D-289: as the trip page does, only with the food research, naming nobody."""
+    line = "anyone has no allergies or other needs: ask everyone."
+    with SessionLocal() as s:
+        for topic in ("food", "plugs"):
+            s.add(DiscoveryFinding(trip_id=trip["trip"], user_id=trip["a"], topic=topic,
+                                   scope="trip", place_key="", resolver=topic, confidence="medium",
+                                   body_md=f"Example {topic}", data={}, sources=[],
+                                   status="draft"))
+        s.commit()
+    assert _html(trip, Sections(discover=True)).count(line) == 1
+    assert line not in _html(trip, Sections(discover=True, topics=frozenset({"plugs"})))
+
+
 def _drives(ids, n):
     """`n` drives with a road line of five points and two pins each."""
     from resolve.routing import encode_polyline

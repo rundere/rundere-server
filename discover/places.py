@@ -54,6 +54,9 @@ class DerivedPlace:
     lon: float | None
     region: str | None = None
     provenance: list[dict] = field(default_factory=list)
+    # Everywhere in it the trip goes: a city can have an airport near home and
+    # another one that isn't.
+    points: list[tuple[float, float]] = field(default_factory=list)
 
     @property
     def label(self) -> str:
@@ -269,6 +272,8 @@ def derive_locations(activities: Iterable, *, resolve_airport: Callable,
                 continue
             key = (place.country or "", (place.city or "").casefold())
             existing = merged.get(key)
+            if place.lat is not None and place.lon is not None:
+                (existing or place).points.append((place.lat, place.lon))
             if existing is None:
                 place.provenance.append(prov)
                 merged[key] = place

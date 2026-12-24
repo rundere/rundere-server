@@ -47,6 +47,7 @@ def current() -> list[str]:
         "traveller_scope",     # every list of people offers only your own people; travellers have owners (D-265)
         "cancellation",        # cancelled items and trips: `cancelled`/`cancel_reason` on ActivityOut, TripSummary and their PATCH; ?include_cancelled=true on the trip snapshot (D-268, D-269)
         "share_requests",      # `choices` holds only people you know; /trips/{id}/share-requests asks anyone else, /share-requests answers (D-285)
+        "my_trip_preferences",  # GET/PUT /trips/{id}/my-preferences: the caller's own yes or no; trip_preferences carries `not_included` (D-289)
         "admin_own_lists",     # an admin's lists are their own; GET /trips?support=true adds support-access trips (D-267)
     ]
     if account_deletion.available():

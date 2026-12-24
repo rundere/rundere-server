@@ -103,7 +103,13 @@ def _claim_traveler(session: Session, user: User, traveler_id: str,
         return problem, None
     if (taken := _named_traveler(session, new_name)) is not None:
         return "", taken.display_name
-    user.traveler_id = authn.resolve_traveler(session, traveler_id=None, new_name=new_name)
+    tid = authn.resolve_traveler(session, traveler_id=None, new_name=new_name)
+    try:
+        authn.link_traveller(session, user, tid, only_unlinked=True)
+    except authn.TravellerTaken:            # an admin linked one of the two meanwhile
+        session.rollback()
+        session.refresh(user)
+        return "", None if user.traveler_id is not None else new_name
     session.commit()
     return "", None
 
@@ -251,12 +257,13 @@ def setup_submit(request: Request, username: str = Form(...), password: str = Fo
         tid = authn.resolve_traveler(session, traveler_id=traveler_id,
                                      new_name=new_traveler, kind="self",
                                      reuse_existing=True)
-    except authn.PlaceholderGuest as e:                      # D-249
+        user = authn.create_user(session, username, password, email=email or None,
+                                 is_admin=True, traveler_id=tid)
+    except (authn.PlaceholderGuest, authn.TravellerTaken) as e:          # D-249, D-117
+        session.rollback()
         return templates.TemplateResponse(
             request, "setup.html", {"travelers": _travelers(session), **_setup_ctx(), "error": str(e),
                                     "username": username}, status_code=400)
-    user = authn.create_user(session, username, password, email=email or None,
-                             is_admin=True, traveler_id=tid)
     user.just_created = True
     from app import secretbox, second_step as steps
     from app.second_step_routes import sign_in
@@ -824,10 +831,10 @@ def users_create(request: Request, username: str = Form(...), password: str = Fo
     try:
         tid = authn.resolve_traveler(session, traveler_id=traveler_id, new_name=new_traveler,
                                      reuse_existing=True)    # admin: typing a name = picking it
-    except authn.PlaceholderGuest as e:                      # D-249: promote them first
+        authn.create_user(session, username, password, email=email or None,
+                          is_admin=bool(is_admin), traveler_id=tid, by=admin)
+    except (authn.PlaceholderGuest, authn.TravellerTaken) as e:   # D-249: promote them first
         return RedirectResponse(f"/users?err={quote_plus(str(e))}", status_code=303)
-    authn.create_user(session, username, password, email=email or None,
-                      is_admin=bool(is_admin), traveler_id=tid, by=admin)
     return RedirectResponse(f"/users?msg=Created+{username.strip()}", status_code=303)
 
 
@@ -1007,10 +1014,10 @@ def users_link_traveler(user_id: str, traveler_id: str = Form("none"),
     if user is None:
         return RedirectResponse("/users?err=No+such+user", status_code=303)
     try:
-        user.traveler_id = authn.resolve_traveler(session, traveler_id=traveler_id,
-                                                  new_name=new_traveler,
-                                                  reuse_existing=True)  # admin: as picking it
-    except authn.PlaceholderGuest as e:                      # D-249: promote them first
+        tid = authn.resolve_traveler(session, traveler_id=traveler_id, new_name=new_traveler,
+                                     reuse_existing=True)    # admin: as picking it
+        authn.link_traveller(session, user, tid)
+    except (authn.PlaceholderGuest, authn.TravellerTaken) as e:   # D-249: promote them first
         return RedirectResponse(f"/users?err={quote_plus(str(e))}", status_code=303)
     user.requested_traveler_id = user.link_requested_at = None     # D-250: answered
     _audit(session, user, admin, "traveller_linked", str(user.traveler_id or ""))
@@ -1035,16 +1042,13 @@ def users_approve_link(user_id: str, admin: User = Depends(authn.require_admin),
         user.requested_traveler_id = user.link_requested_at = None
         session.commit()
         return RedirectResponse("/users?err=That+request+is+no+longer+open", status_code=303)
-    other = (session.query(User).filter(User.traveler_id == traveller.id,
-                                        User.id != user.id).first())
-    if other is not None:
-        return RedirectResponse(
-            f"/users?err={quote_plus(f'{traveller.display_name} is already linked to {other.username}. Unlink them first.')}",
-            status_code=303)
+    try:                                           # D-289: now they are asked themself
+        authn.link_traveller(session, user, traveller.id, only_unlinked=True)
+    except authn.TravellerTaken as e:
+        return RedirectResponse(f"/users?err={quote_plus(str(e))}", status_code=303)
     if traveller.generic:
         traveller.generic = False
         _audit(session, user, admin, "traveller_promoted", str(traveller.id))
-    user.traveler_id = traveller.id
     user.requested_traveler_id = user.link_requested_at = None
     _audit(session, user, admin, "traveller_linked", str(traveller.id))
     session.commit()
