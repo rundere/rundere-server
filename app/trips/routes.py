@@ -4403,6 +4403,8 @@ def undo_lock(trip_id: str, request: Request, undo: str = Form(""),
     nothing proposed since — so a late Undo can't overwrite someone's newer
     change. Only items on this trip; the times are checked like any other."""
     import json
+
+    from app.models import User
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
         raise HTTPException(404, "trip not found")
@@ -4434,8 +4436,11 @@ def undo_lock(trip_id: str, request: Request, undo: str = Form(""),
         a.values = v
         a.starts_at = r.get("starts_at") or ""
         a.proposed_start, a.proposed_end = r.get("proposed_start"), r.get("proposed_end") or None
+        # Who proposed it comes from the page, so only someone the trip is open to.
         by = r.get("proposed_by")
-        a.proposed_by = by if isinstance(by, int) else None
+        proposer = session.get(User, by) if isinstance(by, str) else None
+        a.proposed_by = by if (proposer is not None
+                               and scope.trip_role(session, proposer, trip)) else None
         try:
             a.proposed_at = datetime.fromisoformat(r["proposed_at"]) if r.get("proposed_at") else None
         except ValueError:
