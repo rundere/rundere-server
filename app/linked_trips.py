@@ -24,7 +24,7 @@ import secrets
 import threading
 import time
 import uuid
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -903,17 +903,24 @@ def farewells(session: Session, user_id: str) -> list[tuple[str, str]]:
     return out
 
 
-def _tell(host_url: str, credential: str) -> None:
-    try:
-        link_client.leave(host_url, credential)
-    except HostError as ex:
-        # Once is all: the credential is gone from here, and the owner can remove the link.
-        log.info("a host wasn't told that someone left (%s)", ex.code)
+def _tell(host_url: str, credentials: list[str]) -> None:
+    for credential in credentials:
+        try:
+            link_client.leave(host_url, credential)
+        except HostError as ex:
+            # Once is all: the credential is gone from here, and the owner can remove the
+            # link. A host that is away is away for the rest of them too.
+            log.info("a host wasn't told that someone left (%s)", ex.code)
+            if ex.code in (link_client.TIMEOUT, link_client.UNREACHABLE):
+                break
 
 
 def say_goodbye(told: list[tuple[str, str]]) -> None:
+    hosts: dict[str, list[str]] = {}
     for host_url, credential in told:
-        _submit(_tell, host_url, credential)
+        hosts.setdefault(host_url, []).append(credential)
+    for host_url, credentials in hosts.items():
+        _submit(_tell, host_url, credentials)
 
 
 # --------------------------------------------------------------------------- the person's say
@@ -1017,21 +1024,32 @@ def confirm(session: Session, trip, server_id: str) -> None:
 
 
 # --------------------------------------------------------------------------- in the background
-_pool: ThreadPoolExecutor | None = None
+# Two pools: what people set off (goodbyes, an app opening a trip) never waits for the
+# round, nor the round for them.
+_pools: dict[str, ThreadPoolExecutor] = {}
 _pool_lock = threading.Lock()
 _queued: set[str] = set()
 _stop = threading.Event()
 _thread: threading.Thread | None = None
 EVERY = 60
+HOST_SECONDS = 60                        # of one round, for one host's trips
+_in_hand: set[str] = set()               # hosts an earlier round is still asking
 
 
-def _submit(fn, *args) -> Future | None:
-    """Four at a time, away from any request."""
-    global _pool
+def _pool(name: str) -> ThreadPoolExecutor:
     with _pool_lock:
-        if _pool is None:
-            _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="links")
-        return _pool.submit(fn, *args)
+        if name not in _pools:
+            _pools[name] = ThreadPoolExecutor(max_workers=4, thread_name_prefix=name)
+        return _pools[name]
+
+
+def _submit(fn, *args) -> None:
+    """Four at a time, away from any request."""
+    _pool("links").submit(fn, *args)
+
+
+def _submit_round(fn, *args) -> None:
+    _pool("links-round").submit(fn, *args)
 
 
 def refresh_soon(session_factory, link_id: str, user_id: str) -> None:
@@ -1055,25 +1073,27 @@ def refresh_soon(session_factory, link_id: str, user_id: str) -> None:
     _submit(run)
 
 
-def _one_host(session_factory, link_ids: list[str]) -> int:
-    """One link after the other. After a failure the rest wait for the next round, so a
-    host that is down costs one time-out a round, however many trips it has here."""
-    done = 0
-    for link_id in link_ids:
-        try:
-            came = refresh(session_factory, link_id)
-        except Exception as ex:
-            log.error("a linked trip's refresh failed (%s)", type(ex).__name__)
-            break
-        done += 1
-        if came == "failed" or _stop.is_set():
-            break
-    return done
+def _one_host(session_factory, host_url: str, link_ids: list[str]) -> None:
+    """One link after the other. After a failure or a minute the rest wait for the next
+    round, so a host that is down or slow costs little of it, however many trips it has
+    here."""
+    until = time.monotonic() + HOST_SECONDS
+    try:
+        for link_id in link_ids:
+            if (refresh(session_factory, link_id) == "failed" or _stop.is_set()
+                    or time.monotonic() > until):
+                break
+    except Exception as ex:
+        log.error("a linked trip's refresh failed (%s)", type(ex).__name__)
+    finally:
+        with _pool_lock:
+            _in_hand.discard(host_url)
 
 
 def run_due(session_factory) -> int:
     """Refresh the copies whose time has come, of people who can use them. Returns how
-    many were asked for."""
+    many hosts are asked. It waits for none of them: the next round leaves out a host
+    that this one still has in hand, and goes on with the others."""
     if not joining():
         return 0
     with session_factory() as session:
@@ -1086,9 +1106,12 @@ def run_due(session_factory) -> int:
     hosts: dict[str, list[str]] = {}
     for link_id, host_url in due:
         hosts.setdefault(host_url, []).append(link_id)
-    rounds = [_submit(_one_host, session_factory, ids) for ids in hosts.values()]
-    wait(rounds)
-    return sum(f.result() for f in rounds)
+    with _pool_lock:
+        hosts = {url: ids for url, ids in hosts.items() if url not in _in_hand}
+        _in_hand.update(hosts)
+    for host_url, ids in hosts.items():
+        _submit_round(_one_host, session_factory, host_url, ids)
+    return len(hosts)
 
 
 def tidy(session: Session) -> None:
@@ -1130,10 +1153,11 @@ def start(session_factory) -> bool:
 
 
 def stop() -> None:
-    global _pool
     _stop.set()
     with _pool_lock:
-        pool, _pool = _pool, None
+        pools = list(_pools.values())
+        _pools.clear()
         _queued.clear()
-    if pool is not None:
+        _in_hand.clear()
+    for pool in pools:
         pool.shutdown(wait=False, cancel_futures=True)

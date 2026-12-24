@@ -8,7 +8,7 @@ module has rebuilt it:
   unless an admin allows that host (`TX_INTEGRATION_ALLOWED_HOSTS`). No answer can name
   another address to ask.
 - **How much and how long**: the size is counted while reading and one deadline covers
-  the whole exchange, so an endless or a very slow answer ends. Nothing is parsed before
+  the whole exchange, looking up the name and connecting included, so an endless or a very slow answer ends. Nothing is parsed before
   it is complete.
 - **What is kept**: `clean` builds a new document from the fields it knows. Unknown ones
   are dropped at any depth, then the rest must fit schemas/link/v1.
@@ -36,7 +36,7 @@ from app.trip_outgoing import (FIELDS, MAX_LINE, MAX_LINES, MAX_STOPS, OTHER_LIN
                                TIMES, _HTTP, day, decode_road, moment, year_ok)
 
 READ_TIMEOUT = 10                        # one read, in seconds
-DEADLINE = 20                            # everything, from connecting to the last byte
+DEADLINE = 20                            # everything, from the look-up to the last byte
 MAX_SMALL = 64 * 1024                    # any answer but the trip itself
 MAX_AT_ONCE = 6                          # exchanges in progress, on the whole server
 RETRY_MIN, RETRY_MAX = 60, 24 * 3600

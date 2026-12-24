@@ -24,7 +24,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import (account_deletion, account_purge, archive, authn, link_client, link_payload,  # noqa: E402
-                 linked_trips, models as m, scope, secretbox, server_identity)
+                 linked_trips, models as m, netpolicy, scope, secretbox, server_identity)
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
@@ -769,17 +769,9 @@ def test_when_the_next_refresh_is(me, host):
 def test_the_background_round(me, host):
     trip_id = _join(me, host)
     assert linked_trips.run_due(SessionLocal) == 0            # not its time yet
-
-    class Now:
-        def __init__(self, value):
-            self.value = value
-
-        def result(self):
-            return self.value
     past = datetime.now(timezone.utc) - timedelta(minutes=1)
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(linked_trips, "_submit", lambda fn, *a: Now(fn(*a)))
-        mp.setattr(linked_trips, "wait", lambda futures: None)
+        mp.setattr(linked_trips, "_submit_round", lambda fn, *a: fn(*a))
         _set(trip_id, next_at=past)
         host.change(name="Lakes Renamed")
         assert linked_trips.run_due(SessionLocal) == 1
@@ -789,6 +781,41 @@ def test_the_background_round(me, host):
             s.commit()
         _set(trip_id, next_at=past)
         assert linked_trips.run_due(SessionLocal) == 0
+
+
+def test_a_slow_host_holds_nobody_else_up(me, host, monkeypatch):
+    """One host answers late. The round doesn't wait for it, the next one leaves it out,
+    and another host's trip is refreshed meanwhile."""
+    past, go, other = datetime.now(timezone.utc) - timedelta(minutes=1), threading.Event(), Host()
+    trip_id = _join(me, host)
+    monkeypatch.setattr(settings, "integration_allowed_hosts", f"{host.name},{other.name}")
+    other.doc["people"], other.doc["timeline"] = [], []
+    second = _join(me, other)
+
+    def slow(h):
+        go.wait(20)
+        host.answer(h)
+    host.answers["GET", "/link/v1/trip"] = slow
+    other.change(name="Second Renamed")
+    try:
+        _set(trip_id, next_at=past)
+        began = time.monotonic()
+        assert linked_trips.run_due(SessionLocal) == 1 and time.monotonic() - began < 2
+        _set(second, next_at=past)
+        assert linked_trips.run_due(SessionLocal) == 1        # not the slow one again
+        until = time.monotonic() + 10
+        while _link(second).name != "Second Renamed" and time.monotonic() < until:
+            time.sleep(0.05)
+        assert _link(second).name == "Second Renamed" and _link(trip_id).claim
+    finally:
+        go.set()
+        until = time.monotonic() + 10
+        while linked_trips._in_hand and time.monotonic() < until:
+            time.sleep(0.05)
+        linked_trips.stop()
+        linked_trips._stop.clear()
+        other.close()
+    assert _link(trip_id).claim is None
 
 
 def test_two_refreshes_at_once(me, host):
@@ -1219,6 +1246,42 @@ def test_too_slow(me, host, monkeypatch):
     began = time.monotonic()
     assert _refresh(trip_id) == "failed" and time.monotonic() - began < 4
     assert _link(trip_id).last_error == "timeout"
+
+
+def test_too_slow_before_there_is_a_connection(me, host, monkeypatch):
+    """The deadline covers looking the name up and every address behind it."""
+    import socket
+    trip_id, real = _join(me, host), socket.getaddrinfo
+    monkeypatch.setattr(link_client, "DEADLINE", 1)
+
+    def slow_name(*a, **kw):
+        time.sleep(3)
+        return real(*a, **kw)
+    with monkeypatch.context() as mp:
+        mp.setattr(socket, "getaddrinfo", slow_name)
+        began = time.monotonic()
+        assert _refresh(trip_id) == "failed" and time.monotonic() - began < 2
+    assert _link(trip_id).last_error == "timeout"
+
+    tried = []
+
+    class Dead(socket.socket):
+        def connect(self, address):
+            tried.append(self.gettimeout())
+            time.sleep(min(self.gettimeout(), 0.4))
+            raise TimeoutError("nobody there")
+    where = real(*host.name.split(":"), type=socket.SOCK_STREAM)
+    with monkeypatch.context() as mp:
+        mp.setattr(socket, "getaddrinfo", lambda *a, **kw: where * 50)
+        mp.setattr(netpolicy.socket, "socket", Dead)
+        began = time.monotonic()
+        assert _refresh(trip_id) == "failed" and time.monotonic() - began < 2
+        assert len(tried) == 3 and max(tried) <= 1            # never longer than is left
+        monkeypatch.setattr(link_client, "DEADLINE", 20)
+        tried.clear()
+        _refresh(trip_id)
+        assert len(tried) == netpolicy.MAX_ADDRESSES
+    assert _refresh(trip_id) == "same"
 
 
 def test_slow_hosts_take_a_few_places_only(me, host, monkeypatch):
