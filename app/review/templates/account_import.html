@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}Import my data{% endblock %}
+{# SPEC-13 §7, D-275. Everything from the archive is text this server never wrote. #}
+{% block content %}
+<style>
+  .imp-list{padding-left:18px;margin:6px 0 12px}.imp-list li{margin:6px 0;overflow-wrap:anywhere}
+  .imp-pick{list-style:none;padding:0;margin:6px 0 12px}
+  .imp-pick li{padding:8px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+  .imp-pick label{display:flex;gap:8px;align-items:flex-start;font-size:13.5px}
+  .imp-pick .why{margin:2px 0 0 26px}.imp-pick .sub{margin:6px 0 0 26px}
+  .imp-pick fieldset{border:0;padding:0;margin:0;min-width:0}.imp-pick legend{font-weight:600;padding:0;font-size:13.5px}
+  .imp-pick fieldset label{margin-top:6px}
+  .imp-table{border-collapse:collapse;font-size:13px}.imp-table td,.imp-table th{padding:6px 14px 6px 0;text-align:left;border-bottom:1px solid var(--line)}
+  .imp-table .num{text-align:right;font-variant-numeric:tabular-nums}
+</style>
+<div class="app">
+  <div class="ops"><div class="ops-row">
+    <span class="pagetitle">Import my data</span>
+    <a class="act" href="/account">Back to my account</a>
+  </div></div>
+  {% if error %}<div class="violations" role="alert">{{ error }}</div>{% endif %}
+  <div style="padding:16px;max-width:680px">
+
+{% if not plan %}
+  {% if run %}{% include "_import_status.html" %}{% endif %}
+  {% if not run or run.status != "running" %}
+  {% if run %}<h3 style="margin-top:28px">Import another archive</h3>{% endif %}
+  <p class="why">Moving to this server, or back to it? On the other server, open Account › Export my data
+    and download your archive. Then choose the .zip here. You'll see what is in it before
+    anything is added, and importing the same archive again adds nothing twice.</p>
+  {% if not has_me %}
+  <p>First say who you are on trips, so the archive's “me” becomes you.</p>
+  <p><a class="act" href="/account/traveller">Set up my traveller</a></p>
+  {% elif not confirmed %}
+  <p class="why">First confirm it's you.</p>
+  <p><a class="act" href="/account/confirm?next=/account/import">Confirm it's me</a></p>
+  {% else %}
+  <form method="post" action="/account/import" enctype="multipart/form-data">
+    <p><label for="archive-file">Archive</label><br>
+      <input type="file" id="archive-file" name="file" accept=".zip,application/zip" required style="max-width:100%"></p>
+    <p class="why">{{ max_mb }} MB at most. Whoever runs this server can raise that.</p>
+    <button class="act" type="submit">See what's in it</button>
+  </form>
+  {% if waiting %}<p class="why" style="margin-top:12px">You have an archive waiting. <a href="/account/import/{{ waiting }}">Go back to it</a></p>{% endif %}
+  {% endif %}
+  {% endif %}
+
+{% else %}
+  <p>This archive{% if plan.username %} of <b>{{ plan.username }}</b>{% endif %} was made on {{ made_on }}.
+    Nothing has been added yet.</p>
+  {% if other_name %}
+  <p class="violations" style="margin:0 0 12px">In this archive “me” is <b>{{ other_name or "someone without a name" }}</b>, which isn't your
+    name here. Everything that person did will become yours. Go on only if that was you.</p>
+  {% endif %}
+  {% if not has_me %}
+  <p><a class="act" href="/account/traveller">Set up my traveller</a> first, so the archive's “me” becomes you.</p>
+  {% endif %}
+
+  <form method="post" action="/account/import/{{ token }}">
+  <h3 style="margin-top:20px">Trips you own ({{ offer.trips | length }})</h3>
+  {% if offer.trips %}
+  <ul class="imp-pick">
+    {% for t in offer.trips %}
+    <li>
+      {% if t.local %}
+      <div><a href="/trips/{{ t.local }}">{{ t.name }}</a></div><p class="why">Already here, and it stays as it is.</p>
+      {% elif t.problem %}
+      <div>{{ t.name }}</div><p class="why">Can't be brought over. {{ t.problem }}. Correct it on the other server and export again.</p>
+      {% else %}
+      <label><input type="checkbox" name="trip-{{ loop.index0 }}" value="1"{% if not t.gone %} checked{% endif %}>
+        <span>{{ t.name }}{% if t.cancelled %} (cancelled){% endif %}</span></label>
+      <p class="why">{% if t.start or t.end %}{{ fmt_date(t.start) or "—" }} – {{ fmt_date(t.end) or "—" }} · {% endif %}{{ t["items"] }} items{% if t.expenses %} · {{ t.expenses }} expenses{% endif %}{% if t.gone %}
+        · <b>You deleted this one here. Tick it to bring it back.</b>{% endif %}</p>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="why">None.</p>{% endif %}
+
+  {% if offer.people %}
+  <h3 style="margin-top:20px">People ({{ offer.people | length }})</h3>
+  <p class="why">Each becomes someone without a login, among your people. Nobody is told, and nobody gets an account.</p>
+  <ul class="imp-pick">
+    {% for p in offer.people %}
+    <li><div>{{ p.name }}</div>
+      {% if p.local %}<p class="why">Already among your people.</p>
+      {% else %}
+        {% if p.known %}<div class="sub"><label><input type="checkbox" name="same-{{ loop.index0 }}" value="1"{% if p.same %} checked{% endif %}> <span>The same person as {{ p.name }} in my people</span></label></div>{% endif %}
+        {% if p.in_household and offer.manager and not p.known %}<div class="sub"><label><input type="checkbox" name="household-{{ loop.index0 }}" value="1"> <span>Add to my household, so its other managers can look after them too</span></label></div>{% endif %}
+      {% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if offer['values'] %}
+  <h3 style="margin-top:20px">About you</h3>
+  <ul class="imp-pick">
+    {% for v in offer['values'] %}
+    <li><fieldset><legend>{{ v.label }}</legend>
+      <label><input type="radio" name="value-{{ v.key }}" value="mine"{% if not v.use %} checked{% endif %}>
+        <span>{% if v.has %}Keep mine: {{ shown(v.key, v.mine) }}{% else %}Leave it empty{% endif %}</span></label>
+      <label><input type="radio" name="value-{{ v.key }}" value="archive"{% if v.use %} checked{% endif %}>
+        <span>Use the archive's: {{ shown(v.key, v.theirs) }}</span></label>
+    </fieldset></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  <h3 style="margin-top:20px">Everything else</h3>
+  <ul class="why imp-list">
+    {% for kind, label in [("journal", "Journal entries"), ("place", "Saved places"), ("list", "Place lists"),
+        ("capture", "Captures, back in review"), ("inventory", "Packing inventory"),
+        ("template", "Packing templates"), ("bag", "Bags")] %}
+    {% set k = offer.kinds[kind] %}
+    {% if k.all %}<li>{{ label }}: {{ k.all }}{% if k.here %} ({{ k.here }} already here){% endif %}</li>{% endif %}
+    {% endfor %}
+    {% if plan["count"].stored %}<li>Files: {{ plan["count"].stored }} ({{ stored_size }}){% if offer.kinds.document.here %}, {{ offer.kinds.document.here }} already here{% endif %}.
+      {% if offer.documents %}<b>They will be skipped:</b> this server can't take files right now.{% else %}Each is checked like an upload.{% endif %}
+      {% if no_room and not offer.documents %}<b>There isn't room for all of them</b> in your storage here. Those that don't fit are left out.{% endif %}</li>{% endif %}
+  </ul>
+  {% if gone %}
+  <p><label><input type="checkbox" name="again" value="1"> Bring back {{ gone }} thing{{ '' if gone == 1 else 's' }} I deleted here, besides trips</label></p>
+  {% endif %}
+
+  <h3 style="margin-top:20px">What isn't imported</h3>
+  <ul class="why imp-list">
+    {% if plan.shared %}<li>{{ plan.shared | length }} trip{{ '' if plan.shared | length == 1 else 's' }} others shared with you. Their owner has to add you here.</li>{% endif %}
+    {% if plan["count"].not_read %}<li>{{ plan["count"].not_read }} capture{{ '' if plan["count"].not_read == 1 else 's' }} not read yet when you exported</li>{% endif %}
+    {% if left_out.types %}<li>{{ left_out.types }} timeline items of a kind this server doesn't know</li>{% endif %}
+    {% if left_out.fields or plan.unknown %}<li>{{ (left_out.fields or 0) + plan.unknown }} details this server doesn't know</li>{% endif %}
+    {% if left_out.links %}<li>{{ left_out.links }} links that aren't web addresses</li>{% endif %}
+    {% if left_out.themes %}<li>{{ left_out.themes }} trip themes this server doesn't have</li>{% endif %}
+    <li>Passwords, sharing, households, tokens, connections and admin rights: an archive never holds or grants them</li>
+    <li>Anyone's agreement to share their preferences</li>
+  </ul>
+
+  <button class="act" type="submit"{% if not has_me %} disabled{% endif %}>Import</button>
+  <p class="why">Nothing is sent to anyone or to another service.</p>
+  </form>
+  <form method="post" action="/account/import/{{ token }}/cancel" style="margin-top:12px">
+    <button class="act" type="submit">Don't import it</button>
+  </form>
+{% endif %}
+  </div>
+</div>
+{% endblock %}

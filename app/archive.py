@@ -728,7 +728,9 @@ def captures_section(session: Session, user: User) -> dict:
             "confidence": i.extraction.get("confidence"),
             "payload": {k: payload[k] for k in _PAYLOAD if k in payload},
             "locked_fields": [str(f) for f in revision.get("field_locks") or []],
-            "reasons": [r for r in review.get("reasons") or [] if r in REASON_TEXT],
+            # "from_archive" is about being imported here, not about the capture.
+            "reasons": [r for r in review.get("reasons") or []
+                        if r in REASON_TEXT and r != "from_archive"],
             "created_at": _z(i.created_at), "updated_at": _z(i.updated_at),
         })
     return {"captures": out, "not_read": unread}

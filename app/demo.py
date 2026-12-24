@@ -51,7 +51,9 @@ _CLOSED_PREFIX = ("/oauth/", "/oidc/", "/.well-known/oauth", "/ingest", "/reset/
                   # SPEC-14 §8: nor links to other servers.
                   "/link/",
                   # D-276: nor importing a trip file (making one is refused as a write).
-                  "/trips/import")
+                  "/trips/import",
+                  # D-275: nor a whole account's archive.
+                  "/account/import")
 _READ_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
