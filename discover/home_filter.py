@@ -30,11 +30,11 @@ def is_home_place(place: DerivedPlace, profiles: list[HomeProfileRef],
 
     DerivedPlace carries no IATA, so this is a coordinate/radius match — a home
     residence's lat/lon + radius_km catches the home city; a foreign place never
-    matches."""
-    if place.lat is None or place.lon is None:
-        return False
-    profile, _ = match_place({"lat": place.lat, "lon": place.lon}, profiles, on_date)
-    return profile is not None
+    matches. One point at home is enough: flying out of the near airport and back
+    to the far one doesn't make the home city a destination, whichever comes first."""
+    points = place.points or [(place.lat, place.lon)]
+    return any(match_place({"lat": lat, "lon": lon}, profiles, on_date)[0] is not None
+               for lat, lon in points if lat is not None and lon is not None)
 
 
 def home_country_set(places: list[DerivedPlace], profiles: list[HomeProfileRef],
