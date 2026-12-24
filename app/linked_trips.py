@@ -1057,8 +1057,9 @@ def confirm(session: Session, trip, server_id: str) -> None:
 
 
 # --------------------------------------------------------------------------- in the background
-# Two pools: what people set off (goodbyes, an app opening a trip) never waits for the
-# round, nor the round for them.
+# Three pools: what people set off (an app opening a trip) never waits for the round, nor
+# the round for them. Goodbyes, which nobody waits for, go one at a time: someone leaving a
+# lot of slow hosts holds up other goodbyes and never a join (D-293).
 _pools: dict[str, ThreadPoolExecutor] = {}
 _pool_lock = threading.Lock()
 _queued: set[str] = set()
@@ -1069,16 +1070,17 @@ HOST_SECONDS = 60                        # of one round, for one host's trips
 _in_hand: set[str] = set()               # hosts an earlier round is still asking
 
 
-def _pool(name: str) -> ThreadPoolExecutor:
+def _pool(name: str, at_once: int = 4) -> ThreadPoolExecutor:
     with _pool_lock:
         if name not in _pools:
-            _pools[name] = ThreadPoolExecutor(max_workers=4, thread_name_prefix=name)
+            _pools[name] = ThreadPoolExecutor(max_workers=at_once, thread_name_prefix=name)
         return _pools[name]
 
 
 def _submit(fn, *args) -> None:
-    """Four at a time, away from any request."""
-    _pool("links").submit(fn, *args)
+    """Away from any request: four at a time, and goodbyes one."""
+    pool = _pool("links-goodbye", 1) if fn is _tell else _pool("links")
+    pool.submit(fn, *args)
 
 
 def _submit_round(fn, *args) -> None:
