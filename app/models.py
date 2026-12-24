@@ -532,6 +532,12 @@ class TravelerIdentity(Base):
     # the manager who added them, who gets them back when it closes. NULL once an
     # account is linked: from then on they are nobody's to manage.
     household_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    # D-289: the account whose own words this traveller's discovery profile is
+    # (users.id, a soft link). Only that account ever sees the values. NULL:
+    # whoever looks after the traveller entered them. Once the account is
+    # unlinked they count only on trips where it had said yes, until someone
+    # else saves over them. Rules: app/trips/who.py.
+    profile_user_id: Mapped[str | None] = mapped_column(String(36))
 
 
 class Trip(Base):
@@ -641,6 +647,13 @@ class TripTraveler(Base):
     # account gets nothing from this row (scope.open_roster): they stay a name.
     awaiting_owner: Mapped[bool] = mapped_column(Boolean, default=False,
                                                  server_default="0")
+    # D-289: when this person agreed that their preferences count on this trip,
+    # or said no. Both NULL = not answered. A row starts unanswered unless the
+    # person put themself on the trip (who.add_to_roster). A "no" beside a yes is
+    # a no, and it holds for as long as the row does. Who counts is
+    # who.preference_split's to say; only the person ever sees a "no".
+    prefs_yes_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    prefs_no_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class TripActivity(Base):

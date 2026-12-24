@@ -315,7 +315,8 @@ class TripSnapshot(BaseModel):
     discovery: list[FindingOut] = []
     discovery_items: list[DiscoveryItemOut] = []
     discovery_profile: Any = None          # the caller's own preferences (4.5)
-    # D-251: everyone's constraints combined, unattributed; editors only (else None)
+    # D-251: everyone's constraints combined, unattributed; editors only (else None).
+    # D-289: only of those who said yes; `not_included` names the others.
     trip_preferences: Any = None
     packing: PackingOut | None = None
     captures: list[CaptureLite] = []
@@ -1353,6 +1354,7 @@ def api_review_process(user=Depends(authn.current_user)):
 
 @router.post("/review/commit")
 def api_review_commit(body: CommitIn, user=Depends(authn.current_user),
+                      own_hand: bool = Depends(authn.own_hand),
                       session: Session = Depends(get_session)):
     """Log the caller's approved captures to AirTrail + AdventureLog — only
     their own (an admin: + ownerless ones), never anyone else's (D-211).
@@ -1373,7 +1375,7 @@ def api_review_commit(body: CommitIn, user=Depends(authn.current_user),
 
     def work(progress):
         with SessionLocal() as s:
-            summary = commit_pending(s, dry_run=False,
+            summary = commit_pending(s, dry_run=False, own_hand=own_hand,
                                      progress=progress, item_filter=mine,
                                      clients_for=ClientCache(s))
             parts = [f"logged {summary['writes_ok']} write(s) across {summary['items']} item(s)"]
@@ -1753,11 +1755,20 @@ def api_trip_roster(trip_id: str, user=Depends(authn.current_user),
 @router.post("/trips/{trip_id}/travelers", response_model=RosterOut)
 def api_add_trip_traveler(trip_id: str, body: RosterAddIn,
                           user=Depends(authn.current_user),
+                          own_hand: bool = Depends(authn.own_hand),
                           session: Session = Depends(get_session)):
     """Put someone on the trip (YONDER-404), as the web's Who's traveling: an
     existing traveller, or a new guest by name (a D-100 placeholder).
     Idempotent. Needs edit access: a person with an account on the roster can
-    edit the trip (D-199)."""
+    edit the trip (D-199). Their preferences count only once they say so
+    themself; adding yourself in the app or on the web says so (D-289), and with
+    a connected app's token or an API token it doesn't."""
+    return roster_add(session, user, trip_id, body, by=user if own_hand else None)
+
+
+def roster_add(session: Session, user, trip_id: str, body: RosterAddIn, *, by=None) -> RosterOut:
+    """`by` is the account whose own hand this is, or None when an assistant is
+    adding people: it can't say yes for the user (D-289), so they're asked."""
     trip = scope.require_trip(session, user, trip_id, edit=True)
     from app.trips import who
     name = (body.name or "").strip()
@@ -1769,9 +1780,9 @@ def api_add_trip_traveler(trip_id: str, body: RosterAddIn,
         if ident is None or (visible is not None and ident.id not in visible):
             # Someone else's person is as missing as a wrong id (D-265).
             raise HTTPException(404, "traveller not found")
-        who.add_to_roster(session, trip.id, ident)
+        who.add_to_roster(session, trip.id, ident, by=by)
     else:
-        who.quick_add_guest(session, trip.id, name[:128], user)
+        who.quick_add_guest(session, trip.id, name[:128], user, by=by)
     session.commit()
     return _roster_out(session, trip, user)
 
@@ -1787,6 +1798,49 @@ def api_remove_trip_traveler(trip_id: str, traveler_id: int,
     if who.remove_from_roster(session, trip.id, traveler_id):
         session.commit()
     return Response(status_code=204)
+
+
+class MyTripPreferencesOut(BaseModel):
+    answer: str | None = Field(None, description='"yes", "no", or null: not answered yet, so ask.')
+    answered_at: Instant = None
+
+
+class MyTripPreferencesIn(BaseModel):
+    include: bool = Field(description="true = my preferences count on this trip.")
+
+
+def _my_answer(session: Session, user, trip_id: str) -> MyTripPreferencesOut:
+    from app.trips import who
+    from app.trips.routes import _traveler_of
+    mine = who.my_answer(session, trip_id, _traveler_of(session, user))
+    if mine is None:
+        raise HTTPException(404, "you aren't travelling on this trip")
+    return MyTripPreferencesOut(answer=mine["answer"], answered_at=mine["at"])
+
+
+@router.get("/trips/{trip_id}/my-preferences", response_model=MyTripPreferencesOut)
+def api_my_trip_preferences(trip_id: str, user=Depends(authn.current_user),
+                            session: Session = Depends(get_session)):
+    """Whether the caller agreed that their preferences count on this trip
+    (D-289). Only ever their own answer: to everyone else, a no and no answer
+    both read as `not_included`. 404 when they aren't travelling on it."""
+    trip = scope.require_trip(session, user, trip_id)
+    return _my_answer(session, user, trip.id)
+
+
+@router.put("/trips/{trip_id}/my-preferences", response_model=MyTripPreferencesOut)
+def api_answer_my_trip_preferences(trip_id: str, body: MyTripPreferencesIn,
+                                   user=Depends(authn.first_party_user),
+                                   session: Session = Depends(get_session)):
+    """The caller's own yes or no (D-289), which they can change at any time.
+    There is no way to answer for someone else, and no MCP tool for it: 403 for
+    a connected app's token or an API token. Only the person says yes."""
+    from app.trips import who
+    trip = scope.require_trip(session, user, trip_id)
+    if not who.answer(session, trip.id, user, body.include):
+        raise HTTPException(404, "you aren't travelling on this trip")
+    session.commit()
+    return _my_answer(session, user, trip.id)
 
 
 # --------------------------------------------------------------------- trip delete, shares, owner (5.1)
@@ -2819,6 +2873,12 @@ def _profile_of(session: Session, user, for_id: int | None, *,
     return trav
 
 
+def _account_for(user, traveler: TravelerIdentity) -> str | None:
+    """Whose words a discovery profile is, read or saved by this caller: their own,
+    or nobody's when they look after the person (D-289)."""
+    return user.id if traveler.id == user.traveler_id else None
+
+
 @router.get("/me/discovery-profile")
 def api_my_discovery_profile(for_id: ForPerson = None, user=Depends(authn.current_user),
                              session: Session = Depends(get_session)):
@@ -2845,7 +2905,7 @@ def _discovery_save(session: Session, user, body: DiscoveryProfileIn, for_id: in
     trav = _profile_of(session, user, for_id, write=True)
     # PATCH starts from what's stored, so an app that doesn't know a newer field
     # never clears it; PUT starts from a blank profile.
-    base = discovery_editor(session, trav)["values"] if merge else {
+    base = discovery_editor(session, trav, _account_for(user, trav))["values"] if merge else {
         "food": {}, "drink": {}, "activity": {}, "practical": {}, "notes": ""}
     sent = body.model_dump(exclude_unset=True)
     for section in ("food", "drink", "activity", "practical"):
@@ -2870,9 +2930,9 @@ def _discovery_save(session: Session, user, body: DiscoveryProfileIn, for_id: in
         drinks=base["drink"].get("interests") or (),
         activities=base["activity"].get("interests") or (),
         mobility=practical.get("mobility") or "no_limits", notes=base.get("notes") or "")
-    save_discovery_values(session, trav, values)
+    save_discovery_values(session, trav, values, account=_account_for(user, trav))
     session.commit()
-    return discovery_editor(session, trav)
+    return discovery_editor(session, trav, _account_for(user, trav))
 
 
 @router.get("/me/discovery-profile/editor")
@@ -2881,10 +2941,12 @@ def api_my_discovery_editor(for_id: ForPerson = None, user=Depends(authn.current
     """Your discovery profile to edit (YONDER-408): the stored keys, which you
     can send back unchanged, and every choice the form offers (`options`).
     `exists` is false until it's first saved; a new profile starts with every
-    activity ticked, as on the web. Read GET /me/discovery-profile for the
+    activity ticked, as on the web. `notice` says why it is empty when another
+    account kept the saved one: saving replaces that. Read GET /me/discovery-profile for the
     labelled form agents use."""
     from app.trips.routes import discovery_editor
-    return discovery_editor(session, _profile_of(session, user, for_id))
+    trav = _profile_of(session, user, for_id)
+    return discovery_editor(session, trav, _account_for(user, trav))
 
 
 @router.patch("/me/discovery-profile")

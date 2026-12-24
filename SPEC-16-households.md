@@ -75,13 +75,10 @@ another server uses a linked trip (SPEC-14).
   - **What that shows:** a member's name and username, both ways. Not who they travel with,
     or the travellers they made. An invitation makes nobody known. An account that is closed
     or waiting to be deleted drops out.
-  - **What adding them to a trip then shows (open question for the owner).** A person on a
-    trip counts in its combined preferences (D-251): diet, cuisines they avoid, allergies,
-    budget, interests and mobility, with nobody named. On a trip of two, that is the other
-    person's. Before households this needed a trip together, or an accepted share. Now any
-    member can add another without asking, so §5's "can't see a member's preferences" holds
-    only until they do. The invitation and the Household page say so. Leaving a member out of
-    the combined set until they agree would close it, and would change D-251.
+  - **What adding them to a trip then shows.** Nothing of their preferences until they say
+    yes on that trip (D-289, SPEC-3.2). Until then it says they aren't included, whether they
+    said no, haven't answered or have none saved. The invitation and the Household page say
+    that they are asked. No manager can answer for a member.
   - **A member is only ever picked, never matched.** Someone on a trip can edit it (D-199),
     so a name alone must not put a member on one: not a passenger's name on a booking
     (which adds people you already travel with, D-270), and not a guest typed by name. In
@@ -262,8 +259,8 @@ A managed account is the next step, when they want to use Run·dere themselves (
 Releasing it is the last.
 Their data is a name, homes, nationality, preferences and packing, entered by a parent.
 AI features that use preferences include it only as the trip's combined constraints, as
-for anyone (D-251). Whether a child may have an account, from what age and with whose
-consent differs by country. That is the operator's rule to set, and a hosted service
+for anyone (D-251), and once the child has a login only after their own yes (D-289).
+Whether a child may have an account, from what age and with whose consent differs by country. That is the operator's rule to set, and a hosted service
 settles it per region before opening one.
 
 ## 8. Data

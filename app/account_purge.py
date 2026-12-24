@@ -219,7 +219,7 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
     # Before the travellers: the people without a login whom the leaver added stay
     # with the household, as another manager's (SPEC-16 §6).
     _household(session, uid, res)
-    _traveller(session, tid, doomed_guests, res)
+    _traveller(session, uid, tid, doomed_guests, res)
     _owned_travellers(session, uid, res)
     _sign_in(session, uid, res)
     _unlink(session, uid, res, by_admin)
@@ -408,9 +408,17 @@ def _referenced(session: Session, traveler_id: int) -> bool:
         .filter(TripBudgetTraveler.traveler_id == traveler_id).count())
 
 
-def _traveller(session: Session, tid: int | None, doomed_guests: set[int],
+def _traveller(session: Session, uid: str, tid: int | None, doomed_guests: set[int],
                res: Result) -> None:
+    from app.trips import who
     session.flush()
+    # A traveller they were linked to once, whose discovery profile is still
+    # theirs (D-289): it goes with the account, whoever is linked there now.
+    for row in (session.query(TravelerIdentity)
+                .filter(TravelerIdentity.profile_user_id == uid).all()):
+        if row.id != tid:
+            _delete(session, res, DiscoveryProfile, DiscoveryProfile.traveler_id == row.id)
+            who.account_deleted(session, row.id, uid)
     if tid is not None:
         for model in (HomeProfile, PackingProfile, DiscoveryProfile):
             _delete(session, res, model, model.traveler_id == tid)
@@ -424,6 +432,7 @@ def _traveller(session: Session, tid: int | None, doomed_guests: set[int],
             row.nationality = row.base_currency = row.timezone = row.notes = None
             session.query(TripTraveler).filter(TripTraveler.traveler_id == tid).update(
                 {"awaiting_owner": False}, synchronize_session=False)   # no account to wait
+            who.account_deleted(session, tid, uid)      # D-289: their answers were theirs
             res.traveller = "guest"
         elif row is not None:
             session.delete(row)

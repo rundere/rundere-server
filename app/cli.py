@@ -134,12 +134,13 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         traveler_id = _opt(args, "--traveler")
         if traveler_id and _in_household(session, int(traveler_id)):
             return 1
-        user = User(username=username, email=_opt(args, "--email"),
-                    password_hash=authn.hash_password(pw), auth_source="local",
-                    is_admin="--admin" in args, share_with_admins=False,   # D-220
-                    traveler_id=int(traveler_id) if traveler_id else None)
-        session.add(user)
-        session.commit()
+        try:
+            user = authn.create_user(session, username, pw, email=_opt(args, "--email"),
+                                     is_admin="--admin" in args,
+                                     traveler_id=int(traveler_id) if traveler_id else None)
+        except authn.TravellerTaken as e:
+            print(e)
+            return 1
         print(f"created user {username!r}"
               + (" (admin)" if user.is_admin else "")
               + (f", linked to traveler {traveler_id}" if traveler_id else ""))
@@ -202,7 +203,11 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
             return 1
         if _in_household(session, tid):
             return 1
-        user.traveler_id = tid
+        try:
+            authn.link_traveller(session, user, tid)
+        except authn.TravellerTaken as e:
+            print(e)
+            return 1
         session.commit()
         print(f"linked {username!r} to traveler {tid}")
         return 0

@@ -57,6 +57,31 @@
     <button class="btn btn-secondary bp-sm" type="submit">Let them see and edit this trip</button></form>
 </div>
 {% endfor %}
+{% include "_prefs_left_out.html" %}
+
+{# D-289: this person's own answer. Nobody else is shown it or can give it. #}
+{% if my_prefs and not demo_mode() %}
+<div class="card blueprint" style="margin-top:12px;padding:12px 14px">
+  <strong>{% if my_prefs.answer == "yes" %}Your preferences count on this trip.{% elif my_prefs.answer == "no" %}Your preferences don't count on this trip.{% else %}Count your preferences on this trip?{% endif %}</strong>
+  <p class="yn-traveler-hint">Food, allergies, budget, interests and mobility. People who can edit the
+    trip see everyone's combined, without names; on a small trip they may work out which are yours.
+    {% if my_prefs.answer != "yes" %}Until you say yes, they only see that you aren't included.{% else %}If
+    you stop, research they have already run stays as it is.{% endif %}
+    Your own Discovery always uses yours.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
+    {% if my_prefs.answer != "yes" %}
+    <form method="post" action="/trips/{{ trip_id }}/my-preferences" style="margin:0">
+      <input type="hidden" name="include" value="yes">
+      <button class="btn btn-primary bp-sm" type="submit">Yes, count them</button></form>
+    {% endif %}
+    {% if my_prefs.answer != "no" %}
+    <form method="post" action="/trips/{{ trip_id }}/my-preferences" style="margin:0">
+      <input type="hidden" name="include" value="no">
+      <button class="btn btn-secondary bp-sm" type="submit">{{ "Stop counting them" if my_prefs.answer == "yes" else "No thanks" }}</button></form>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 
 {% if not read_only %}
 

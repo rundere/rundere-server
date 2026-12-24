@@ -21,7 +21,7 @@ if DEPS:
     from app.db import SessionLocal, engine
     from app.main import app
     from app.models import (Base, Trip, TripActivity, TravelerIdentity,
-                            TripTraveler)
+                            TripTraveler, User)
     from app.trips import routes as trips_routes
     from app.trips import types as activity_types
     Base.metadata.create_all(engine)
@@ -414,6 +414,11 @@ def _mk_identity(name, kind="guest", nationality=None):
     with SessionLocal() as s:
         t = TravelerIdentity(display_name=name, kind=kind, nationality=nationality)
         s.add(t)
+        s.flush()
+        # SQLite reuses a deleted traveller's id; another file's leftover user can
+        # still point at it, and would make this person one with a login (D-289).
+        s.query(User).filter(User.traveler_id == t.id).update(
+            {User.traveler_id: None}, synchronize_session=False)
         s.commit()
         return t.id
 

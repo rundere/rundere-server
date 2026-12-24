@@ -20,6 +20,14 @@
 </div>
 {% endif %}
 
+{% if anothers %}
+<div class="card blueprint yn-note-card yn-todo">
+  <p class="bp-trip-notes">{{ anothers }}
+    {% if acting.is_other %}What you save then counts on this traveller's trips, except where the person
+    said no. If they are getting their login back, link it first: that keeps their profile.{% endif %}</p>
+</div>
+{% endif %}
+
 {% if saved %}
 <div class="card blueprint yn-note-card yn-todo yn-profile-saved">
   <div class="bp-group-label">Saved ✓</div>

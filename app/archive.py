@@ -214,6 +214,10 @@ def _profile(session: Session, model, traveler_id: int | None) -> dict | None:
 
 
 def discovery_section(session: Session, user: User) -> dict:
+    from app.trips import who
+    me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
+    if who.profile_hidden(me, user.id):              # another account's (D-289)
+        return {"profile": None}
     return {"profile": _profile(session, DiscoveryProfile, user.traveler_id)}
 
 
@@ -459,6 +463,16 @@ def _own_capture_keys(session: Session, user: User, trip_id: str) -> set[str]:
     return {row[0] for row in rows}
 
 
+def _my_preferences(session: Session, trip_id: str, user: User) -> dict | None:
+    """The person's own answer on whether their preferences count on this trip
+    (D-289); None when they aren't travelling on it. Nobody else's is exported,
+    not even that they haven't answered."""
+    from app.trips import who
+    traveller = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
+    mine = who.my_answer(session, trip_id, traveller)
+    return mine and {"answer": mine["answer"], "answered_at": _z(mine["at"])}
+
+
 def trip_section(session: Session, user: User, trip: Trip) -> dict:
     """One trip file. A trip the person owns is written in full, as far as
     they can see it themselves; a trip shared with them carries a header and
@@ -528,6 +542,7 @@ def trip_section(session: Session, user: User, trip: Trip) -> dict:
         "my_comments": _my_comments(session, user, [e.id for e in seen]),
         "discover": _discover(session, trip.id, user),
         "packing": _packing(session, trip.id, user),
+        "my_preferences": _my_preferences(session, trip.id, user),
     }
     # Last, so it lists exactly the people the file refers to.
     doc["travellers"] = people.listing()
