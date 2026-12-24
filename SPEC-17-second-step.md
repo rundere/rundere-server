@@ -33,14 +33,15 @@ They resist phishing, but belong to one address, and a home server often has two
   ticked.
 - The admin must have their own second step working before turning it on for others, and it
   must be proven (§3.1).
-- *(build)* **Before it is turned on** the page lists the accounts made and the admins named in
-  the last 30 days, and says to check them: someone with an admin's password could have made
-  one. If that list changes while the page is open, it asks again.
+- *(build)* **Before it is turned on** the page lists every other admin, however long they
+  have been one, and the accounts made in the last 30 days, and says to check them: someone with an admin's password could have made
+  one. If that list changes while the page is open, it asks again. All other admins are
+  mailed when an account is made an admin or created as one, with who did it.
 - **Turning it on** ends every session, app sign-in and connected-app grant that was made
   without a second step. The page says how many people that is.
 - **Personal API tokens** act without a person there, so they can't ask for a code. The page
-  counts those made without a second step. They are revoked too, unless the admin
-  unticks that. Making one always needs a session that passed the second step.
+  counts those made without a second step and says whose they are. They are revoked too, unless
+  the admin ticks to keep them. Making one always needs a session that passed the second step.
   *(build)* The ones kept are marked at that moment, so a token made later never is, and
   can be revoked from the same page. A person who sets up their own second step ends their
   own older tokens with their other sessions, except those kept here.
@@ -103,6 +104,39 @@ in afterwards. So:
   person's mailbox and knows their password can set up a proven step (§3).
 - **Nothing is known about addresses changed before 5.3.** The page says so.
 
+### 3.2 What a password alone may have given away *(build)*
+
+What was given away with only a password doesn't outlive the person's second step unasked.
+
+- **Links to other servers** (SPEC-14) say whether the session that made them had passed a
+  proven second step (`trip_links.made_with`). Links from before 5.3 count as not.
+  - **When a person's first second step is proven,** their unused invitations made without one
+    end. Their joined links made without one **pause** (SPEC-14 §5.4) until they say, on the
+    page below, to keep or remove each. Nothing joined is deleted without them.
+  - **While the server requires a second step** and the owner has none proven, links made
+    without one pause as well, and such invitations can't be used. If the requirement is lifted
+    before the owner sets one up, they go on.
+  - Whoever has a proven second step, and everyone where one is required, can invite only from a
+    session that passed it. An API token an admin kept can't.
+  - For a trip without an owner, whoever made the link counts as its person, and once it waits any
+    admin can answer.
+- **The person is mailed** when an invitation to another server is made and when somebody
+  joins, with the trip's name and nothing else of it. Not to an address in doubt, and at most
+  20 a day.
+- **Shares with accounts here go on,** so that turning this on doesn't cut families off. API
+  tokens and connected apps do as §3 says: setting up a second step ends the older ones with
+  the other sessions, except the tokens an admin kept.
+- **"Who and what can reach your trips"** (Account, `/account/access`) lists all of it: who can
+  see or edit their trips here, requests not answered yet, links and invitations to other servers,
+  API tokens and connected apps. Each has its date (being on a trip's roster has none) and a Remove
+  button. Their household is named for information: it opens no trip.
+  - It comes right after setting up the first second step, if there is anything on it, and Home
+    has a line about it until **"This is all right"**. That lets paused links go on, and removes
+    the tokens that are ticked; those made without a second step are ticked from the start.
+  - Saying so takes a session that passed the person's proven second step. It covers what the page
+    showed: if anything changed since, it asks to look again.
+  - An assistant or app can't open it.
+
 ## 4. Setting it up and using it
 
 - **Setting up:** scan a QR code or type the key, enter one code, then save ten recovery
@@ -139,16 +173,22 @@ in afterwards. So:
   don't know share a ceiling of twenty, with the same waits, and all remembered ones share
   another. Neither uses up the other. A right code doesn't clear one, or the person signing in would
   clear the way for the guesser. A recovery code gets past everything: it can't be guessed.
-  *(build)* **A month's allowance** bounds what waiting can't: 100 wrong codes from browsers we don't
-  know and 50 from remembered ones in 30 days, kept in the database, so a restart or a second
+  *(build)* **A month's allowance** bounds what waiting can't: 60 wrong codes from browsers we don't
+  know and 40 from remembered ones in 30 days, kept in the database, so a restart or a second
   worker doesn't add any. When it is used up, the person and every admin are told, and codes
   from those browsers are refused until the 30 days end. A recovery code still works, an
-  admin can clear the step, and changing the password with a code ends the pause.
+  admin can clear the step, and changing the password with a code ends the pause. For someone
+  who signs in only through a provider, setting up the app again under Account does.
+  *(build)* **Resetting the password with an emailed link** gives new browsers their tries back,
+  as whoever was guessing no longer has the password. Not if the address is in doubt (§3.1), and
+  at most twice in any 30 days, or whoever reads the mailbox could guess for ever. The 30 days
+  themselves run on, and remembered browsers get nothing back.
   *(build)* **What a guesser gets**, with the password, any number of addresses and even
-  remembered cookies: at most **80 tries in an hour, 130 in a day and 300 in any 30 days**. A
+  remembered cookies: at most **80 tries in an hour, 130 in a day and 200 in any 30 days**. Whoever
+  can also read the mailbox, and so reset the password: **220 in a day and 320 in any 30 days**. A
   code is one of a million and three are good at a time, so a month of guessing gets in with a
-  chance below **1 in 1,100**. (150 a month if it goes on; 300 is the end of one allowance and the
-  start of the next.) The hour and the day assume the default `TX_LOGIN_RATE_LIMIT`, and the
+  chance below **1 in 1,000**. (200 is the end of one allowance and the start of the next, 100
+  each; two resets add 60 each.) The hour and the day assume the default `TX_LOGIN_RATE_LIMIT`, and the
   waits are in memory, for each server process; the 30 days depend on neither.
 - **Confirming it's you** (SPEC-13 §3.2), and changing the password, the email or the second
   step, ask for a code too.
@@ -244,7 +284,9 @@ once), and *(build)* `pending_enc` (a key being set up; the old one works until 
 and `link_hash`, `link_expires_at` (the setup link). *(build)* `users.password_kept` and
 `personal_api_tokens.mfa_waived` record an admin's choices in §5 and §3. *(build)*
 `user_mfa.enrolment_id` names one setting-up of the step, and `wrong`, `wrong_since`,
-`known_wrong` and `known_since` count the month's wrong codes (§4). *(build)*
+`known_wrong` and `known_since` count the month's wrong codes (§4); `given_back_at` and
+`given_back_before` are the last two resets that gave tries back. `reviewed_at` is when the person
+said §3.2's page was all right, and `trip_links.made_with` is §3.2's. *(build)*
 `users.email_unproven_at`, `user_mfa.proven` and `user_mfa.link_proven` are §3.1's, and
 `users.password_chosen_by` is §4.2's. `mfa_recovery_codes`: `user_id`, `code_hash`, `used_at`. Web sessions, refresh
 tokens, grants and personal tokens record whether a second step was passed. Never exported
@@ -268,6 +310,8 @@ QR code.
   more tries than §4 says.
 - An admin's click acts on nothing that changed since the page was opened, at whatever moment.
 - An admin's stolen password vouches for nobody.
+- A link to another server that only a password made opens nothing once the person has a second
+  step or one is required, until they say it stays. Nobody with only the password can say so.
 - An SSO sign-in with no `amr`, and no statement from the admin, is asked for a code.
 - On an address that requires SSO, the apps' password sign-in is refused. An account that
   has moved to SSO can't use its old password on any address.

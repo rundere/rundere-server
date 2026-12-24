@@ -108,7 +108,10 @@ the Users page has a **Second-step setup link** to give them in person.
 - Some accounts may need you: their address was changed, or their second step set up, with
   only a password. Ask the person, then choose **This is them**, or clear the second step and
   hand over a link.
-- Accounts made and admins named in the last 30 days are listed. Check that you know each one.
+- Every other admin is listed, and the accounts made in the last 30 days. Check that you know each one.
+- Links to people on other servers that were made without a second step pause until their owner
+  has one and says, under **Account › Who can reach your trips**, that they stay. Everyone is shown
+  that page right after setting theirs up.
 - Your own second step must show it's you: set it up with the link emailed to you. Without
   email, run `python -m app.cli mfa-confirm <your username>` on the server first.
 - Accounts an admin created before having a second step also wait for **This is them**.
@@ -130,10 +133,11 @@ you turn it on. Otherwise use the command line on the server (in Docker, put
 | `python -m app.cli mfa-clear <username>` | Removes a lost or doubtful second step, signs them out and prints a new link |
 | `python -m app.cli set-email <username> <email>` | Puts an address back |
 
-**Wrong codes:** after ten, a browser waits, longer each time. After 100 in 30 days (50 from
+**Wrong codes:** after ten, a browser waits, longer each time. After 60 in 30 days (40 from
 browsers the person has used before), codes from there are refused until the 30 days end, and
 the person and all admins are emailed. Someone has that password, so change it: doing that
-with a code ends the pause. A recovery code always works.
+with a code ends the pause. Resetting it with an emailed link does too, for new browsers and at most
+twice in 30 days. A recovery code always works.
 
 **Creating an account for someone:** they choose their own password at their first sign-in.
 

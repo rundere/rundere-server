@@ -27,14 +27,15 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import authn, confirm, demo, oauth, oidc, second_step, secretbox  # noqa: E402
-from app import authn_routes, email as email_mod  # noqa: E402
+from app import access_review, authn_routes, email as email_mod, trip_links  # noqa: E402
 from app.auth import generate_key, hash_key  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import (AccountEvent, ApiKey, Base, IngestBatch, MfaRecoveryCode,  # noqa: E402
                         OAuthClient, OAuthCode, OAuthGrant, PasswordResetToken,
-                        PersonalApiToken, RefreshToken, ServerSetting, Trip, TripLink, User, UserMfa)
+                        PersonalApiToken, RefreshToken, ServerSetting, TravelerIdentity, Trip, TripLink,
+                        TripMember, TripTraveler, User, UserMfa)
 
 Base.metadata.create_all(engine)
 PW = "correct horse"
@@ -52,6 +53,9 @@ def _wipe():
         s.query(OAuthClient).filter(OAuthClient.name == "st-client").delete()
         trips = [i for (i,) in s.query(Trip.id).filter(Trip.owner_id.in_(ids))]
         s.query(TripLink).filter(TripLink.trip_id.in_(trips)).delete(synchronize_session=False)
+        s.query(TripMember).filter(TripMember.trip_id.in_(trips)).delete(synchronize_session=False)
+        s.query(TripTraveler).filter(TripTraveler.trip_id.in_(trips)).delete(
+            synchronize_session=False)
         s.query(Trip).filter(Trip.id.in_(trips)).delete(synchronize_session=False)
         s.query(User).filter(User.id.in_(ids)).delete(synchronize_session=False)
         s.query(ServerSetting).filter(ServerSetting.key.in_(_SETTINGS)).delete(
@@ -83,7 +87,7 @@ def mail(monkeypatch):
 def _forget_tries():
     for limiter in (authn_routes._login_by_ip, authn_routes._login_by_user, second_step._links,
                     second_step._passwords, second_step._reminders, second_step._made,
-                    confirm._attempts):
+                    confirm._attempts, trip_links._told):
         limiter._hits.clear()
     for limiter in (second_step._codes, *second_step._ceilings.values()):
         limiter._seen.clear()
@@ -295,9 +299,10 @@ def test_every_place_that_accepts_one_asks_the_one_check():
     for model in ("RefreshToken", "OAuthGrant", "PersonalApiToken"):
         used = {p.stem for p in (ROOT / "app").rglob("*.py")
                 if re.search(rf"\b{model}\b", p.read_text())}
-        # `capture` and `accounts_routes` list and revoke your own; neither accepts one.
+        # `capture`, `accounts_routes` and `access_review` list and revoke your own; none
+        # accepts one.
         assert used <= {"models", "authn", "oauth", "second_step", "account_purge",
-                        "capture", "accounts_routes"}, model
+                        "capture", "accounts_routes", "access_review"}, model
 
 
 # --------------------------------------------------------------------------- §6: linked trips
@@ -933,8 +938,10 @@ def test_kept_api_tokens_are_only_the_ones_there_at_the_time():
     with SessionLocal() as s:
         kept = oauth.create_pat(s, s.get(User, ana), "st-old")[1]
     admin = _signed_in(boss, mfa=True)
-    assert "Also revoke 1 API token" in admin.get("/users").text
-    admin.post("/users/security/require")                       # the box unticked
+    page = admin.get("/users").text
+    box = re.search(r'<input[^>]*name="keep_tokens"[^>]*>\s*<span>(.*?)</span>', page, re.S)
+    assert "checked" not in box.group(0) and "st-ana" in box.group(1) and kept not in page
+    admin.post("/users/security/require", data={"keep_tokens": "1"})
     assert _inside(_browser(), _bearer(kept))
     with SessionLocal() as s:
         later = oauth.create_pat(s, s.get(User, ana), "st-later")[1]
@@ -1403,7 +1410,7 @@ def test_a_step_set_up_with_only_a_password_does_not_count_once_required(smtp, m
     token = re.search(r"ypat_[\w-]+", thief.post("/account/tokens", data={"name": "x"}).text).group(0)
     assert _inside(thief) and _inside(_browser(), _bearer(token))
     assert "set up with only a password" in admin.get("/users").text
-    admin.post("/users/security/require", data={})                       # tokens kept
+    admin.post("/users/security/require", data={"keep_tokens": "1"})
     assert not _inside(thief) and not _inside(_browser(), _bearer(token))
     c, r = _sign_in_code("st-ana", _code(key))
     assert r.status_code == 403 and "admin has to confirm" in r.text and not _inside(c)
@@ -1830,7 +1837,8 @@ def test_remembered_browsers_share_one_ceiling_apart_from_the_rest():
 
 
 @pytest.mark.parametrize("wait_days", [0, 26])
-def test_a_month_of_guessing(monkeypatch, mail, wait_days):
+@pytest.mark.parametrize("resets", [False, True], ids=["", "resetting the password"])
+def test_a_month_of_guessing(monkeypatch, mail, wait_days, resets):
     """The number in SPEC-17 §4. A new address every time, and with several
     remembered browsers, trying again the moment it is let, for three months:
     at once, or saving the first month's tries up for the start of the second."""
@@ -1868,6 +1876,9 @@ def test_a_month_of_guessing(monkeypatch, mail, wait_days):
             guess(None), guess(cookies[1])               # starts both months
             clock[0] += wait_days * 86400
         while clock[0] < start + 90 * 86400:
+            # Whoever reads the mailbox too: a reset each time it is worth most.
+            if resets and s.query(UserMfa.wrong).filter_by(user_id=uid).scalar() >= 60:
+                second_step.give_back(s, user)
             for cookie in cookies:
                 n += 1
                 while guess(cookie):
@@ -1878,9 +1889,9 @@ def test_a_month_of_guessing(monkeypatch, mail, wait_days):
     def most(seconds):
         return max(sum(t <= u < t + seconds for u in tried) for t in sorted(set(tried)))
     print("tries in an hour, a day, 30 days:", most(3600), most(86400), most(30 * 86400))
-    assert most(3600) <= 80 and most(86400) <= 130
-    assert most(30 * 86400) <= 300
-    assert 1 - (1 - 3e-6) ** 300 < 1 / 1000              # three codes in a million are good
+    assert most(3600) <= 80 and most(86400) <= (220 if resets else 130)
+    assert most(30 * 86400) <= 320
+    assert 1 - (1 - 3e-6) ** 320 < 1 / 1000              # three codes in a million are good
     told = [m for m in mail if "refused" in m[2]]
     assert {m[0] for m in told} >= {"st-ana@example.test", "st-boss@example.test"}
 
@@ -2106,13 +2117,15 @@ def test_the_page_lists_new_accounts_and_admins_before_it_is_turned_on(mail):
     admin = _boss()
     old = datetime.now(timezone.utc) - timedelta(days=90)
     _user("st-old", created_at=old)
+    _user("st-elder", created_at=old, admin=True)           # nobody knows since when
     named = _user("st-named", created_at=old)
     admin.post(f"/users/{named}/admin")
     admin.post("/users/create", data={"username": "st-evil", "password": "x", "is_admin": "1",
                                       "email": "attic@evil.example"})
     page = admin.get("/users").text
-    new = page[page.index("New in the last 30 days"):]
+    new = page[page.index("Every other admin, and accounts from the last 30 days"):]
     new = new[:new.index("</ul>")]
+    assert "st-elder</b>, <b>admin</b>" in new
     assert "st-old" not in new and "st-evil</b>, <b>admin</b>" in new
     assert "by st-boss" in new and re.search(r"st-named</b>, <b>admin</b>.*?made an admin", new, re.S)
     # One more since the page was opened: look again.
@@ -2207,3 +2220,351 @@ def test_which_passwords_the_upgrade_marks_as_known():
         marked = {u for u, by in conn.execute(sa.select(
             User.__table__.c.id, User.__table__.c.password_chosen_by)) if by == "earlier"}
     assert marked == {"made", "reset-then-set"}
+
+
+# --------------------------------------------------------------------------- §3.2: what was given away
+def _linked(c, trip, name="Ben", join=True):
+    """Invite on the web and, unless told otherwise, join from another server. Returns
+    that server's sign-in, or the invitation's code."""
+    r = c.post(f"/api/v1/trips/{trip}/links", json={"role": "viewer", "name": name})
+    if r.status_code == 401:                                 # a browser, not an app
+        with SessionLocal() as s:
+            uid = s.get(Trip, trip).owner_id
+            user = s.get(User, uid)
+            _, code = trip_links.invite(s, user, s.get(Trip, trip), role="viewer", name=name)
+    else:
+        assert r.status_code == 201, r.text
+        code = r.json()["url"].split("#")[1]
+    if not join:
+        return code
+    credential = secrets.token_urlsafe(32)
+    assert _join(code, credential).status_code == 200
+    return credential
+
+
+def _join(code, credential=None):
+    return _browser().post("/link/v1/join", json={
+        "code": code, "credential": credential or secrets.token_urlsafe(32), "name": "Benji",
+        "server_id": "6f1c7a52-0000-4000-8000-000000000001", "server": "ben.example.test"})
+
+
+def _guest_gets(credential):
+    return _browser().get("/link/v1/trip", headers=_bearer(credential)).status_code
+
+
+def _access(c):
+    page = c.get("/account/access").text
+    return page, re.search(r'name="seen" value="(\w+)"', page).group(1)
+
+
+def _all_right(c, **data):
+    return c.post("/account/access", data={"done": "1", "seen": _access(c)[1], **data})
+
+
+def _link_rows(trip):
+    with SessionLocal() as s:
+        return [(r.name, r.made_with) for r in s.query(TripLink).filter_by(trip_id=trip)]
+
+
+@pytest.mark.parametrize("answer", ["keep", "remove"])
+def test_links_a_password_made_wait_for_the_person(answer, monkeypatch, mail):
+    uid = _user("st-ana")
+    trip, _ = _hosted_trip(monkeypatch, uid)
+    thief = _signed_in(uid, mfa=False)
+    joined, unused = _linked(thief, trip), _linked(thief, trip, "Eve", join=False)
+    assert _guest_gets(joined) == 200                        # nobody uses a second step here
+    _enrol(uid)
+    assert _guest_gets(joined) == 404                        # a pause: the copy stays (D-290)
+    assert _join(unused).status_code == 404 and _link_rows(trip) == [("Ben", "paused")]
+    ana = _signed_in(uid, mfa=True)
+    assert "/account/access" in ana.get("/").text
+    page, _ = _access(ana)
+    assert "Ben" in page and "paused until" in page and "ben.example.test" in page
+    if answer == "keep":
+        assert _all_right(ana).status_code == 303
+        assert _guest_gets(joined) == 200
+    else:
+        with SessionLocal() as s:
+            key = "link:" + s.query(TripLink).filter_by(trip_id=trip).one().id
+        assert "Removed." in ana.post("/account/access", data={"remove": key}).text
+        assert _guest_gets(joined) == 410
+        _all_right(ana)
+    assert "/account/access" not in ana.get("/").text
+    # What they make themselves, from here on, waits for nothing.
+    assert _guest_gets(_linked(ana, trip, "Zoe")) == 200
+
+
+def test_links_pause_while_a_step_is_required_and_the_owner_has_none(monkeypatch, mail):
+    uid = _user("st-ana")
+    trip, _ = _hosted_trip(monkeypatch, uid)
+    c = _signed_in(uid, mfa=False)
+    joined, unused = _linked(c, trip), _linked(c, trip, "Eve", join=False)
+    _require()
+    assert _guest_gets(joined) == 404 and _join(unused).status_code == 404
+    assert len(_link_rows(trip)) == 2                        # nothing is deleted
+    # The guest can still leave.
+    assert _browser().delete("/link/v1/trip", headers=_bearer(joined)).status_code == 204
+    with SessionLocal() as s:                                # lifted again: as before
+        s.query(ServerSetting).filter_by(key=second_step._REQUIRED).delete()
+        s.commit()
+    assert _join(unused).status_code == 200
+
+
+def test_a_step_only_a_password_set_up_answers_for_nothing(monkeypatch, mail):
+    """The thief sets one up themselves: links wait for no one yet, and what they
+    make isn't the person's; nor can they say that it is."""
+    uid = _user("st-ana")
+    trip, _ = _hosted_trip(monkeypatch, uid)
+    _enrol(uid, proven=False)
+    thief = _signed_in(uid, mfa=True)
+    joined = _linked(thief, trip)
+    assert _link_rows(trip) == [("Ben", None)]
+    assert _all_right(thief).status_code == 403
+    assert _link_rows(trip) == [("Ben", None)]
+    with SessionLocal() as s:                                # an admin says the step is Ana's
+        boss = s.get(User, _user("st-boss", admin=True))
+        assert second_step.vouch(s, s.get(User, uid), actor=boss)
+    assert _guest_gets(joined) == 404
+
+
+def test_with_a_second_step_only_it_can_invite(monkeypatch, mail):
+    uid = _user("st-ana")
+    trip, _ = _hosted_trip(monkeypatch, uid)
+    _enrol(uid)
+    old = _signed_in(uid, mfa=False)                         # as a token an admin kept would
+    with SessionLocal() as s:
+        user = s.get(User, uid)
+        with pytest.raises(trip_links.Refused, match="second step"):
+            trip_links.invite(s, user, s.get(Trip, trip), role="viewer", name="Ben")
+    assert old and _invitations(trip) == 0
+
+
+def test_the_owner_is_told_about_other_servers(monkeypatch, mail):
+    uid = _user("st-ana")
+    trip, _ = _hosted_trip(monkeypatch, uid)
+    c = _signed_in(uid, mfa=False)
+    code = _linked(c, trip, "Secret name", join=False)
+    credential = secrets.token_urlsafe(32)
+    for _ in range(2):                                       # a retry isn't a second person
+        assert _join(code, credential).status_code == 200
+    (a, _, invited), (b, _, joined) = mail
+    assert a == b == "st-ana@example.test"
+    for body in (invited, joined):
+        assert "st-shared" in body and code not in body and credential not in body
+        assert "Secret name" not in body and "Benji" not in body and "ben.example" not in body
+    _change_email(c, "thief@evil.example")
+    mail.clear()
+    _linked(c, trip, "Eve")
+    assert mail == []                                        # an address in doubt is told nothing
+    with SessionLocal() as s:
+        s.query(User).filter_by(id=uid).update({"email_unproven_at": None})
+        s.commit()
+    trip_links._told._hits.clear()
+    with SessionLocal() as s:
+        link = s.query(TripLink).filter_by(trip_id=trip).first()
+        n = sum(trip_links.owner_mail(s, link, s.get(Trip, trip), joined=True) is not None
+                for _ in range(50))
+    assert n == trip_links._told.limit
+
+
+def _shared(uid, trip):
+    """`trip` shared with st-bea, who can view, and st-cy, who travels on it."""
+    bea, cy = _user("st-bea"), _user("st-cy")
+    with SessionLocal() as s:
+        who = TravelerIdentity(display_name="Cy st", kind="guest")
+        s.add(who)
+        s.flush()
+        s.get(User, cy).traveler_id = who.id
+        s.add_all([TripMember(trip_id=trip, user_id=bea),
+                   TripTraveler(trip_id=trip, traveler_id=who.id)])
+        s.commit()
+        return bea, cy, who.id
+
+
+def _sees(uid, trip):
+    return _signed_in(uid, mfa=True).get(f"/trips/{trip}").status_code == 200
+
+
+def test_the_page_lists_and_removes_what_opens_their_trips(monkeypatch, mail):
+    uid, other = _user("st-ana"), _user("st-dan")
+    trip, _ = _hosted_trip(monkeypatch, uid)
+    theirs, _ = _hosted_trip(monkeypatch, other)
+    bea, cy, traveler = _shared(uid, trip)
+    key, _ = _enrol(uid)
+    made, _, _ = _credentials(uid, mfa=True)
+    with SessionLocal() as s:
+        old = oauth.create_pat(s, s.get(User, uid), "st-stale", mfa=False)[0].id
+        dans = oauth.create_pat(s, s.get(User, other), "st-dans", mfa=False)[0].id
+    ana = _signed_in(uid, mfa=True)
+    assert _sees(bea, trip) and _sees(cy, trip)              # listing cuts nobody off
+    page, seen = _access(ana)
+    for name in ("st-bea", "st-cy", "st-stale", "st-client"):
+        assert name in page, name
+    assert "st-dans" not in page and "st-dan<" not in page
+    assert made["pat"] not in page
+    ticked = re.findall(r'name="end" value="token:([\w-]+)" checked', page)
+    assert ticked == [old]                                   # only the one made without a step
+    # Somebody else's, by a made-up form.
+    r = ana.post("/account/access", data={"remove": f"token:{dans}"})
+    assert "already gone" in r.text
+    for bad in ("share:x", "roster:a:b", "roster", ":", "app:", f"roster:{theirs}:{traveler}"):
+        assert ana.post("/account/access", data={"remove": bad}).status_code == 200
+    with SessionLocal() as s:
+        assert s.get(PersonalApiToken, dans).revoked_at is None
+        member = s.query(TripMember).filter_by(trip_id=trip).one().id
+        grant = s.query(OAuthGrant).filter_by(user_id=uid).one().id
+    ana.post("/account/access", data={"remove": f"share:{member}"})
+    ana.post("/account/access", data={"remove": f"roster:{trip}:{traveler}"})
+    assert not _sees(bea, trip) and not _sees(cy, trip)
+    # The list the person saw is no longer the list.
+    r = ana.post("/account/access", data={"done": "1", "seen": seen, "end": f"token:{old}"})
+    assert r.status_code == 409 and "Look again" in r.text
+    r = _all_right(ana, end=[f"token:{old}", f"token:{dans}"], next="https://evil.example.test")
+    assert r.status_code == 303 and r.headers["location"] == "/"
+    with SessionLocal() as s:
+        assert s.get(PersonalApiToken, old).revoked_at is not None
+        assert s.get(PersonalApiToken, dans).revoked_at is None
+        assert s.get(OAuthGrant, grant).revoked_at is None
+    assert _inside(_browser(), _bearer(made["pat"]))
+    ana.post("/account/access", data={"remove": f"app:{grant}"})
+    assert not _inside(_browser(), _bearer(made["oauth"]))
+    assert key and ("access_reviewed", None) in _events(uid)
+
+
+def test_the_page_is_for_the_person_in_a_browser(monkeypatch):
+    uid = _user("st-ana")
+    _hosted_trip(monkeypatch, uid)
+    made, _, _ = _credentials(uid, mfa=True)
+    for kind in ("access", "pat", "oauth"):
+        for call in (_browser().get, _browser().post):
+            assert call("/account/access", headers=_bearer(made[kind])).status_code == 403
+    assert _browser().get("/account/access").status_code in (303, 401)
+
+
+def test_the_page_comes_right_after_setting_up_the_first_one(monkeypatch, mail):
+    uid, bea = _user("st-ana"), _user("st-eli")
+    trip, _ = _hosted_trip(monkeypatch, uid)
+    _shared(uid, trip)
+    for who, expected in (("st-ana", "/account/access?next="), ("st-eli", None)):
+        _require()
+        c = _browser()
+        _password(c, who)
+        c.post("/second-step/link", data={"link": _link_in(mail)})
+        page = c.post("/second-step/setup/key").text
+        done = c.post("/second-step/setup", data={"code": _code(_shown_key(page)),
+                                                  "next": "/trips"})
+        assert done.status_code == 200, done.text
+        assert ("/account/access" in done.text) is (expected is not None)
+        assert ("/account/access" in c.get("/").text) is (expected is not None)
+    assert bea
+
+
+# --------------------------------------------------------------------------- rulings on admins, resets and SSO
+def test_every_other_admin_hears_of_a_new_one(monkeypatch, mail):
+    admin = _boss()
+    _user("st-two", admin=True)
+    ana = _user("st-ana")
+
+    def told():
+        got = [(to, body) for to, _, body in mail if "was made an admin" in body]
+        mail.clear()
+        return got
+    mail.clear()
+    admin.post(f"/users/{ana}/admin")
+    got = told()
+    assert {"st-boss@example.test", "st-two@example.test"} <= {to for to, _ in got}
+    assert "st-ana@example.test" not in {to for to, _ in got}
+    assert all("st-ana was made an admin by st-boss" in b for _, b in got)
+    admin.post(f"/users/{ana}/admin")                        # and back
+    assert told() == []
+    admin.post("/users/create", data={"username": "st-new", "password": "x", "is_admin": "1"})
+    assert any("st-new" in b for _, b in told())
+    admin.post("/users/create", data={"username": "st-plain", "password": "x"})
+    assert told() == []
+    from app import cli
+    cli.main(["make-admin", "st-plain"])
+    assert any("st-plain" in b for _, b in told())
+    monkeypatch.setattr(settings, "oidc_admin_group", "admins")
+    monkeypatch.setattr(settings, "oidc_auto_create", True)
+    _sso(monkeypatch, "st-sso", groups=["admins"], email="st-sso@example.test")
+    assert any("st-sso" in b for _, b in told())
+
+
+def _reset(uid, c=None, pw="only mine 1"):
+    with SessionLocal() as s:
+        token = authn.create_reset_token(s, s.get(User, uid))
+    r = (c or _browser()).post(f"/reset/{token}", data={"password": pw, "confirm": pw})
+    assert r.status_code == 303
+    return pw
+
+
+def _use_up(name, pw):
+    n = 0
+    for i in range(second_step._BUDGET[False] + 5):
+        _forget_tries()
+        c = _browser()
+        _password(c, name, pw)
+        n += _guess(c, 1, f"203.0.113.{i}") == 401
+    return n
+
+
+def test_an_emailed_reset_ends_the_pause_twice_a_month(mail, monkeypatch):
+    uid = _user("st-ana")
+    key, _ = _enrol(uid)
+    pw, left = PW, []
+    for n in range(4):
+        left.append(_use_up("st-ana", pw))
+        pw = _reset(uid, pw=f"only mine {n}")
+    assert left == [60, 60, 60, 0]
+    # A month on, the first of them counts again, not before.
+    real = second_step._now
+    monkeypatch.setattr(second_step, "_now", lambda: real() + timedelta(days=29))
+    with SessionLocal() as s:
+        assert not second_step.give_back(s, s.get(User, uid))
+    assert key
+
+
+def test_a_reset_through_a_doubted_address_gives_nothing_back(mail):
+    uid = _user("st-ana")
+    _enrol(uid)
+    assert _use_up("st-ana", PW) == 60
+    _swap_email(uid, "thief@evil.example")
+    assert _use_up("st-ana", _reset(uid)) == 0
+
+
+def test_two_resets_at_once_count_once_each(mail):
+    uid = _user("st-ana")
+    _enrol(uid)
+    _use_up("st-ana", PW)
+    got = []
+
+    def go():
+        with SessionLocal() as s:
+            got.append(second_step.give_back(s, s.get(User, uid)))
+    threads = [threading.Thread(target=go) for _ in range(6)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    assert sorted(got) == [False] * 5 + [True]
+
+
+def test_someone_with_only_sso_reads_words_that_fit(monkeypatch, mail):
+    uid = _user("st-ana", auth_source="oidc", external_subject="oidc:st-ana-sub",
+                password_hash=None)
+    key, _ = _enrol(uid)
+    c = _signed_in(uid, mfa=True)
+    for page in ("/account", "/account/second-step"):
+        assert "takes your sign-in provider and a code" in " ".join(c.get(page).text.split())
+    mail.clear()
+    with SessionLocal() as s:
+        second_step._tell_stopped(s, s.get(User, uid), False)
+    body = next(b for to, _, b in mail if to == "st-ana@example.test")
+    assert "right password" not in body and "under Account, with a code" not in body
+    assert "at that provider" in body and "authenticator app again" in body
+    # What it advises works: a new key ends the pause.
+    with SessionLocal() as s:
+        user = s.get(User, uid)
+        s.query(UserMfa).filter_by(user_id=uid).update({"wrong": 60,
+                                                        "wrong_since": second_step._now()})
+        s.commit()
+        new = second_step.begin(s, user)["key"].replace(" ", "")
+        assert second_step.finish(s, user, _code(new), replacing=True, proven=True)
+        assert s.query(UserMfa.wrong).filter_by(user_id=uid).scalar() == 0
