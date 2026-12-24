@@ -155,7 +155,7 @@
         {% for w in step_waiting %}
           <li style="margin:8px 0"><b>{{ w.user.username }}</b>{% if w.user.email %} <span class="mono" style="overflow-wrap:anywhere">{{ w.user.email }}</span>{% endif %}:
             {% if w.why == "step" %}their second step was set up with only a password.
-            {% elif w.why == "email" %}their address was changed on {{ w.user.email_unproven_at.strftime("%-d %b %Y") }} with only a password.
+            {% elif w.why == "email" %}their address was set on {{ w.user.email_unproven_at.strftime("%-d %b %Y") }} by someone who gave only a password.
             {% else %}no email reaches them, and an admin may know their password. Ask them to change
               it under Account {{ "on the web" if not step_required else "" }} first; otherwise only the server's command line can help.{% endif %}
             {% if w.why != "password" and w.user.id != me.id %}

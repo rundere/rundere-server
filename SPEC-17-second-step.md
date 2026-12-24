@@ -58,7 +58,7 @@ They resist phishing, but belong to one address, and a home server often has two
 - It needs the server's encryption key (D-151), as the codes' secret is stored encrypted.
   Without a key the page says what to set.
 - *(build)* **Until someone has set theirs up, whoever can read their mailbox can do it for
-  them**, with their password. The page says so, lists who hasn't yet with their masked
+  them**, with their password. The page says so, lists who hasn't yet with their
   addresses, and can email them a reminder, one a day at most and with no link in it.
 
 ### 3.1 What a password alone may have set up *(build)*
@@ -75,7 +75,8 @@ in afterwards. So:
   to an address that isn't doubted, with a link an admin handed over, while the account was
   being created, or from a session that had passed a proven one. A step never proves itself:
   a change made after passing an unproven one, or removing it, is as doubtful as before. An address the
-  operator, the provider or whoever created the account set isn't doubted.
+  operator, the provider or the person signing up set isn't doubted. One an admin typed when
+  creating an account is, unless that admin's session had passed a proven second step.
 - **While a second step is required**, a doubted address is sent no setup link, a link sent
   there earlier stops working, and an unproven step opens nothing: no sign-in, and no
   session, app or token made with it, the tokens an admin kept included.
@@ -96,8 +97,9 @@ in afterwards. So:
   whole address, as a masked one can hide a change. An emailed link goes to the address it was made for.
 - **The account's log** has one line for each kind of change and who made it, with a count, and
   the everyday ones (recovery codes, wrong codes) last. Repeating one can't push another off.
-- **What this can't stop:** an admin named by someone with only an admin's password, on a
-  server where that admin has no second step yet, is listed, not blocked. Whoever reads a
+- **What this can't stop:** someone with the password of an admin who has no second step yet
+  can make an existing account an admin. That is listed (§3), not blocked. An account they
+  create waits for a proven admin's word. Whoever reads a
   person's mailbox and knows their password can set up a proven step (§3).
 - **Nothing is known about addresses changed before 5.3.** The page says so.
 
@@ -147,7 +149,7 @@ in afterwards. So:
   code is one of a million and three are good at a time, so a month of guessing gets in with a
   chance below **1 in 1,100**. (150 a month if it goes on; 300 is the end of one allowance and the
   start of the next.) The hour and the day assume the default `TX_LOGIN_RATE_LIMIT`, and the
-  waits are in memory; the 30 days depend on neither.
+  waits are in memory, for each server process; the 30 days depend on neither.
 - **Confirming it's you** (SPEC-13 §3.2), and changing the password, the email or the second
   step, ask for a code too.
 - **A password reset** never removes the second step or signs anyone in.

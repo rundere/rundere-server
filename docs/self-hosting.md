@@ -101,8 +101,9 @@ the Users page has a **Second-step setup link** to give them in person.
   only a password. Ask the person, then choose **This is them**, or clear the second step and
   hand over a link.
 - Accounts made and admins named in the last 30 days are listed. Check that you know each one.
-- Your own second step must show it's you. If you set it up before giving your account an email
-  address that works, the page says how to settle it.
+- Your own second step must show it's you: set it up with the link emailed to you. Without
+  email, run `python -m app.cli mfa-confirm <your username>` on the server first.
+- Accounts an admin created before having a second step also wait for **This is them**.
 - On a server that can't send email, ask everyone whose password an admin chose to change it
   under Account first. Otherwise only the command line can give them a setup link, because
   an admin who knows a password could use the link to sign in as them.

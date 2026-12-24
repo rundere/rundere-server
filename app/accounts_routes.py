@@ -854,6 +854,7 @@ def users_create(request: Request, username: str = Form(...), password: str = Fo
                  admin: User = Depends(authn.require_admin),
                  session: Session = Depends(get_session)):
     from app import second_step
+    passed = admin.passed_second_step              # before a commit can refresh `admin`
     if is_admin and (problem := second_step.not_proven(session, admin, need_step=False)):
         return RedirectResponse(f"/users?err={quote_plus(problem)}", status_code=303)
     if session.query(User).filter_by(username=username.strip()).one_or_none():
@@ -864,7 +865,8 @@ def users_create(request: Request, username: str = Form(...), password: str = Fo
         tid = authn.resolve_traveler(session, traveler_id=traveler_id, new_name=new_traveler,
                                      reuse_existing=True)    # admin: typing a name = picking it
         authn.create_user(session, username, password, email=email or None,
-                          is_admin=bool(is_admin), traveler_id=tid, by=admin)
+                          is_admin=bool(is_admin), traveler_id=tid, by=admin,
+                          doubted=not second_step.proven_session(session, admin, passed))
     except (authn.PlaceholderGuest, authn.TravellerTaken) as e:   # D-249: promote them first
         return RedirectResponse(f"/users?err={quote_plus(str(e))}", status_code=303)
     return RedirectResponse(f"/users?msg=Created+{username.strip()}", status_code=303)

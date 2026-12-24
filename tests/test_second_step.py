@@ -1935,7 +1935,7 @@ def test_a_change_at_the_very_moment_of_the_click(mail):
 
 
 def test_an_emailed_link_never_follows_an_address_changed_meanwhile(mail, monkeypatch):
-    """A thief with the password asks for the link and changes the address at once."""
+    """A guard, not a past fault: a thief asks for the link and changes the address at once."""
     uid = _user("st-ana")
     real = second_step.make_link
 
@@ -1983,6 +1983,27 @@ def test_an_admins_password_alone_vouches_for_nobody(mail, monkeypatch):
     plain = _confirmed(ben, "st-ben")
     monkeypatch.setattr(settings, "smtp_host", "smtp.example.test")
     assert _powers(plain, uid) == ["make admin", "create admin"]
+
+
+@pytest.mark.parametrize("make_admin", ["1", ""])
+def test_an_account_made_with_an_admins_password_waits_for_a_proven_admin(mail, make_admin):
+    """Before anyone uses a second step, with the thief's own address on it."""
+    boss = _boss()
+    thief = _signed_in(_user("st-adm", admin=True), mfa=False)
+    thief.post("/users/create", data={"username": "st-evil", "password": "given 1",
+                                      "is_admin": make_admin, "email": "attic@evil.example"})
+    assert "This is them" in boss.get("/users").text
+    boss.post("/users/security/require")
+    mail.clear()
+    c = _browser()
+    _password(c, "st-evil", "given 1")
+    c.post("/second-step/setup/link")
+    assert not [m for m in mail if m[0] == "attic@evil.example"] and not _inside(c)
+    # One a proven admin makes doesn't wait.
+    boss.post("/users/create", data={"username": "st-new", "password": "given 1",
+                                     "email": "new@example.test"})
+    _password(_browser(), "st-new", "given 1")
+    assert [m[0] for m in mail if "Set up your second step" in m[1]] == ["new@example.test"]
 
 
 def test_the_page_lists_new_accounts_and_admins_before_it_is_turned_on(mail):

@@ -638,12 +638,14 @@ def create_user(session, username: str, password: str | None = None, *,
                 auth_source: str = "local", traveler_id: int | None = None,
                 external_subject: str | None = None,
                 sharing_prompt: bool = False, by: User | None = None,
-                given_password: bool = False) -> User:
+                given_password: bool = False, doubted: bool = False) -> User:
     """Raises TravellerTaken when `traveler_id` already has an account.
 
     `by`: the admin making it for someone. They know this password, so the
     person chooses their own at the first sign-in (SPEC-17 §4.2). The same for
-    `given_password`, from the command line, where no admin is signed in."""
+    `given_password`, from the command line, where no admin is signed in.
+    `doubted`: that admin had given only a password, so the address may be a
+    thief's and takes a proven admin's word once a second step is required (§3.1)."""
     if traveler_id is not None:
         _claim_traveller(session, traveler_id)
     # Every new account starts private, whoever creates it (D-220).
@@ -654,6 +656,8 @@ def create_user(session, username: str, password: str | None = None, *,
                 sharing_prompt=sharing_prompt, share_with_admins=False)
     user.password_chosen_by = ("other" if password and (by is not None or given_password)
                                else None)
+    if doubted and user.email:
+        user.email_unproven_at = _now()
     session.add(user)
     if traveler_id is not None:
         # D-289: a traveller who gets a login is asked on the trips they're on.
