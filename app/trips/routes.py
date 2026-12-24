@@ -497,7 +497,8 @@ def timeline_day_groups(session: Session, trip: Trip, acts=None, *,
         row["version"] = versions.get(a.id)
         if a.id in edits:
             e = edits[a.id]
-            row["link_edit"] = (f"{e['did']} by {e['by']}, on another server · "
+            # Not that they are on another server: only the owner is shown the links (§5.3).
+            row["link_edit"] = (f"{e['did']} by {e['by']} · "
                                 f"{fmt_date_short(e['at'].date().isoformat())}")
         grp["activities"].append(_plan_display(row, a, people) if proposals_shown else row)
     # The sort put both undated groups after every day; Notes goes very last.

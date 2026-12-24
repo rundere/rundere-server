@@ -113,7 +113,7 @@ def test_propose_lock_change_cancel_and_restore(w, ed):   # noqa: F811
                                      ).json()["activities"] if a["id"] == ref)
     assert act["proposed_by"] == f"Mum {w.tag}"
     page = client.get(f"/trips/{w.trip}", headers=w.heads["ana"]).text
-    assert f"Proposed by Mum {w.tag}" in page and f"Moved by Mum {w.tag}" in page
+    assert f"Proposed by Mum {w.tag}" in page and f"Moved by Mum {w.tag} · " in page
     # Vera can only look, and isn't told that there are links.
     assert "Moved by" not in client.get(f"/trips/{w.trip}", headers=w.heads["vera"]).text
 
