@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from app import archive_read, link_payload, netpolicy
-from app.trip_links import MAX_ITEMS, SECRET
+from app.trip_links import MAX_ITEMS, MAX_TAGS, SECRET
 from app.trip_outgoing import (FIELDS, MAX_LINE, MAX_LINES, MAX_STOPS, OTHER_LINK, TEXT_MAX,
                                TIMES, _HTTP, day, decode_road, moment, year_ok)
 
@@ -439,14 +439,17 @@ def clean(sent: dict) -> dict:
         you = you or mine
         out["people"].append({"ref": ref, "name": _name(p.get("name"), 128) or "Traveller",
                               "is_you": mine})
-    pins, seen = _Pins(), set()
+    pins, seen, tags = _Pins(), set(), 0
     for item in _list(sent.get("timeline"), MAX_ITEMS):
         ref, kind = _match(_REF, _dict(item).get("ref")), item.get("type")
         if ref in seen or not isinstance(kind, str) or kind not in FIELDS:
             continue
         seen.add(ref)
-        tagged = [r for r in _list(item.get("for", []), link_payload.MAX_PEOPLE)
-                  if isinstance(r, str) and r in people]
+        sent_for = _list(item.get("for", []), link_payload.MAX_PEOPLE)
+        tags += len(sent_for)
+        if tags > MAX_TAGS:                      # each is a row to write (§4)
+            raise HostError(TOO_LARGE)
+        tagged = [r for r in sent_for if isinstance(r, str) and r in people]
         out["timeline"].append({
             "ref": ref, "type": kind, "cancelled": item.get("cancelled") is True,
             "cancel_reason": _name(item.get("cancel_reason"), 300),

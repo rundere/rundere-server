@@ -301,7 +301,7 @@ def _people(session: Session, link: LinkedTrip, trip: Trip, sent: list[dict]) ->
             Origin.server_id == link.host_server_id, Origin.kind == "person",
             Origin.origin_id.in_([p["ref"] for p in sent if p["ref"] not in known])).first():
         raise HostError(link_client.BAD_ANSWER)
-    out, roles = {}, {}
+    out, roles, new = {}, {}, []
     for p in sent:
         if p["is_you"] and mine is not None:
             out[p["ref"]] = mine.id
@@ -311,12 +311,16 @@ def _people(session: Session, link: LinkedTrip, trip: Trip, sent: list[dict]) ->
         if row is None:
             row = TravelerIdentity(display_name=p["name"], kind="guest", generic=True,
                                    owner_id=link.user_id, link_id=link.id)
-            session.add(row)
-            session.flush()
-            session.add(_origin(link, "person", p["ref"], row.id))
-        else:
-            _set(row, display_name=p["name"])
+            new.append((p["ref"], row))
+            continue
+        _set(row, display_name=p["name"])
         out[p["ref"]] = row.id
+        roles[row.id] = "companion"
+    session.add_all(row for _, row in new)
+    session.flush()                      # their ids
+    for ref, row in new:
+        session.add(_origin(link, "person", ref, row.id))
+        out[ref] = row.id
         roles[row.id] = "companion"
     on = {r.traveler_id: r for r in session.query(TripTraveler).filter(
         TripTraveler.trip_id == trip.id)}
@@ -360,11 +364,15 @@ def _timeline(session: Session, link: LinkedTrip, trip: Trip, sent: list[dict],
         Origin.server_id == link.host_server_id, Origin.kind == "activity",
         Origin.origin_id.in_(new))} if new else set()
     tagged: dict[str, set[int]] = {}
-    for row in session.query(TripActivityTraveler).filter(
+    for aid, tid in session.query(
+            TripActivityTraveler.activity_id, TripActivityTraveler.traveler_id).filter(
             TripActivityTraveler.activity_id.in_(list(here))):
-        tagged.setdefault(row.activity_id, set()).add(row.traveler_id)
+        tagged.setdefault(aid, set()).add(tid)
 
+    # Written in a few statements, however many rows: SQLite has one writer, and everyone
+    # else's changes wait for this one.
     now, keep, fresh, everyone = _now(), set(), [], set(people.values())
+    origins, retagged, tags = [], [], []
     for item in sent:
         if item["ref"] in elsewhere:
             continue
@@ -382,16 +390,22 @@ def _timeline(session: Session, link: LinkedTrip, trip: Trip, sent: list[dict],
             # time (D-252) that nobody on the host proposed.
             fresh.append({"id": aid, "trip_id": trip.id, **values,
                           "cancelled_at": now if item["cancelled"] else None})
-            session.add(_origin(link, "activity", item["ref"], aid))
+            origins.append({"user_id": link.user_id, "via": VIA, "kind": "activity",
+                            "server_id": link.host_server_id, "origin_id": item["ref"],
+                            "local_id": aid})
         keep.add(aid)
         want = {people[r] for r in item["for"]}
         want = set() if want == everyone else want
         if want != tagged.get(aid, set()):
-            session.query(TripActivityTraveler).filter(
-                TripActivityTraveler.activity_id == aid).delete(synchronize_session=False)
-            session.add_all(TripActivityTraveler(activity_id=aid, traveler_id=t) for t in want)
-    if fresh:
-        session.execute(insert(TripActivity), fresh)
+            if aid in tagged:
+                retagged.append(aid)
+            tags += [{"activity_id": aid, "traveler_id": t} for t in want]
+    if retagged:
+        session.query(TripActivityTraveler).filter(
+            TripActivityTraveler.activity_id.in_(retagged)).delete(synchronize_session=False)
+    for model, rows in ((TripActivity, fresh), (Origin, origins), (TripActivityTraveler, tags)):
+        if rows:
+            session.execute(insert(model), rows)
     gone = set(here) - keep
     if gone:
         for model, column in ((TripActivityTraveler, TripActivityTraveler.activity_id),

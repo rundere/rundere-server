@@ -212,8 +212,9 @@ treats as an opaque string:
   that is the same on all its trips, so two guests could compare them. The digest stays the
   same for one link, and differs between links.
 
-A trip has at most 2,000 timeline items, 200 people and 5 MB. Over that the answer is `413`,
-and a trip with too many items can't be shared in the first place.
+A trip has at most 2,000 timeline items, 200 people, 5 MB, and 5,000 names in all of its
+items' "who it is for" together (an item for everyone names nobody). Over that the answer is
+`413`, and a trip with too many items or names can't be shared in the first place.
 
 ## 5. The host side
 
@@ -406,7 +407,7 @@ refusal.
 | A forwarded or leaked invitation | Used once, 7 days, and the owner sees the name and server that joined |
 | A stolen credential | Opens one trip, read-only in 5.3. Removable at once. Hashed on the host, encrypted on the guest server |
 | The address of a host points inside the guest's network | Every call uses `netpolicy.guarded_opener()` (D-152): vetted address, no redirects. `https` only, unless an admin has allowed that host in `TX_INTEGRATION_ALLOWED_HOSTS`, the list D-152 already has |
-| A hostile host | A 5 MB limit, 20 seconds for the whole exchange, at most 2,000 items and 50 stops on one, plain text only. Known fields must match the schema and unknown ones are dropped. Links are shown only if they are `http(s)`. Nothing it sends is run or fetched. A reference is looked up only among the rows of its own copy |
+| A hostile host | A 5 MB limit, 20 seconds for the whole exchange, at most 2,000 items, 50 stops on one and 5,000 people named on them, plain text only. Known fields must match the schema and unknown ones are dropped. Links are shown only if they are `http(s)`. Nothing it sends is run or fetched. A reference is looked up only among the rows of its own copy |
 | Text from another server reaching an agent | Marked as coming from another server in MCP answers (`from_another_server`), and never treated as instructions. It goes into no prompt of this server's own |
 | Someone makes a victim join a trip | A signed-in form post with CSRF protection, showing the host |
 | Guessing codes or trip ids | 256-bit codes, one answer for every failure, rate limits |

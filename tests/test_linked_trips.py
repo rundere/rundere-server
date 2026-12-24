@@ -1062,6 +1062,47 @@ def test_too_much(me, host, monkeypatch):
     assert _refresh(trip_id) == "failed" and _link(trip_id).last_error == "bad_answer"
 
 
+def _crowd(host, items, people, tags):
+    """The largest document there is: many items, each for some of many people."""
+    refs = [uuid.uuid4().hex for _ in range(people)]
+    host.doc["people"] = host.doc["people"][:1] + [
+        {"ref": r, "name": f"Guest {i}", "is_you": False} for i, r in enumerate(refs)]
+    host.doc["timeline"] = [_item(f"n{i}", f"Stop {uuid.uuid4().hex[:6]}", **{"for": [
+        refs[(i + k) % people] for k in range(tags // items)]}) for i in range(items)]
+    host.change()
+
+
+def test_how_many_people_items_can_name(me, host):
+    trip_id = _join(me, host)
+    _crowd(host, 1000, 60, 6000)
+    assert _refresh(trip_id) == "failed" and _link(trip_id).last_error == "too_large"
+    assert len(_items(trip_id)) == 2                          # the copy is as it was
+    _crowd(host, 1000, 60, 5000)
+    assert _refresh(trip_id) == "updated"
+    with SessionLocal() as s:
+        assert s.query(m.TripActivityTraveler).filter(m.TripActivityTraveler.activity_id.in_(
+            [a.id for a in _items(trip_id).values()])).count() == 5000
+
+
+def test_the_largest_trip_is_written_in_a_few_statements(me, host):
+    """SQLite has one writer: whatever a host sends, other people's changes must not wait
+    for a statement per item."""
+    from sqlalchemy import event
+    trip_id, ran = _join(me, host), []
+
+    def note(conn, cursor, statement, *rest):
+        ran.append(statement)
+    for _ in range(2):                                        # new rows, then all of them again
+        _crowd(host, 2000, 190, 4000)
+        ran.clear()
+        event.listen(engine, "before_cursor_execute", note)
+        try:
+            assert _refresh(trip_id) == "updated"
+        finally:
+            event.remove(engine, "before_cursor_execute", note)
+        assert len(ran) < 260, len(ran)                       # a person's id each, at most
+
+
 def test_too_slow(me, host, monkeypatch):
     trip_id = _join(me, host)
     monkeypatch.setattr(link_client, "DEADLINE", 1)
