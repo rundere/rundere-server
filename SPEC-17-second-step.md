@@ -31,7 +31,11 @@ They resist phishing, but belong to one address, and a home server often has two
 - **An upgraded server** starts with it off, so nobody is locked out by an update. Admins
   see a notice until they turn it on or dismiss it. **A new server's** setup page has it
   ticked.
-- The admin must have their own second step working before turning it on for others.
+- The admin must have their own second step working before turning it on for others, and it
+  must be proven (§3.1).
+- *(build)* **Before it is turned on** the page lists the accounts made and the admins named in
+  the last 30 days, and says to check them: someone with an admin's password could have made
+  one. If that list changes while the page is open, it asks again.
 - **Turning it on** ends every session, app sign-in and connected-app grant that was made
   without a second step. The page says how many people that is.
 - **Personal API tokens** act without a person there, so they can't ask for a code. The page
@@ -78,9 +82,23 @@ in afterwards. So:
 - **An admin's word settles it.** Users › Sign-in security lists these accounts before it is
   turned on and after. For each, the admin confirms "This is them", or clears the second step
   and hands over a link. The person is told. It needs a fresh confirmation (SPEC-13 §3.2).
-- **The admin who turns it on** has just used their own second step, so theirs counts.
-  `TX_MFA_REQUIRED` has no such admin: `python -m app.cli mfa-confirm <username>` is the way
-  back there.
+- **It is their word only when their own second step is proven.** Otherwise a thief with an
+  admin's password could set one up and vouch for themselves. "This is them", handing over a
+  link and requiring a second step always need a session that passed a proven one. Clearing
+  a second step, making someone an admin, creating one, and turning passwords back on need it once
+  the admin has a second step, so a server where nobody uses one still works. Requiring it
+  doesn't prove the admin's own. An admin whose own is unproven sets it up again with the
+  link emailed to them, asks another admin, or uses `python -m app.cli mfa-confirm <username>`.
+- **It covers what they were shown, and nothing since.** Each of these forms, and the one that
+  emails a reset link, carries a keyed digest of the account as the page showed it: address,
+  second step, password, sign-outs. The account is locked, compared and changed in one go.
+  If it differs, nothing happens: "This account changed since you opened the page". The page shows the
+  whole address, as a masked one can hide a change. An emailed link goes to the address it was made for.
+- **The account's log** has one line for each kind of change and who made it, with a count, and
+  the everyday ones (recovery codes, wrong codes) last. Repeating one can't push another off.
+- **What this can't stop:** an admin named by someone with only an admin's password, on a
+  server where that admin has no second step yet, is listed, not blocked. Whoever reads a
+  person's mailbox and knows their password can set up a proven step (§3).
 - **Nothing is known about addresses changed before 5.3.** The page says so.
 
 ## 4. Setting it up and using it
@@ -109,11 +127,27 @@ in afterwards. So:
   minutes, then 1 hour, 6 hours and 24 hours, until a right one. The person is emailed, at
   most once a day, and each time is logged.
   *(build)* **The person isn't locked out by a guesser.** Tries are counted for each address,
-  not for the account. A browser that gave a right code before is remembered by a signed
-  cookie that opens nothing, and has its own count. As an address can be changed at will, the
-  account has a ceiling of fifty as well, for browsers it doesn't know. A right code doesn't
-  reset that one, or the person signing in would clear the way for the guesser. A recovery
-  code gets past both: it can't be guessed. The counts are in memory, so a restart clears them.
+  not only for the account. A browser that gave a right code from the app is remembered by a
+  signed cookie that opens nothing, and has its own count. A recovery code doesn't make one.
+  The cookie belongs to the second step it was given for and to the password: setting the step up
+  again, a new password or signing out everywhere ends it. The one browser in which the person
+  themselves sets the new password keeps it, or following our advice to change it would leave
+  them behind the guesser's ceiling.
+  *(build)* **Ceilings for the account.** As an address can be changed at will, all browsers we
+  don't know share a ceiling of twenty, with the same waits, and all remembered ones share
+  another. Neither uses up the other. A right code doesn't clear one, or the person signing in would
+  clear the way for the guesser. A recovery code gets past everything: it can't be guessed.
+  *(build)* **A month's allowance** bounds what waiting can't: 100 wrong codes from browsers we don't
+  know and 50 from remembered ones in 30 days, kept in the database, so a restart or a second
+  worker doesn't add any. When it is used up, the person and every admin are told, and codes
+  from those browsers are refused until the 30 days end. A recovery code still works, an
+  admin can clear the step, and changing the password with a code ends the pause.
+  *(build)* **What a guesser gets**, with the password, any number of addresses and even
+  remembered cookies: at most **80 tries in an hour, 130 in a day and 300 in any 30 days**. A
+  code is one of a million and three are good at a time, so a month of guessing gets in with a
+  chance below **1 in 1,100**. (150 a month if it goes on; 300 is the end of one allowance and the
+  start of the next.) The hour and the day assume the default `TX_LOGIN_RATE_LIMIT`, and the
+  waits are in memory; the 30 days depend on neither.
 - **Confirming it's you** (SPEC-13 §3.2), and changing the password, the email or the second
   step, ask for a code too.
 - **A password reset** never removes the second step or signs anyone in.
@@ -121,7 +155,8 @@ in afterwards. So:
 
 ### 4.1 Lost phone
 
-- A **recovery code** signs in once. New ones can be made at any time.
+- A **recovery code** signs in once. New ones take a fresh confirmation and a new code from the
+  app, never a recovery code, and can be made three times a day *(build)*.
 - An **admin** can clear someone's second step. It ends their sessions, is logged and is
   emailed to the person, who sets it up again with an emailed link. It gives the admin no
   way in: they still can't set or see that person's password (D-211).
@@ -206,6 +241,8 @@ second step on follows the same table when the server doesn't require one.
 once), and *(build)* `pending_enc` (a key being set up; the old one works until it is proven)
 and `link_hash`, `link_expires_at` (the setup link). *(build)* `users.password_kept` and
 `personal_api_tokens.mfa_waived` record an admin's choices in §5 and §3. *(build)*
+`user_mfa.enrolment_id` names one setting-up of the step, and `wrong`, `wrong_since`,
+`known_wrong` and `known_since` count the month's wrong codes (§4). *(build)*
 `users.email_unproven_at`, `user_mfa.proven` and `user_mfa.link_proven` are §3.1's, and
 `users.password_chosen_by` is §4.2's. `mfa_recovery_codes`: `user_id`, `code_hash`, `used_at`. Web sessions, refresh
 tokens, grants and personal tokens record whether a second step was passed. Never exported
@@ -225,7 +262,10 @@ QR code.
   admin actions, with email working and without.
 - Someone with only a password who changes the address, or sets up a second step, before one
   is required isn't in afterwards.
-- Someone guessing codes from any number of addresses can't lock the person out.
+- Someone guessing codes from any number of addresses can't lock the person out, and gets no
+  more tries than §4 says.
+- An admin's click acts on nothing that changed since the page was opened, at whatever moment.
+- An admin's stolen password vouches for nobody.
 - An SSO sign-in with no `amr`, and no statement from the admin, is asked for a code.
 - On an address that requires SSO, the apps' password sign-in is refused. An account that
   has moved to SSO can't use its old password on any address.

@@ -35,7 +35,9 @@
         <button class="act{{ '' if on else ' primary' }}" type="submit">{{ "Use a different phone or app" if on else "Set it up" }}</button></form>
       {% if on %}
       <form method="post" action="/account/second-step/codes" style="margin-top:12px">
-        <button class="act" type="submit">Make new recovery codes</button>
+        <div class="field"><label for="again">A new code from your app</label>
+          <input id="again" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required></div>
+        <button class="act" type="submit" style="margin-top:8px">Make new recovery codes</button>
         <span class="why">The old ones stop working.</span></form>
       {% if not required %}
       <form method="post" action="/account/second-step/remove" style="margin-top:12px">

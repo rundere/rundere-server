@@ -174,7 +174,8 @@ def code_submit(request: Request, code: str = Form(""), next: str = Form("/"),
         return failed
     resp = RedirectResponse(_onward(user, next), status_code=303)
     second_step.clear_cookies(resp)
-    second_step.remember_browser(request, resp, user)
+    if not second_step.is_recovery_code(code):
+        second_step.remember_browser(request, resp, session, user)
     return _open_session(resp, session, user, True)
 
 
@@ -297,7 +298,7 @@ def setup_finish(request: Request, code: str = Form(""), next: str = Form("/"),
         return failed
     resp = _codes_page(request, codes, _onward(user, next))
     second_step.clear_cookies(resp)
-    second_step.remember_browser(request, resp, user)
+    second_step.remember_browser(request, resp, session, user)
     return _open_session(resp, session, user, True)
 
 
@@ -429,20 +430,32 @@ def own_finish(request: Request, code: str = Form(""), user: User = Depends(conf
     resp = _codes_page(request, codes, ACCOUNT)
     authn.set_session_cookie(resp, authn.issue_web_token(person, mfa=True))
     second_step.clear_cookies(resp)
-    second_step.remember_browser(request, resp, person)
+    second_step.remember_browser(request, resp, session, person)
     confirm.clear(resp)
     return resp
 
 
 @router.post("/account/second-step/codes", response_class=HTMLResponse)
-def own_codes(request: Request, user: User = Depends(confirm.web_user),
+def own_codes(request: Request, code: str = Form(""), user: User = Depends(confirm.web_user),
               session: Session = Depends(get_session)):
     person = _confirmed(request, session, user)
     if person is None:
         return RedirectResponse(confirm.page_url(ACCOUNT), status_code=303)
     if not second_step.enrolled(session, person):
         return _to(ACCOUNT)
-    return _codes_page(request, second_step.new_recovery_codes(session, person), ACCOUNT)
+    # A code of its own, from the app: the confirmation may be ten minutes old,
+    # and a recovery code would make ten more out of one.
+    ok = (False if second_step.is_recovery_code(code)
+          else second_step.try_code(request, session, person, code))
+    if not ok:
+        return _own_page(request, session, person, status=429 if ok is None else 400, error=(
+            second_step.TOO_MANY if ok is None else
+            "That code didn't work. Wait for the next one in your authenticator app and try again."))
+    codes = second_step.new_recovery_codes(session, person)
+    if codes is None:
+        return _own_page(request, session, person, status=429, error=(
+            "You've made new recovery codes three times today. The last ones still work."))
+    return _codes_page(request, codes, ACCOUNT)
 
 
 @router.post("/account/second-step/remove")
@@ -476,15 +489,18 @@ def _confirm_first() -> RedirectResponse:
 
 
 @router.post("/users/security/require")
-def security_require(request: Request, end_tokens: str = Form(""),
+def security_require(request: Request, end_tokens: str = Form(""), seen: str = Form(""),
                      admin: User = Depends(authn.require_admin),
                      session: Session = Depends(get_session)):
     if second_step.required(session):
         return _users(msg="A second step is already required.")
     if not secretbox.available():
         return _users(err=f"{secretbox.problem()} The codes' secrets are stored encrypted.")
-    if not admin.passed_second_step:
-        return _users(err="Set up your own second step first, under Account.")
+    if problem := second_step.not_proven(session, admin, need_step=True):
+        return _users(err=problem)
+    if seen != second_step.seen_recent(session, admin):
+        return _users(err="Accounts were added or changed since you opened the page. Look through "
+                          "the list again.")
     second_step.turn_on(session, session.get(User, admin.id), keep_tokens=end_tokens != "1")
     return _users(msg="Everyone now needs a second step to sign in.")
 
@@ -542,6 +558,19 @@ def _someone_else(session: Session, user_id: str, admin: User) -> User:
     return target
 
 
+CHANGED = "This account changed since you opened the page. Look at it again first."
+
+
+def changed_since(session: Session, target: User, seen: str) -> bool:
+    """Lock the account and compare it with what the admin was shown. Until the
+    caller commits, nothing about it changes."""
+    second_step.lock(session, target)
+    if seen == second_step.seen(session, target):
+        return False
+    session.rollback()
+    return True
+
+
 def _knows_password(session: Session, target: User) -> RedirectResponse | None:
     """With a password an admin chose, doing any of this would let that admin
     sign in as the person (D-211). A password of their own ends it."""
@@ -556,12 +585,16 @@ def _knows_password(session: Session, target: User) -> RedirectResponse | None:
 
 
 @router.post("/users/{user_id}/second-step/confirm")
-def users_vouch(request: Request, user_id: str, admin: User = Depends(authn.require_admin),
+def users_vouch(request: Request, user_id: str, seen: str = Form(""), admin: User = Depends(authn.require_admin),
                 session: Session = Depends(get_session)):
     """“This is them” (§3.1): the admin has asked the person."""
     target = _someone_else(session, user_id, admin)
     if not confirm.is_fresh(request, admin):
         return _confirm_first()
+    if problem := second_step.not_proven(session, admin, need_step=True):
+        return _users(err=problem)
+    if changed_since(session, target, seen):
+        return _users(err=CHANGED)
     if (refused := _knows_password(session, target)) is not None:
         return refused
     if not second_step.vouch(session, target, actor=admin):
@@ -570,12 +603,16 @@ def users_vouch(request: Request, user_id: str, admin: User = Depends(authn.requ
 
 
 @router.post("/users/{user_id}/second-step/clear")
-def users_clear(request: Request, user_id: str, admin: User = Depends(authn.require_admin),
+def users_clear(request: Request, user_id: str, seen: str = Form(""), admin: User = Depends(authn.require_admin),
                 session: Session = Depends(get_session)):
     """A lost phone and no recovery codes (§4.1)."""
     target = _someone_else(session, user_id, admin)
     if not confirm.is_fresh(request, admin):
         return _confirm_first()
+    if problem := second_step.not_proven(session, admin, need_step=False):
+        return _users(err=problem)
+    if changed_since(session, target, seen):
+        return _users(err=CHANGED)
     if (refused := _knows_password(session, target)) is not None:
         return refused
     if not second_step.clear(session, target, actor=admin):
@@ -585,14 +622,18 @@ def users_clear(request: Request, user_id: str, admin: User = Depends(authn.requ
 
 
 @router.post("/users/{user_id}/second-step/link", response_class=HTMLResponse)
-def users_setup_link(request: Request, user_id: str,
+def users_setup_link(request: Request, user_id: str, seen: str = Form(""),
                      admin: User = Depends(authn.require_admin),
                      session: Session = Depends(get_session)):
     """Hand over a setup link, only to someone no email reaches, or whose address
-    may not be theirs (§3.1, §4). It is shown
-    in this answer, never in an address, and doesn't replace their password."""
+    may not be theirs (§3.1, §4). It is shown in this answer, never in an address,
+    and doesn't replace their password."""
     from app.accounts_routes import _base_url
     target = _someone_else(session, user_id, admin)
+    if problem := second_step.not_proven(session, admin, need_step=True):
+        return _users(err=problem)          # what it sets up counts as proven
+    if changed_since(session, target, seen):
+        return _users(err=CHANGED)
     if second_step.enrolled(session, target):
         return _users(err=f"{target.username} already has a second step.")
     if (refused := _knows_password(session, target)) is not None:
@@ -608,7 +649,7 @@ def users_setup_link(request: Request, user_id: str,
 
 
 @router.post("/users/{user_id}/password-sign-in")
-def users_password_sign_in(request: Request, user_id: str,
+def users_password_sign_in(request: Request, user_id: str, seen: str = Form(""),
                            admin: User = Depends(authn.require_admin),
                            session: Session = Depends(get_session)):
     """Turn the Run·dere password of an account that has moved to SSO back on,
@@ -619,6 +660,10 @@ def users_password_sign_in(request: Request, user_id: str,
         raise HTTPException(status_code=404, detail="not found")
     if not confirm.is_fresh(request, admin):
         return _confirm_first()
+    if problem := second_step.not_proven(session, admin, need_step=False):
+        return _users(err=problem)
+    if changed_since(session, target, seen):
+        return _users(err=CHANGED)
     if target.auth_source == "oidc" and target.password_hash:
         if target.password_chosen_by:            # an admin's own password, back on (D-211)
             return _users(err=f"An admin may know {target.username}'s old password. Whoever runs "

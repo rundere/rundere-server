@@ -382,11 +382,19 @@ def reset_submit(request: Request, token: str, password: str = Form(...),
             request, "reset.html",
             {"token": token, "valid": True, "error": "Passwords did not match."},
             status_code=400)
+    from app import second_step
+    owner = authn.peek_reset_token(session, token)
+    known = second_step.known_browser(request, session, owner) if owner is not None else None
     user = authn.consume_reset_token(session, token, password)
     if user is None:
         return templates.TemplateResponse(
             request, "reset.html", {"token": token, "valid": False}, status_code=400)
-    return RedirectResponse("/login?msg=reset", status_code=303)
+    resp = RedirectResponse("/login?msg=reset", status_code=303)
+    if known:
+        # A new password ends every remembered browser but the one it was set in,
+        # or resetting it because someone is guessing would shut the person out.
+        second_step.remember_browser(request, resp, session, user, known)
+    return resp
 
 
 # --------------------------------------------------------------------------- your account
@@ -402,19 +410,31 @@ _SIGN_IN_EVENTS = {
     "mfa_recovery_made": "new recovery codes made", "mfa_recovery_used": "recovery code used",
     "mfa_link_shown": "setup link handed over",
     "mfa_codes_blocked": "too many wrong codes, after the right password",
+    "mfa_codes_stopped": "codes paused after many wrong ones",
     "password_sign_in_on": "password sign-in turned on",
     "password_sign_in_off": "password sign-in turned off"}
 
 
+# Those that happen in the ordinary course, listed after the rest.
+_ROUTINE = {"mfa_recovery_made", "mfa_recovery_used", "mfa_codes_blocked"}
+
+
 def _sign_in_log(session: Session, user: User) -> list[dict]:
-    rows = (session.query(AccountEvent)
-            .filter(AccountEvent.user_id == user.id, AccountEvent.action.in_(_SIGN_IN_EVENTS))
-            .order_by(AccountEvent.at.desc()).limit(10).all())
-    return [{"at": e.at, "text": _SIGN_IN_EVENTS[e.action] + (
-                f" to {e.detail}" if e.action == "email_changed" and e.detail else ""),
-             "by": ("you" if e.actor_id == user.id else "an admin" if e.actor_id
-                    else "" if e.action == "mfa_codes_blocked" else "on the server")}
-            for e in rows]
+    """One line for each kind of change and who made it, with how often: nobody
+    can push one off the page by repeating another."""
+    lines: dict = {}
+    for e in (session.query(AccountEvent)
+              .filter(AccountEvent.user_id == user.id, AccountEvent.action.in_(_SIGN_IN_EVENTS))
+              .order_by(AccountEvent.at.desc())):
+        by = ("you" if e.actor_id == user.id else "an admin" if e.actor_id
+              else "" if e.action.startswith("mfa_codes") else "on the server")
+        line = lines.setdefault((e.action, by), {
+            "at": e.at, "by": by, "times": 0, "routine": e.action in _ROUTINE,
+            "text": _SIGN_IN_EVENTS[e.action] + (
+                f" to {e.detail}" if e.action == "email_changed" and e.detail else "")})
+        line["times"] += 1
+        line["first"] = e.at
+    return sorted(lines.values(), key=lambda line: line["routine"])
 
 
 def _account_ctx(session: Session, user: User, **extra) -> dict:
@@ -604,8 +624,14 @@ def account_set_password(request: Request, current_password: str = Form(""),
     problem = second_step.reauthenticate(request, session, user, current_password, code)
     if problem:
         return RedirectResponse(f"/account?err={quote_plus(problem)}", status_code=303)
+    known = second_step.known_browser(request, session, user)
     authn.set_own_password(session, user, password)   # signs out every other session…
     resp = RedirectResponse("/account?msg=Password+changed", status_code=303)
+    if second_step.enrolled(session, user):
+        # It came with a code, so whoever was guessing them has lost the password.
+        second_step.forgive_codes(session, user)
+        if known or not second_step.is_recovery_code(code):
+            second_step.remember_browser(request, resp, session, user, known)
     # …but keep this one signed in, with what it had passed (D-287).
     authn.set_session_cookie(resp, authn.issue_web_token(user, mfa=passed))
     return resp
@@ -785,11 +811,14 @@ def users_page(request: Request, msg: str = "", err: str = "", link: str = "",
         # SPEC-17 §3: Sign-in security.
         "steps": steps, "step_required": second_step.required(session),
         "step_forced": settings.mfa_required, "step_problem": secretbox.problem(),
-        "step_passed": admin.passed_second_step, "step_counts": second_step.affected(session),
+        "step_problem_mine": second_step.not_proven(session, admin, need_step=True),
+        "step_seen": {u.id: second_step.seen(session, u) for u in users},
+        "step_recent": second_step.recent(session, admin),
+        "step_seen_recent": second_step.seen_recent(session, admin), "step_counts": second_step.affected(session),
         "step_mail": {u.id: second_step.link_reaches(u) and not second_step.email_doubted(u)
                       for u in users},
         "step_without": [u for u in users if u.is_active and u.id not in steps],
-        "step_waiting": second_step.waiting(session), "mask": authn.mask_email,
+        "step_waiting": second_step.waiting(session),
         "users": users, "travelers": _travelers(session), "tmap": tmap,
         "requests": requests,
         "support": {u.id: scope.support_live(u) for u in users},
@@ -824,6 +853,9 @@ def users_create(request: Request, username: str = Form(...), password: str = Fo
                  traveler_id: str = Form("none"), new_traveler: str = Form(""),
                  admin: User = Depends(authn.require_admin),
                  session: Session = Depends(get_session)):
+    from app import second_step
+    if is_admin and (problem := second_step.not_proven(session, admin, need_step=False)):
+        return RedirectResponse(f"/users?err={quote_plus(problem)}", status_code=303)
     if session.query(User).filter_by(username=username.strip()).one_or_none():
         return RedirectResponse("/users?err=That+username+is+taken", status_code=303)
     if email.strip() and authn.email_in_use(session, email):
@@ -928,7 +960,7 @@ def users_set_quota(user_id: str, quota_mb: str = Form(""),
 
 
 @router.post("/users/{user_id}/reset-link")
-def users_reset_link(request: Request, user_id: str,
+def users_reset_link(request: Request, user_id: str, seen: str = Form(""),
                      admin: User = Depends(authn.require_admin),
                      session: Session = Depends(get_session)):
     user = _u(session, user_id)
@@ -940,13 +972,18 @@ def users_reset_link(request: Request, user_id: str,
         return first
     if _private(user, admin):
         # Someone else's account: the link goes to their own inbox, never to the
-        # admin (otherwise an admin could reset and sign in as them, D-211).
+        # admin (otherwise an admin could reset and sign in as them, D-211). It goes
+        # to the address the admin was shown, never one changed since (SPEC-17 §3.1).
+        from app.second_step_routes import CHANGED, changed_since
+        if changed_since(session, user, seen):
+            return RedirectResponse(f"/users?err={quote_plus(CHANGED)}", status_code=303)
+        to = user.email
         if not (email_configured() and user.email):
             return RedirectResponse(
                 "/users?err=" + quote_plus(f"Can't reach {user.username} by email — "
                                            "check the email settings."), status_code=303)
         token = authn.create_reset_token(session, user)
-        send_email(user.email, "Reset your Run·dere password",
+        send_email(to, "Reset your Run·dere password",
                    "An administrator sent you a password-reset link (valid ~1 hour):\n\n"
                    f"{_base_url(request)}/reset/{token}\n\n"
                    "If you didn't ask for this, you can ignore it.")
@@ -972,6 +1009,9 @@ def users_toggle_admin(user_id: str, admin: User = Depends(authn.require_admin),
     # An admin who is deactivated or waiting to be deleted (D-242) doesn't count:
     # the server must keep one who can act. The admins are locked first so two
     # changes at once can't both pass the count.
+    from app import second_step
+    if not user.is_admin and (problem := second_step.not_proven(session, admin, need_step=False)):
+        return RedirectResponse(f"/users?err={quote_plus(problem)}", status_code=303)
     deletion.lock_admins(session)
     deletion.lock_user(session, user.id)
     if user.is_admin and deletion.usable_admins(session, without=user.id) == 0:

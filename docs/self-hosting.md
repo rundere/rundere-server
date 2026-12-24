@@ -100,9 +100,31 @@ the Users page has a **Second-step setup link** to give them in person.
 - Some accounts may need you: their address was changed, or their second step set up, with
   only a password. Ask the person, then choose **This is them**, or clear the second step and
   hand over a link.
+- Accounts made and admins named in the last 30 days are listed. Check that you know each one.
+- Your own second step must show it's you. If you set it up before giving your account an email
+  address that works, the page says how to settle it.
 - On a server that can't send email, ask everyone whose password an admin chose to change it
   under Account first. Otherwise only the command line can give them a setup link, because
   an admin who knows a password could use the link to sign in as them.
+
+**Upgrading to 5.3 without email (SMTP).** Nothing changes until you require a second step.
+After that, someone whose account was made before 5.3 may be unable to set theirs up from the
+Users page, because an admin may know their password. They can change it under Account before
+you turn it on. Otherwise use the command line on the server (in Docker, put
+`docker compose exec <service>` in front):
+
+| Command | What it does |
+|---|---|
+| `python -m app.cli mfa-link <username>` | Prints a one-time link to set up a second step. Give it to the person; it works with their password |
+| `python -m app.cli set-password <username>` | Sets a new first password. They choose their own at the next sign-in |
+| `python -m app.cli mfa-confirm <username>` | Says that the account's address and second step are theirs. It prints the address: check it |
+| `python -m app.cli mfa-clear <username>` | Removes a lost or doubtful second step, signs them out and prints a new link |
+| `python -m app.cli set-email <username> <email>` | Puts an address back |
+
+**Wrong codes:** after ten, a browser waits, longer each time. After 100 in 30 days (50 from
+browsers the person has used before), codes from there are refused until the 30 days end, and
+the person and all admins are emailed. Someone has that password, so change it: doing that
+with a code ends the pause. A recovery code always works.
 
 **Creating an account for someone:** they choose their own password at their first sign-in.
 

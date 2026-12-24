@@ -50,22 +50,27 @@
                 <button class="act tiny" type="submit">{{ "Deactivate" if u.is_active else "Activate" }}</button></form>
               {% if u.auth_source == "local" %}
               <form method="post" action="/users/{{ u.id }}/reset-link" style="display:inline">
+                <input type="hidden" name="seen" value="{{ step_seen[u.id] }}">
                 <button class="act tiny" type="submit">{{ "Email reset link" if u.id != me.id else "Reset link" }}</button></form>
               {% endif %}
               {# SPEC-17 §4.1: a lost phone. Neither gives the admin a way in. #}
               {% if u.id != me.id and u.id in steps %}
               <form method="post" action="/users/{{ u.id }}/second-step/clear" style="display:inline">
+                <input type="hidden" name="seen" value="{{ step_seen[u.id] }}">
                 <button class="act tiny" type="submit" title="For a lost phone. Signs them out; their password still stands.">Clear second step</button></form>
               {% elif u.id != me.id and step_required and not step_mail[u.id] %}
               <form method="post" action="/users/{{ u.id }}/second-step/link" style="display:inline">
+                <input type="hidden" name="seen" value="{{ step_seen[u.id] }}">
                 <button class="act tiny" type="submit" title="No email reaches them, so hand them the link">Second-step setup link</button></form>
               {% endif %}
               {# SPEC-17 §5: an account that moved to SSO keeps its old password, turned off. #}
               {% if u.auth_source == "oidc" and u.password_hash %}
               <form method="post" action="/users/{{ u.id }}/password-sign-in" style="display:inline">
+                <input type="hidden" name="seen" value="{{ step_seen[u.id] }}">
                 <button class="act tiny" type="submit" title="In case the sign-in provider is lost">Turn password sign-in back on</button></form>
               {% elif u.password_kept %}
               <form method="post" action="/users/{{ u.id }}/password-sign-in" style="display:inline">
+                <input type="hidden" name="seen" value="{{ step_seen[u.id] }}">
                 <button class="act tiny" type="submit">Turn password sign-in off</button></form>
               {% endif %}
             </div>
@@ -148,20 +153,21 @@
           step, then hand them a setup link.</p>
         <ul class="why" style="padding-left:18px">
         {% for w in step_waiting %}
-          <li style="margin:8px 0"><b>{{ w.user.username }}</b>{% if w.user.email %} <span class="mono">{{ mask(w.user.email) }}</span>{% endif %}:
+          <li style="margin:8px 0"><b>{{ w.user.username }}</b>{% if w.user.email %} <span class="mono" style="overflow-wrap:anywhere">{{ w.user.email }}</span>{% endif %}:
             {% if w.why == "step" %}their second step was set up with only a password.
             {% elif w.why == "email" %}their address was changed on {{ w.user.email_unproven_at.strftime("%-d %b %Y") }} with only a password.
             {% else %}no email reaches them, and an admin may know their password. Ask them to change
               it under Account {{ "on the web" if not step_required else "" }} first; otherwise only the server's command line can help.{% endif %}
             {% if w.why != "password" and w.user.id != me.id %}
             <form method="post" action="/users/{{ w.user.id }}/second-step/confirm" style="margin-top:6px">
+              <input type="hidden" name="seen" value="{{ step_seen[w.user.id] }}">
               <button class="act tiny" type="submit">This is them</button></form>{% endif %}</li>
         {% endfor %}
         </ul>{% endif %}
       {% endmacro %}
       {% macro not_yet() %}
         {% if step_without %}
-        <p class="why"><b>Not set up yet:</b> {% for u in step_without %}{{ u.username }}{% if u.email %} <span class="mono">({{ mask(u.email) }})</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.
+        <p class="why"><b>Not set up yet:</b> {% for u in step_without %}{{ u.username }}{% if u.email %} <span class="mono" style="overflow-wrap:anywhere">({{ u.email }})</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}.
           Until someone has set theirs up, whoever can read their email can do it for them, with
           their password.</p>
         {% if smtp %}
@@ -188,9 +194,9 @@
         {% endif %}
       {% elif step_problem %}
         <p class="why">A second step can't be required yet: {{ step_problem }}</p>
-      {% elif not step_passed %}
-        <p class="why">You can require a second step from everyone. Set up
-          <a href="/account/second-step">your own</a> first.</p>
+      {% elif step_problem_mine %}
+        <p class="why">You can require a second step from everyone, once yours shows it's you.
+          {{ step_problem_mine }} <a href="/account/second-step">Your second step</a></p>
       {% else %}
         <p class="why">Turning this on signs out everyone who signed in without one, and they set
           it up at their next sign-in. {{ step_counts.people }} active account(s) have none yet;
@@ -199,7 +205,17 @@
         {{ not_yet() }}
         <p class="why">Address changes from before version 5.3 weren't recorded. Setup links go to
           the addresses above, so look through them first.</p>
+        {% if step_recent %}
+        <p class="why"><b>New in the last 30 days.</b> Check that you know each of these. Someone with
+          an admin's password could have made an account of their own.</p>
+        <ul class="why" style="padding-left:18px">
+        {% for r in step_recent %}
+          <li><b>{{ r.user.username }}</b>{% if r.user.is_admin %}, <b>admin</b>{% endif %}{% if r.user.email %} <span class="mono" style="overflow-wrap:anywhere">{{ r.user.email }}</span>{% endif %}:
+            {% if r.new %}account made {{ r.user.created_at.strftime("%-d %b %Y") }}{% if r.by %} by {{ r.by }}{% endif %}{% endif %}{% if r.new and r.admin_at %}, {% endif %}{% if r.admin_at %}made an admin {{ r.admin_at.strftime("%-d %b %Y") }}{% if r.admin_by %} by {{ r.admin_by }}{% endif %}{% endif %}</li>
+        {% endfor %}
+        </ul>{% endif %}
         <form method="post" action="/users/security/require">
+          <input type="hidden" name="seen" value="{{ step_seen_recent }}">
           {% if step_counts.tokens %}
           <label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0"><input type="checkbox" name="end_tokens" value="1" checked style="width:auto">
             <span>Also revoke {{ step_counts.tokens }} API token(s) made without one</span></label>

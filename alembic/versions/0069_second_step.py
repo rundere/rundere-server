@@ -8,7 +8,7 @@
   nobody out.
 - `personal_api_tokens.mfa_waived`: tokens an admin chose to keep.
 - `users.email_unproven_at` and `user_mfa.proven`/`link_proven` (§3.1): what a
-  password alone may have set up. Nothing is known about earlier changes.
+  password alone may have set up. `enrolment_id` and the counts of wrong codes (§4). Nothing is known about earlier changes.
 - `users.password_chosen_by` (§4.2): "earlier" for every password whose owner
   the records can't show chose it. That limits what admins can do to the
   account; it changes nothing about signing in.
@@ -88,6 +88,11 @@ def upgrade() -> None:
             sa.Column("link_expires_at", sa.DateTime(timezone=True)),
             sa.Column("proven", sa.Boolean(), nullable=False, server_default=sa.false()),
             sa.Column("link_proven", sa.Boolean(), nullable=False, server_default=sa.false()),
+            sa.Column("enrolment_id", sa.String(16)),
+            sa.Column("wrong", sa.Integer(), nullable=False, server_default="0"),
+            sa.Column("wrong_since", sa.DateTime(timezone=True)),
+            sa.Column("known_wrong", sa.Integer(), nullable=False, server_default="0"),
+            sa.Column("known_since", sa.DateTime(timezone=True)),
         )
         op.create_index("ix_user_mfa_user_id", "user_mfa", ["user_id"], unique=True)
         op.create_index("ix_user_mfa_link_hash", "user_mfa", ["link_hash"])
@@ -102,10 +107,14 @@ def upgrade() -> None:
         )
         op.create_index("ix_mfa_recovery_codes_user_id", "mfa_recovery_codes", ["user_id"])
     have = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("user_mfa")}
-    for column in ("proven", "link_proven"):         # a database from an earlier build of this
-        if column not in have:
-            op.add_column("user_mfa", sa.Column(column, sa.Boolean(), nullable=False,
-                                                server_default=sa.false()))
+    for name, kind, default in (                     # a database from an earlier build of this
+            ("proven", sa.Boolean(), sa.false()), ("link_proven", sa.Boolean(), sa.false()),
+            ("enrolment_id", sa.String(16), None),
+            ("wrong", sa.Integer(), "0"), ("wrong_since", sa.DateTime(timezone=True), None),
+            ("known_wrong", sa.Integer(), "0"), ("known_since", sa.DateTime(timezone=True), None)):
+        if name not in have:
+            op.add_column("user_mfa", sa.Column(name, kind, nullable=default is None,
+                                                server_default=default))
 
 
 def downgrade() -> None:

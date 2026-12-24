@@ -158,10 +158,13 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
 
     if cmd == "mfa-confirm":
         from app import second_step
+        what = {"step": "their second step", "email": "the address the setup link goes to"}.get(
+            second_step.doubt(session, user), "")
         if not second_step.vouch(session, user, actor=None):
             print(f"{username!r} doesn't need confirming")
             return 1
-        print(f"confirmed: the address and second step of {username!r} are theirs")
+        print(f"confirmed for {username!r}: {what} (email {user.email or 'none'}). If that address "
+              "or step isn't theirs, run mfa-clear and set-email now")
         return 0
 
     if cmd in ("mfa-clear", "mfa-link"):
@@ -230,6 +233,9 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
                   f"or waiting to be deleted); use --force to revoke {username!r} anyway")
             return 1
         user.is_admin = "--revoke" not in args
+        from app.models import AccountEvent
+        session.add(AccountEvent(user_id=user.id, actor_id=None, detail="cli",
+                                 action="admin_on" if user.is_admin else "admin_off"))
         session.commit()
         print(f"{username!r} is now {'a regular user' if '--revoke' in args else 'an admin'}")
         return 0

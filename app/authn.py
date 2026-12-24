@@ -91,6 +91,12 @@ def _b64u_dec(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
+def digest(kind: str, facts: list) -> str:
+    """A keyed fingerprint of `facts`: comparable, and it gives none away."""
+    return hmac.new(_secret().encode(), json.dumps([kind, facts], default=str).encode(),
+                    hashlib.sha256).hexdigest()[:40]
+
+
 def jwt_encode(claims: dict) -> str:
     header = _b64u(b'{"alg":"HS256","typ":"JWT"}')
     payload = _b64u(json.dumps(claims, separators=(",", ":")).encode())
@@ -408,6 +414,7 @@ def link_oidc_user(session, user: User, *, sub: str, email: str | None = None,
         user.email, user.email_unproven_at = email, None
     if is_admin and not user.is_admin:
         user.is_admin = True
+        session.add(AccountEvent(user_id=user.id, actor_id=None, action="admin_on", detail="sso"))
     session.commit()
     return user
 

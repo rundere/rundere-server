@@ -324,6 +324,14 @@ class UserMfa(Base):
     # Does what set this up show it was the person (§3.1), or only the password?
     proven: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     link_proven: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # A new one each time a step is set up, so what was granted under an earlier
+    # one (a remembered browser, a page an admin has open) ends with it.
+    enrolment_id: Mapped[str | None] = mapped_column(String(16))
+    # Wrong codes this month, from browsers we don't know and from known ones (§4).
+    wrong: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    wrong_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    known_wrong: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    known_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MfaRecoveryCode(Base):

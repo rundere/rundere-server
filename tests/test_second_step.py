@@ -78,9 +78,10 @@ def mail(monkeypatch):
 # --------------------------------------------------------------------------- helpers
 def _forget_tries():
     for limiter in (authn_routes._login_by_ip, authn_routes._login_by_user, second_step._links,
-                    second_step._passwords, second_step._reminders, confirm._attempts):
+                    second_step._passwords, second_step._reminders, second_step._made,
+                    confirm._attempts):
         limiter._hits.clear()
-    for limiter in (second_step._codes, second_step._codes_all):
+    for limiter in (second_step._codes, *second_step._ceilings.values()):
         limiter._seen.clear()
 
 
@@ -124,8 +125,32 @@ def _renew(uid):
         s.commit()
 
 
+class _Browser(TestClient):
+    """Sends a Users form's hidden field, as the page would: what the admin was
+    shown just now, unless the test says what they had on screen."""
+    _FORM = re.compile(r"/users/(security/require|[^/]+/(second-step/(confirm|clear|link)|"
+                       r"reset-link|password-sign-in))$")
+
+    def post(self, url, **kw):
+        data = kw.get("data") or {}
+        if self._FORM.match(str(url)) and "seen" not in data:
+            shown = _shown(self, url)
+            kw["data"] = {**data, "seen": shown} if shown is not None else data
+        return super().post(url, **kw)
+
+
+def _shown(c, url):
+    form = re.search(rf'action="{re.escape(url)}".*?name="seen" value="(\w+)"',
+                     c.get("/users").text, re.S)
+    if form:
+        return form.group(1)
+    with SessionLocal() as s:                      # no such button: as if there were
+        user = s.get(User, url.split("/")[2])
+        return second_step.seen(s, user) if user is not None else None
+
+
 def _browser():
-    return TestClient(app, follow_redirects=False)
+    return _Browser(app, follow_redirects=False)
 
 
 def _password(c, name, pw=PW, nxt="/account"):
@@ -830,6 +855,9 @@ def test_kept_api_tokens_are_only_the_ones_there_at_the_time():
 
 def test_the_environment_setting(monkeypatch, mail):
     uid = _user("st-ana")
+    with SessionLocal() as s:                                  # an earlier run's
+        s.query(AccountEvent).filter_by(detail="TX_MFA_REQUIRED").delete()
+        s.commit()
     tokens, refresh, _ = _credentials(uid, mfa=False)
     monkeypatch.setattr(settings, "mfa_required", True)
     monkeypatch.setattr(settings, "secrets_keys", "")
@@ -914,7 +942,9 @@ def test_setting_one_up_never_replaces_one_unless_that_was_asked():
 def test_new_recovery_codes_replace_the_old():
     uid = _user("st-ana")
     key, old = _enrol(uid)
-    page = _confirmed(uid, "st-ana", key).post("/account/second-step/codes")
+    page = _confirmed(uid, "st-ana", key).post("/account/second-step/codes",
+                                               data={"code": _code(key)})
+    _renew(uid)
     new = re.findall(r"\b(?:[a-z2-7]{4}-){3}[a-z2-7]{4}\b", page.text)
     assert page.headers["cache-control"] == "no-store" and len(new) == 10
     assert _sign_in_code("st-ana", old[0])[1].status_code == 401
@@ -1060,7 +1090,8 @@ def test_confirming_with_sso_takes_the_providers_second_step_or_a_code(monkeypat
     assert c.post("/account/second-step/codes").headers["location"].startswith(me)
     assert c.post(me, data={"code": "000000x"}).status_code == 400
     assert c.post(me, data={"code": _code(key)}).headers["location"] == "/account"
-    assert c.post("/account/second-step/codes").status_code == 200
+    _renew(uid)
+    assert c.post("/account/second-step/codes", data={"code": _code(key)}).status_code == 200
     # …or the provider's own, when its token shows one.
     c, _ = _sso(monkeypatch, "st-ana", amr=["mfa"])
     assert _round_trip(c, f"{me}/sso").headers["location"] == "/account"
@@ -1181,7 +1212,7 @@ def test_a_changed_address_gets_no_setup_link_until_an_admin_says_so(mail):
     assert "err=" not in _change_email(thief, "thief@evil.example").headers["location"]
     mail.clear()
     before = admin.get("/users").text                          # listed before it is turned on
-    assert "This is them" in before and "t…@e….example" in before
+    assert "This is them" in before and "thief@evil.example" in before
     admin.post("/users/security/require", data={"end_tokens": "1"})
     assert "This is them" in admin.get("/users").text          # and after
     mail.clear()
@@ -1319,12 +1350,19 @@ def test_replacing_a_step_does_not_prove_it(monkeypatch, mail):
         assert s.query(UserMfa).filter_by(user_id=uid).one().proven is False
 
 
-def test_the_admin_turning_it_on_is_never_locked_out(monkeypatch):
+def test_the_admin_turning_it_on_is_never_locked_out(monkeypatch, capsys):
+    """…and doesn't vouch for themselves by turning it on: theirs is settled first."""
+    from app import cli
     monkeypatch.setattr(settings, "smtp_host", "")
     boss = _user("st-boss", admin=True)
     key, _ = _enrol(boss, proven=False)
     c = _signed_in(boss, mfa=True)
-    c.post("/users/security/require", data={"end_tokens": "1"})
+    r = c.post("/users/security/require", data={"end_tokens": "1"})
+    assert "mfa-confirm+st-boss" in r.headers["location"]
+    with SessionLocal() as s:
+        assert not second_step.required(s) and second_step.doubt(s, s.get(User, boss)) == "step"
+    assert cli.main(["mfa-confirm", "st-boss"]) == 0
+    assert "msg=" in c.post("/users/security/require", data={}).headers["location"]
     assert _inside(c)
     assert _sign_in_code("st-boss", _code(key))[1].headers["location"] == "/account"
 
@@ -1629,6 +1667,344 @@ def test_a_known_browser_is_only_good_for_its_own_account():
     for n in range(6 * settings.login_rate_limit):
         last = _guess(thief, 1, f"203.0.113.{n}")
     assert last == 429
+
+
+# --------------------------------------------------------------------------- §4: remembered browsers
+def _known(c):
+    return next((k.value for k in c.cookies.jar if k.name == second_step.KNOWN_COOKIE), None)
+
+
+def _is_known(cookie, uid):
+    from starlette.requests import Request
+    request = Request({"type": "http", "headers": [
+        (b"cookie", f"{second_step.KNOWN_COOKIE}={cookie}".encode())]})
+    with SessionLocal() as s:
+        return second_step.known_browser(request, s, s.get(User, uid)) is not None
+
+
+def test_a_recovery_code_does_not_make_a_remembered_browser():
+    key, codes = _enrol(_user("st-ana"))
+    c, r = _sign_in_code("st-ana", codes[0])
+    assert r.status_code == 303 and _known(c) is None
+    c, r = _sign_in_code("st-ana", _code(key))
+    assert _known(c)
+
+
+@pytest.mark.parametrize("ends", ["set up again", "password", "everywhere"])
+def test_a_remembered_browser_ends_with(ends):
+    uid = _user("st-ana")
+    key, _ = _enrol(uid)
+    c, _ = _sign_in_code("st-ana", _code(key))
+    cookie = _known(c)
+    assert _is_known(cookie, uid)
+    with SessionLocal() as s:
+        user = s.get(User, uid)
+        if ends == "password":
+            authn.set_own_password(s, user, "only mine 1")
+        elif ends == "everywhere":
+            authn.end_sessions(s, user)
+            s.commit()
+        else:                                   # by a thief first, then by its owner
+            version = user.token_version
+            second_step.clear(s, user, actor=None)
+            _enrol(uid)
+            s.query(User).filter_by(id=uid).update({"token_version": version})
+            s.commit()
+    assert not _is_known(cookie, uid)
+
+
+def test_remembered_browsers_share_one_ceiling_apart_from_the_rest():
+    uid = _user("st-ana")
+    key, codes = _enrol(uid)
+    browsers = []
+    for _ in range(6):
+        _renew(uid)
+        browsers.append(_sign_in_code("st-ana", _code(key))[0])
+    assert len({_known(b) for b in browsers}) == 6
+    _renew(uid)
+    tried = 0
+    for n, b in enumerate(browsers[:5]):
+        _password(b, "st-ana")
+        for _ in range(12):
+            tried += _guess(b, 1, f"203.0.113.{n}") == 401
+    assert tried == 2 * settings.login_rate_limit
+    # A browser nobody has used is counted apart, and a recovery code still works.
+    assert _typing_code().post("/second-step", data={"code": _code(key)}).status_code == 303
+    assert _typing_code().post("/second-step", data={"code": codes[0]}).status_code == 303
+
+
+@pytest.mark.parametrize("wait_days", [0, 26])
+def test_a_month_of_guessing(monkeypatch, mail, wait_days):
+    """The number in SPEC-17 §4. A new address every time, and with several
+    remembered browsers, trying again the moment it is let, for three months:
+    at once, or saving the first month's tries up for the start of the second."""
+    from starlette.requests import Request
+    from starlette.responses import Response
+    uid = _user("st-ana")
+    _user("st-boss", admin=True)
+    _enrol(uid)
+    start = time.time()
+    clock = [start]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    monkeypatch.setattr(second_step, "_now",
+                        lambda: datetime.fromtimestamp(clock[0], timezone.utc))
+    tried, n = [], 0
+    with SessionLocal() as s:
+        user = s.get(User, uid)
+        cookies = [None]
+        for browser in range(5):
+            resp = Response()
+            second_step.remember_browser(Request({"type": "http", "headers": []}), resp, s, user,
+                                         f"browser{browser}")
+            cookies.append(resp.headers["set-cookie"].split(";")[0])
+
+        def guess(cookie):
+            headers = [(b"x-forwarded-for", f"203.0.{n // 250 % 250}.{n % 250}".encode())]
+            if cookie:
+                headers.append((b"cookie", cookie.encode()))
+            got = second_step.try_code(Request({"type": "http", "headers": headers, "client": None}),
+                                       s, user, "000000x")
+            assert not got
+            if got is False:
+                tried.append(clock[0])
+            return got is False
+        if wait_days:
+            guess(None), guess(cookies[1])               # starts both months
+            clock[0] += wait_days * 86400
+        while clock[0] < start + 90 * 86400:
+            for cookie in cookies:
+                n += 1
+                while guess(cookie):
+                    n += 1
+            waits = [v[2] for b in second_step._ceilings.values() for v in b._seen.values()]
+            clock[0] = min([w for w in waits if w > clock[0]] + [clock[0] + 6 * 3600]) + 1
+
+    def most(seconds):
+        return max(sum(t <= u < t + seconds for u in tried) for t in sorted(set(tried)))
+    print("tries in an hour, a day, 30 days:", most(3600), most(86400), most(30 * 86400))
+    assert most(3600) <= 80 and most(86400) <= 130
+    assert most(30 * 86400) <= 300
+    assert 1 - (1 - 3e-6) ** 300 < 1 / 1000              # three codes in a million are good
+    told = [m for m in mail if "refused" in m[2]]
+    assert {m[0] for m in told} >= {"st-ana@example.test", "st-boss@example.test"}
+
+
+def test_the_allowance_is_kept_through_a_restart_and_ended_by_the_person(mail):
+    uid = _user("st-ana")
+    key, _ = _enrol(uid)
+    mine, _ = _sign_in_code("st-ana", _code(key))
+    _renew(uid)
+    c = _typing_code()
+    tried = 0
+    for n in range(130):
+        _forget_tries()                                              # as a restart does
+        tried += _guess(c, 1, f"203.0.113.{n}") == 401
+    assert tried == second_step._BUDGET[False]
+    assert _typing_code().post("/second-step", data={"code": _code(key)}).status_code == 429
+    # They change their password, with a code, in the browser they use.
+    r = mine.post("/account/password", data={"current_password": PW, "password": "only mine 1",
+                                             "confirm": "only mine 1", "code": _code(key)})
+    assert "Password+changed" in r.headers["location"]
+    _renew(uid)
+    new = _browser()
+    _password(new, "st-ana", "only mine 1")
+    assert new.post("/second-step", data={"code": _code(key)}).status_code == 303
+    assert _is_known(_known(mine), uid)
+
+
+def test_a_reset_link_keeps_the_browser_it_was_used_in(mail):
+    """Told that someone is guessing, they reset their password. That mustn't
+    leave them behind the guesser's ceiling."""
+    uid = _user("st-ana")
+    key, _ = _enrol(uid)
+    mine, _ = _sign_in_code("st-ana", _code(key))
+    other, _ = (_renew(uid), _sign_in_code("st-ana", _code(key)))[1]
+    _renew(uid)
+    for n in range(30):
+        _guess(_typing_code(), 1, f"203.0.113.{n}")
+    with SessionLocal() as s:
+        reset = authn.create_reset_token(s, s.get(User, uid))
+    mine.post(f"/reset/{reset}", data={"password": "only mine 1", "confirm": "only mine 1"})
+    assert _is_known(_known(mine), uid) and not _is_known(_known(other), uid)
+    mine.cookies.delete(settings.auth_cookie_name)
+    _password(mine, "st-ana", "only mine 1")
+    assert mine.post("/second-step", data={"code": _code(key)}).status_code == 303
+
+
+def test_new_recovery_codes_take_a_code_from_the_app_and_are_few():
+    uid = _user("st-ana")
+    key, codes = _enrol(uid)
+    c = _confirmed(uid, "st-ana", key)
+    page = "/account/second-step/codes"
+    for wrong in ("", "000000x", codes[0]):
+        assert c.post(page, data={"code": wrong}).status_code == 400
+    for n in range(4):
+        _renew(uid)
+        assert c.post(page, data={"code": _code(key)}).status_code == (200 if n < 3 else 429)
+    # The confirmation's own code was spent on the confirmation.
+    assert c.post(page, data={"code": _code(key)}).status_code == 400
+
+
+def test_the_log_cannot_be_flooded(mail, monkeypatch):
+    uid = _user("st-ana")
+    _enrol(uid)
+    with SessionLocal() as s:
+        second_step.clear(s, s.get(User, uid), actor=None)
+        for n in range(40):
+            s.add(AccountEvent(user_id=uid, actor_id=uid, action="mfa_recovery_made"))
+            s.add(AccountEvent(user_id=uid, actor_id=uid, action="email_changed", detail="x"))
+        s.commit()
+    text = _signed_in(uid, mfa=False).get("/account").text
+    log = text[text.index("Recent changes to how"):]
+    log = log[:log.index("</details>")]
+    assert log.count("<li>") == 4
+    assert log.index("second step set up") < log.index("new recovery codes made")
+    assert "second step cleared" in log and "40 times" in log
+
+
+# --------------------------------------------------------------------------- §3.1: what the admin was shown
+def _swap_email(uid, address):
+    with SessionLocal() as s:
+        assert not authn.set_user_email(s, s.get(User, uid), address, actor=None, proven=False)
+
+
+@pytest.mark.parametrize("action,setup", [
+    ("second-step/confirm", {"email_unproven_at": datetime.now(timezone.utc)}),
+    ("second-step/link", {"email": None}), ("second-step/clear", {}), ("reset-link", {}),
+    ("password-sign-in", {"auth_source": "oidc", "external_subject": "oidc:st-ana-sub"})])
+def test_an_admin_acts_only_on_what_they_were_shown(action, setup, mail):
+    admin = _boss()
+    uid = _user("st-ana", **setup)
+    if action == "second-step/clear":
+        _enrol(uid)
+    if action == "second-step/link":
+        _require()
+    url = f"/users/{uid}/{action}"
+    assert f'action="{url}"' in admin.get("/users").text
+    seen = _shown(admin, url)
+    _swap_email(uid, "thief@evil.example")
+    mail.clear()
+    for stale in (seen, "", "x" * 40):
+        r = admin.post(url, data={"seen": stale})
+        assert "changed+since" in r.headers["location"], stale
+    assert not mail
+    with SessionLocal() as s:
+        user = s.get(User, uid)
+        assert second_step.email_doubted(user) and user.auth_source == setup.get(
+            "auth_source", "local")
+        assert second_step.enrolled(s, user) == (action == "second-step/clear")
+
+
+def test_a_step_set_up_again_is_not_the_one_the_admin_saw(monkeypatch):
+    monkeypatch.setattr(settings, "smtp_host", "")
+    admin = _boss()
+    uid = _user("st-ana")
+    _enrol(uid, proven=False)
+    url = f"/users/{uid}/second-step/confirm"
+    seen = _shown(admin, url)
+    with SessionLocal() as s:
+        user = s.get(User, uid)
+        key = second_step.begin(s, user)["key"].replace(" ", "")
+        assert second_step.finish(s, user, _code(key), replacing=True)
+    assert "changed+since" in admin.post(url, data={"seen": seen}).headers["location"]
+    with SessionLocal() as s:
+        assert second_step.doubt(s, s.get(User, uid)) == "step"
+
+
+def test_a_change_at_the_very_moment_of_the_click(mail):
+    """Whichever comes first, the admin's word is never on an address they didn't see."""
+    admin = _boss()
+    uid = _user("st-ana")
+    url = f"/users/{uid}/second-step/confirm"
+    for n in range(12):
+        _swap_email(uid, f"new{n}@example.test")
+        seen = _shown(admin, url)
+        start = threading.Barrier(2)
+
+        def swap():
+            start.wait()
+            _swap_email(uid, f"thief{n}@evil.example")
+        t = threading.Thread(target=swap)
+        t.start()
+        start.wait()
+        admin.post(url, data={"seen": seen})
+        t.join()
+        with SessionLocal() as s:
+            user = s.get(User, uid)
+            assert user.email.startswith("thief") and second_step.email_doubted(user)
+
+
+def test_an_emailed_link_never_follows_an_address_changed_meanwhile(mail, monkeypatch):
+    """A thief with the password asks for the link and changes the address at once."""
+    uid = _user("st-ana")
+    real = second_step.make_link
+
+    def slowly(session, user, *a, **kw):
+        opaque = real(session, user, *a, **kw)
+        _swap_email(uid, "thief@evil.example")           # after the link, before the mail
+        return opaque
+    monkeypatch.setattr(second_step, "make_link", slowly)
+    with SessionLocal() as s:
+        assert second_step.email_link(s, s.get(User, uid)) == "sent"
+    assert [m[0] for m in mail if "Set up your second step" in m[1]] == ["st-ana@example.test"]
+
+
+# --------------------------------------------------------------------------- §3.1: an admin's stolen password
+def _powers(c, uid):
+    """What decides who gets in, tried by `c`; those that worked."""
+    done = []
+    with SessionLocal() as s:
+        s.get(User, uid).email_unproven_at = datetime.now(timezone.utc)
+        s.commit()
+    for name, url, data in [
+            ("confirm", f"/users/{uid}/second-step/confirm", {}),
+            ("link", f"/users/{uid}/second-step/link", {}),
+            ("clear", f"/users/{uid}/second-step/clear", {}),
+            ("make admin", f"/users/{uid}/admin", {}),
+            ("create admin", "/users/create", {"username": "st-new", "password": "x",
+                                               "is_admin": "1"}),
+            ("require", "/users/security/require", {})]:
+        r = c.post(url, data=data)
+        if r.status_code == 200 or "msg=" in r.headers["location"]:
+            done.append(name)
+    return done
+
+
+def test_an_admins_password_alone_vouches_for_nobody(mail, monkeypatch):
+    monkeypatch.setattr(settings, "smtp_host", "")
+    boss, uid = _user("st-adm", admin=True), _user("st-ana")
+    thief = _signed_in(boss, mfa=False)
+    key = _own_set_up(thief, mail)
+    _renew(boss)
+    thief.post("/account/confirm", data={"next": "/users", "password": PW, "code": _code(key)})
+    assert _powers(thief, uid) == []
+    # Without a step of their own an admin still runs the server, but settles nothing.
+    ben = _user("st-ben", admin=True)
+    plain = _confirmed(ben, "st-ben")
+    monkeypatch.setattr(settings, "smtp_host", "smtp.example.test")
+    assert _powers(plain, uid) == ["make admin", "create admin"]
+
+
+def test_the_page_lists_new_accounts_and_admins_before_it_is_turned_on(mail):
+    admin = _boss()
+    old = datetime.now(timezone.utc) - timedelta(days=90)
+    _user("st-old", created_at=old)
+    named = _user("st-named", created_at=old)
+    admin.post(f"/users/{named}/admin")
+    admin.post("/users/create", data={"username": "st-evil", "password": "x", "is_admin": "1",
+                                      "email": "attic@evil.example"})
+    page = admin.get("/users").text
+    new = page[page.index("New in the last 30 days"):]
+    new = new[:new.index("</ul>")]
+    assert "st-old" not in new and "st-evil</b>, <b>admin</b>" in new
+    assert "by st-boss" in new and re.search(r"st-named</b>, <b>admin</b>.*?made an admin", new, re.S)
+    # One more since the page was opened: look again.
+    seen = _shown(admin, "/users/security/require")
+    _user("st-late", admin=True)
+    r = admin.post("/users/security/require", data={"seen": seen})
+    assert "err=" in r.headers["location"]
+    with SessionLocal() as s:
+        assert not second_step.required(s)
 
 
 # --------------------------------------------------------------------------- the smaller ones
