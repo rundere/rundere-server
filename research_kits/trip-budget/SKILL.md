@@ -32,6 +32,13 @@ Call `get_trip` with the trip id, then `list_expenses`.
 - `discovery_profile` — budget level, dietary needs, interests, mobility and
   their own notes. **If it's blank, ask** what kind of trip this is (budget,
   mid-range, luxury) before you start.
+- `trip_preferences`: everyone's constraints combined, with nobody named (null
+  when the user can only view the trip). **Plan for the group:** price food,
+  transport and activities that fit the diets, mobility and budget in it.
+  Never guess whose each is. `not_included` names people who haven't agreed to share
+  theirs. It isn't everyone whose needs you don't know: others may have saved
+  nothing. So never assume anyone has no allergies or other needs: say so in
+  what you write, and suggest asking everyone.
 - `discovery` — a `currency` finding has the rates Run·dere will convert with.
 - `list_expenses` → `plan.items` — anything with `status: "kept"` is the
   person's own number. Don't re-price it; mention it in your summary instead.

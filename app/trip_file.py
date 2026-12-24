@@ -394,7 +394,7 @@ def _write(session: Session, user: User, tf: TripFile, *, me: str | None,
 
     people = _write_people(session, user, tf, me=me, reuse=reuse)
     for ident in people.values():
-        who.add_to_roster(session, trip.id, ident)
+        who.add_to_roster(session, trip.id, ident, by=user)       # D-289: their own hand (D-276)
     roster = [i.id for i in people.values()]
 
     rows = [("trip", doc["id"], trip.id)]

@@ -610,6 +610,9 @@ if DEPS:
             act = s.query(m.TripActivity).filter_by(trip_id=new).one()
             assert [r.traveler_id for r in s.query(m.TripActivityTraveler)
                     .filter_by(activity_id=act.id)] == [ben.traveler_id]
+            # Importing it as themself is their own yes (D-289), and nobody else's.
+            assert [r.traveler_id for r in s.query(m.TripTraveler).filter_by(trip_id=new)
+                    if r.prefs_yes_at is not None] == [ben.traveler_id]
 
     def test_a_name_never_reaches_someone_with_a_login():
         """Being on the roster opens a trip to a login (D-199), so a file, even

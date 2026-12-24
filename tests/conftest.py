@@ -7,6 +7,7 @@ already triggered that first import. Centralizing here removes the ordering
 dependency entirely.
 """
 import os
+import sys
 import tempfile
 
 _TMP = tempfile.mkdtemp(prefix="tx-tests-")
@@ -74,3 +75,21 @@ def _no_upgrade_steps():
         yield
     finally:
         upgrade.start = real
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _no_stale_traveller_links():
+    """SQLite gives a deleted traveller's id to the next one. An account that an
+    earlier file left linked to a deleted traveller would then be one of this
+    file's people, on their trips and in their pickers."""
+    if "app.db" in sys.modules:
+        from sqlalchemy import inspect
+        from app.db import SessionLocal, engine
+        from app.models import TravelerIdentity, User
+        if inspect(engine).has_table("users") and inspect(engine).has_table("traveler_identities"):
+            with SessionLocal() as s:
+                s.query(User).filter(User.traveler_id.isnot(None), User.traveler_id.notin_(
+                    s.query(TravelerIdentity.id))).update({"traveler_id": None},
+                                                          synchronize_session=False)
+                s.commit()
+    yield

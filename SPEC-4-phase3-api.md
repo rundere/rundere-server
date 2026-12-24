@@ -48,6 +48,10 @@ share):
   …/travelers/{tid}` removes one and their activity tags. Same rules as the web's
   Who's traveling, through `app/trips/who.py` (YONDER-404). Adding someone with
   an account makes them an editor of the trip (D-199).
+- `GET`/`PUT /api/v1/trips/{id}/my-preferences` — the caller's own answer on
+  whether their preferences count on the trip (`{"include": true}`). 404 when they
+  aren't travelling on it. Nobody else's answer can be read or set (D-289, SPEC-3.2).
+  `PUT` needs the app or the web: 403 for a connected app's token or an API token.
 - `POST /api/v1/trips/{id}/activities`, `PATCH …/activities/{aid}`,
   `DELETE …/activities/{aid}` — add/edit/remove a timeline item (a location, an
   event); `starts_at` follows `values.when`, reusing the activity-type registry.

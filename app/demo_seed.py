@@ -539,6 +539,8 @@ def _travellers(session: Session, user) -> dict:
         session.flush()
         out[key] = t.id
     user.traveler_id = out["jane"]
+    from app.trips import who
+    who.relinked(session, user.id, None, out["jane"])        # D-289
     # The home profile the demo shows off: Jane lives within 10 km of central
     # London and flies from Heathrow. So Discover never researches London, and
     # flights home (Heathrow, or Stansted through London's metro group) aren't
@@ -597,9 +599,14 @@ def _seed_trip(session, user, people, spec, today):
              external_ref=TAG + spec["key"], expense_currency=spec["currency"])
     session.add(t)
     session.flush()
-    session.add(TripTraveler(trip_id=t.id, traveler_id=people["jane"], role="self"))
+    # D-289: Jane has the demo login and nobody can answer on a read-only demo,
+    # so the seed says yes for these invented people.
+    yes = datetime.now(timezone.utc)
+    session.add(TripTraveler(trip_id=t.id, traveler_id=people["jane"], role="self",
+                             prefs_yes_at=yes))
     if spec["companion"]:
-        session.add(TripTraveler(trip_id=t.id, traveler_id=people["sam"], role="companion"))
+        session.add(TripTraveler(trip_id=t.id, traveler_id=people["sam"], role="companion",
+                                 prefs_yes_at=yes))
     for atype, (sd, st), end, values, points in spec["activities"]:
         v = dict(values, when=f"{_d(today, sd)}T{st}")
         if end:
@@ -869,7 +876,7 @@ def _seed_profiles(session, people):
     from app.trips.routes import discovery_values, save_discovery_values
     for key, spec in DISCOVERY_PROFILES.items():
         save_discovery_values(session, session.get(TravelerIdentity, people[key]),
-                              discovery_values(**spec))
+                              discovery_values(**spec), account=None)
     session.commit()
 
 

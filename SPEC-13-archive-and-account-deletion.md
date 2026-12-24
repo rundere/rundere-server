@@ -80,7 +80,7 @@ rules.
 
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
-| `traveler_identities` | A person on trips: name, aliases, nationality, base currency, time zone | `users.traveler_id` points at it. Server-wide | The person's own row. Companions appear in trip files as names only | Kept as a guest name when a surviving trip still lists it, with every other field cleared. Otherwise deleted (§3.5) |
+| `traveler_identities` | A person on trips: name, aliases, nationality, base currency, time zone | `users.traveler_id` points at it. `profile_user_id`: the account whose own discovery profile it holds (D-289). Server-wide | The person's own row. Companions appear in trip files as names only | Kept as a guest name when a surviving trip still lists it, with every other field cleared. Otherwise deleted (§3.5) |
 | `home_profiles` | Homes and home airports, by date | `traveler_id` | Their own | Deleted |
 | `packing_profiles` | Packing preferences | `traveler_id` | Their own | Deleted |
 | `discovery_profiles` | Discovery preferences | `traveler_id` | Their own | Deleted |
@@ -119,7 +119,7 @@ hands on. "With the trip" below means the row follows its trip either way.
 | `trip_members` | View-only shares | `user_id` (who it's shared with) | No | The person's own shares deleted. Shares of a deleted trip go with the trip |
 | `trip_share_requests` | Requests to share a trip, waiting up to 30 days (D-285) | `requested_by`, `user_id` (the account it matched) | No | The person's own requests deleted. One sent to them loses its `user_id` but stays until it expires, with the username or email its sender typed: removing it would tell the sender there was an account |
 | `trip_links` | People on other servers a trip is shared with (SPEC-14 §5.1). Hashes of codes and credentials | `created_by`; `traveler_id` | Never | With a deleted trip: the link ends, and the mark it leaves names neither the trip nor a person. On a trip handed over: a link stays, for the new owner to keep or remove, with `created_by` cleared. Unused invitations are deleted. On any other trip (an admin's, for an ownerless one): the person's unused invitations are deleted, and `created_by` is cleared on the rest |
-| `trip_travelers` | The roster | `traveler_id` | As names. Owned: the whole roster. Shared: only the people their exported rows name | With the trip. On a surviving trip the row stays, now a guest |
+| `trip_travelers` | The roster | `traveler_id` | As names. Owned: the whole roster. Shared: only the people their exported rows name. With it, the person's own answer on whether their preferences count (D-289), never anyone else's | With the trip. On a surviving trip the row stays, now a guest, and their answer is cleared |
 | `trip_activities` | Timeline items | Its trip. No author column | Owned: all. Shared: only items logged from the person's own captures | With the trip |
 | `trip_activity_travelers` | Who an item is for | `traveler_id` | As names | With the trip |
 | `trip_expenses` | Expenses and settle-ups | Its trip; `owner_id` is who entered it; `payer_id` is a traveller | Owned: the ones they can see (D-183). Shared: the ones they entered | With the trip. On a surviving trip the row stays and `owner_id` is cleared |
@@ -317,7 +317,9 @@ packing templates with their lines, and the bags.
   and the planned costs they can see (both D-183), the rates used, and their
   own comments;
 - their own Discover findings and items, and excluded places;
-- their own packing plan and its lines.
+- their own packing plan and its lines;
+- `my_preferences`: their own answer on whether their preferences count on the trip
+  (D-289; on a shared trip too; missing before 5.3).
 
 It does not hold the other travellers' Discover, packing, journals, files or
 planned costs, nor an expense the app hides from the owner (one they aren't on
@@ -626,6 +628,8 @@ for admins. It is driven by the registry of §1.1, and these rules hold:
     earliest such trip, or to nobody (admins only). One that nothing lists and
     no other account is goes, with its profiles. A guest nobody owns and nobody
     put on a trip is left alone.
+  - A discovery profile the leaver kept on a traveller they are no longer linked to
+    is deleted too, and `profile_user_id` is cleared (D-289, SPEC-3.2).
   - A kept guest name stays unique for its owner (D-265). If the same person
     comes back, they pick a new traveller name, or an admin links the new
     account to the old name, which is audited as it is today.
