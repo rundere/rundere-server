@@ -1292,7 +1292,7 @@ def _crowd(host, items, people, tags):
     refs = [uuid.uuid4().hex for _ in range(people)]
     host.doc["people"] = host.doc["people"][:1] + [
         {"ref": r, "name": f"Guest {i}", "is_you": False} for i, r in enumerate(refs)]
-    host.doc["timeline"] = [_item(f"n{i}", f"Stop {uuid.uuid4().hex[:6]}", **{"for": [
+    host.doc["timeline"] = [_item(f"n{i}", f"Stop {i} {uuid.uuid4().hex[:6]}", **{"for": [
         refs[(i + k) % people] for k in range(tags // items)]}) for i in range(items)]
     host.change()
 

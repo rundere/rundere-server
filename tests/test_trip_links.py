@@ -150,6 +150,9 @@ def w(monkeypatch):
         s.query(m.TripLink).delete()
         s.query(m.AccountEvent).filter(m.AccountEvent.user_id.in_(world.ids.values())).delete()
         s.query(m.User).filter(m.User.id.in_(world.ids.values())).delete()
+        # SQLite gives a deleted traveller's id to the next new person.
+        s.query(m.DiscoveryProfile).filter(
+            m.DiscoveryProfile.traveler_id.in_(world.people.values())).delete()
         s.query(m.TravelerIdentity).filter(
             m.TravelerIdentity.id.in_(world.people.values())
             | m.TravelerIdentity.owner_id.in_(world.ids.values())).delete()
