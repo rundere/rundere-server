@@ -94,12 +94,13 @@ def _copy(session: Session, request: Request, trip_id: str):
 def refresh(trip_id: str, request: Request, again: bool = Form(False)) -> Response:
     """204 when the page is right as it is, else a reload (htmx) or a redirect (a form)."""
     with db.SessionLocal() as session:
-        link = linked_trips.of(session, _copy(session, request, trip_id))
+        trip = _copy(session, request, trip_id)
+        page, link = f"/trips/{trip.id}", linked_trips.of(session, trip)
         ask = link is not None and (again or linked_trips.stale(link))
         link_id = link.id if link is not None else None
     came = linked_trips.refresh(db.SessionLocal, link_id, again=again) if ask else "same"
     if request.headers.get("hx-request") is None:
-        return RedirectResponse("/trips" if came == "ended" else f"/trips/{trip_id}",
+        return RedirectResponse("/trips" if came == "ended" else page,
                                 status_code=303)
     if came == "ended":
         return Response(headers={"HX-Redirect": "/trips"})
@@ -109,11 +110,13 @@ def refresh(trip_id: str, request: Request, again: bool = Form(False)) -> Respon
 @router.post("/{trip_id}/linked/confirm")
 def confirm(trip_id: str, request: Request, server_id: str = Form(""),
             session: Session = Depends(get_session)) -> Response:
+    trip = _copy(session, request, trip_id)
+    page = f"/trips/{trip.id}"
     try:
-        linked_trips.confirm(session, _copy(session, request, trip_id), server_id)
+        linked_trips.confirm(session, trip, server_id)
     except linked_trips.Refused as why:
         return _page(request, 400, error=str(why))
-    return RedirectResponse(f"/trips/{trip_id}", status_code=303)
+    return RedirectResponse(page, status_code=303)
 
 
 @router.post("/{trip_id}/leave")
