@@ -243,11 +243,18 @@ def test_a_change_to_an_older_version_shows_both(me, host):   # noqa: F811
     path = _path(trip_id)
     form = _form(me, f"{path}/edit")
     host.edit(address="9 Moved Street", name="Bistro Moved")
-    r = me.post(path, **{**TYPED, "name": "Bistro Mine"}, **form)
+    host.item()["for"] = [REF["ana"]]
+    host.stamp()
+    everyone = [str(p.id) for p in _roster(trip_id).values()]
+    r = me.post(path, **{**TYPED, "name": "Bistro Mine"}, **form, traveler_ids=everyone)
+    ticked = re.findall(r'name="traveler_ids" value="(\d+)"\s+checked', r.text)
+    assert ticked == [str(_roster(trip_id)["Ana Example"].id)]
     page = _text(r)
     assert "changed on" in page and "How it is now" in page
     assert "9 Moved Street" in page and "Bistro Moved" in page and "Bistro Mine" in page
     assert "Bistro Moved" in _items(trip_id)              # the copy caught up
+    # What he left alone, Ana's address, is in the form now, so saving again keeps it.
+    assert re.search(r'name="address"[^>]*value="9 Moved Street"', r.text), r.text
     again = _hidden(r.text)
     assert again["version"] == host.item()["version"] and again["edit_id"] != form["edit_id"]
     me.post(path, **{**TYPED, "name": "Bistro Mine"}, **again)

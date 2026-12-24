@@ -3933,6 +3933,12 @@ def _save_through_host(request: Request, session: Session, trip_id: str, form,
                             values=typed, type_error="Choose a type for this activity.",
                             **mine, **shown)
     whole = dict.fromkeys((f["key"] for f in t.fields), None) | typed
+    # The item as the form was filled in from it, when the copy hasn't moved on since.
+    a = session.get(TripActivity, activity_id) if activity_id else None
+    opened = dict(a.values or {}) if a is not None and a.type == t.key and mine["version"] and (
+        linked_edits.versions(session, session.get(Trip, trip_id)).get(a.id) == mine["version"]
+        ) else None
+    was_for = _tagged(session, trip_id, _people_of(session, a.id)) if opened is not None else None
     try:
         linked_edits.send(session, user, trip_id, linked_edits.Change(
             action="change" if activity_id else "add", kind=t.key, values=whole, form=True,
@@ -3948,7 +3954,19 @@ def _save_through_host(request: Request, session: Session, trip_id: str, form,
         if a is not None and a.trip_id == trip_id:
             mine["version"] = linked_edits.versions(session, session.get(Trip, trip_id)).get(
                 a.id, "")
+            # What they left alone is as it is now, so saving again doesn't undo it.
+            if a.type == t.key:
+                typed |= {k: (a.values or {}).get(k, "") for k in (f["key"] for f in t.fields)
+                          if opened is not None
+                          and _typed_text(typed.get(k)) == opened.get(k, "")}
+            if opened is not None and _tagged(session, trip_id, shown["tagged"]) == was_for:
+                shown["tagged"] = sorted(_tagged(session, trip_id, _people_of(session, a.id)))
             now = _how_it_is_now(a, t, typed)
+            people = _tagged(session, trip_id, _people_of(session, a.id))
+            if shown["tagged"] is not None and _tagged(session, trip_id, shown["tagged"]) != people:
+                names = [n for (n,) in session.query(TravelerIdentity.display_name).filter(
+                    TravelerIdentity.id.in_(people)).order_by(TravelerIdentity.display_name)]
+                now.append({"label": "For", "value": ", ".join(names)})
             said += " What you typed is still here. Save again to put it in place of what's there."
         elif activity_id:
             activity_id, mine["version"] = None, ""
@@ -3956,11 +3974,25 @@ def _save_through_host(request: Request, session: Session, trip_id: str, form,
         else:
             said += " Look on the timeline before you save this again."
     elif reason == linked_edits.UNSURE:
-        said += " What you typed is still here, and saving again won't add it twice."
+        said += " What you typed is still here, and saving again won't do it twice."
     else:
         said += " What you typed is still here."
     return _linked_form(request, session, trip_id, activity_id=activity_id, kind=t.key,
                         values=typed, save_error=said, now=now, **mine, **shown)
+
+
+def _people_of(session: Session, activity_id: str) -> list[int]:
+    return who.activity_map(session, [activity_id]).get(activity_id) or []
+
+
+def _tagged(session: Session, trip_id: str, ids: list[int] | None) -> set[int]:
+    """The people an item is for. Nobody named means everyone."""
+    roster = set(who.roster_ids(session, trip_id))
+    return set(ids or ()) & roster or roster
+
+
+def _typed_text(value) -> str:
+    return (value or "").replace("\r\n", "\n")
 
 
 def _how_it_is_now(a: TripActivity, t, typed: dict) -> list[dict]:
@@ -3971,7 +4003,7 @@ def _how_it_is_now(a: TripActivity, t, typed: dict) -> list[dict]:
     if proposals.is_cancelled(a):
         rows.append({"label": "Cancelled", "value": a.cancel_reason or "yes"})
     for f in activity_types.get_type(a.type).fields:
-        if (values.get(f["key"]) or "") != (typed.get(f["key"]) or "").replace("\r\n", "\n"):
+        if (values.get(f["key"]) or "") != _typed_text(typed.get(f["key"])):
             rows.append({"label": f["label"], "value": values.get(f["key"]) or "(empty)"})
     return rows
 

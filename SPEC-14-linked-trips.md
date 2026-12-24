@@ -502,7 +502,7 @@ notes, sharing and the roster. They stay with people on the host.
 
 | The host answers | When | Ben sees |
 |---|---|---|
-| `409` `stale` | The item changed since | What he typed beside how it is now. Saving again replaces it |
+| `409` `stale` | The item changed since | What he typed beside how it is now, with the host's version of what he left alone. Saving again puts his in place |
 | `409` `missing` | It was deleted | What he typed, to add as a new item |
 | `409` `reused` | The id was used for something else | How the trip is now |
 | `422` `invalid`, `not_now`, `full` | It doesn't fit, can't be done in the item's state, or is over a limit | Why, with what he typed |
