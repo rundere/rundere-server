@@ -41,7 +41,6 @@ MAX_ITEMS = 2000                 # timeline items a linked trip can have (§7)
 NAME_MAX = 128
 SEEN_EVERY = timedelta(hours=1)
 SECRET = re.compile(r"[A-Za-z0-9_-]{43}")          # 256 bits, base64url
-_EMAIL = re.compile(r"[^@\s,;<>\"]+@[^@\s,;<>\"]+\.[^@\s,;<>\".]+")
 
 # Invitations emailed per person. The words are fixed, but the address is theirs
 # to choose, so this can't become a way to send mail in bulk.
@@ -196,6 +195,14 @@ def url(code: str) -> str:
     return f"{settings.public_base_url.rstrip('/')}/join#{code}"
 
 
+def _one_address(to: str) -> bool:
+    """One plain address: nothing that could add a second recipient or a header."""
+    name, at, host = to.partition("@")
+    return (len(to) <= 254 and to.isprintable() and not any(c in " ,;<>\"" for c in to)
+            and bool(name and at) and "@" not in host and "." in host.strip(".")
+            and not host.endswith("."))
+
+
 def check_email(user, to: str) -> str:
     """Before the invitation is made, so a typing mistake doesn't cost one."""
     from app.email import email_configured
@@ -204,7 +211,7 @@ def check_email(user, to: str) -> str:
         return ""
     if not email_configured():
         raise Refused("This server can't send email. Copy the link instead.")
-    if len(to) > 254 or not to.isprintable() or not _EMAIL.fullmatch(to):
+    if not _one_address(to):
         raise Refused("That email address doesn't look right.")
     if not email_limiter.allow(user.id):
         raise Refused("You've emailed a lot of invitations today. Copy the link instead.")
