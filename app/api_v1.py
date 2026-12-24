@@ -2002,7 +2002,9 @@ class TripLinkIn(BaseModel):
                                                "traveller who isn't on the roster yet.")
     traveler_id: int | None = Field(None, description="For a traveller: one of `travellers`.")
     details: bool = Field(False, description="For a viewer: send item notes and booking "
-                                             "references too.")
+                                             "references too. Names, addresses, and a drive's "
+                                             "stops and distance are sent either way, even if "
+                                             "filled in from a source link.")
     email: str | None = Field(None, description="Also email them the link. Not stored.")
 
 

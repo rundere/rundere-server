@@ -53,6 +53,8 @@
       <input class="input" id="link-viewer" name="name" maxlength="128" required autocomplete="off"></div>
     <p class="yn-help">They see the trip's dates, who is on it, and the timeline with its places.</p>
     <label class="yn-check"><input type="checkbox" name="details" value="true"> Also send notes and booking references</label>
+    <p class="yn-help">Booking references are codes, seats and sources. Names, addresses, and
+      a drive's stops and distance are sent either way, even if Run·dere filled them in from a link in Source.</p>
     {% if links.can_email %}
     <div class="field"><label for="link-viewer-email">Email the link to (optional)</label>
       <input class="input" type="email" id="link-viewer-email" name="email" maxlength="254" autocomplete="off"></div>

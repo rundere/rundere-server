@@ -315,6 +315,55 @@ if DEPS:
         assert [i["geo"]["route"]["distance_km"] for i in doc["timeline"]
                 if i["type"] == "drive"] == [77.7]
 
+    @pytest.mark.parametrize("change", ["nothing", "deleted", "link changed", "link removed",
+                                        "cancelled", "type changed", "only proposed"])
+    def test_a_copied_pin_stays_behind_whatever_became_of_the_first(change):
+        """D-292: the taxi's pin was copied from the stay, which got it from a link that
+        is kept back. The taxi doesn't record that, and the stay may not be there to ask."""
+        ana = _user("ana")
+        link = "https://www.google.com/maps/place/x/@64.5,-21.9,17z"
+        day = {"when": "2027-05-02"}
+        tid = _trip(ana, items=[
+            ("lodging", {**day, "name": "Kelp House", "sourceLink": link}, _geo(_at("link", 64.51))),
+            ("taxi", {**day, "from": "Harbour", "to": "Kelp House"}, _geo(
+                _at("photon", 64.2, "Harbour", "from"), _at("trip", 64.51, role="to")))])
+        with SessionLocal() as s:
+            stay = s.query(m.TripActivity).filter_by(trip_id=tid, type="lodging").one()
+            if change == "deleted":
+                s.delete(stay)
+            elif change == "link changed":                 # and found again, somewhere else
+                stay.values = {**stay.values, "sourceLink": link.replace("64.5", "64.7")}
+                stay.geo = _geo(_at("link", 64.71))["geo"]
+            elif change == "link removed":
+                stay.values, stay.geo = {**day, "name": "Kelp House"}, None
+            elif change == "cancelled":
+                stay.cancelled_at = datetime.now(timezone.utc)
+            elif change == "type changed":
+                stay.type, stay.values, stay.geo = "note", {**day, "title": "Kelp House"}, None
+            elif change == "only proposed":
+                stay.starts_at, stay.values = "", {"name": "Kelp House", "sourceLink": link}
+                stay.proposed_start, stay.proposed_at = "2027-05-02T15:00", datetime.now(timezone.utc)
+            s.commit()
+
+        def taxi(**ticked):
+            _, doc = _open(_make(ana, tid, **ticked))
+            assert ticked or "64.51" not in json.dumps(doc)
+            (item,) = [i for i in doc["timeline"] if i["type"] == "taxi"]
+            return [p["lat"] for p in item["geo"]["points"]], item["geo"]["complete"]
+        assert taxi() == ([64.2], False)
+        assert taxi(booking=True) == ([64.2, 64.51], True)
+
+    def test_a_copied_pin_goes_with_one_that_is_in_the_file():
+        """Found from words the file holds: nothing to keep back. Not when that item has
+        more stops than an item may, and is sent without its pins."""
+        ana, day = _user("ana"), {"when": "2027-05-02"}
+        walk = ("tour", {**day, "name": "Kelp House"}, _geo(_at("trip", 64.51)))
+        for stops, sent in ((1, 2), (trip_file.MAX_STOPS + 1, 0)):
+            tid = _trip(ana, items=[walk, ("dining", {**day, "name": "Kelp House"}, _geo(
+                *[_at("photon", 64.51 + n) for n in range(stops)]))])
+            _, doc = _open(_make(ana, tid))
+            assert len([i for i in doc["timeline"] if i["geo"]]) == sent
+
     def test_a_trip_that_ends_on_the_last_day_there_is_still_opens():
         ana = _user("ana")
         tid = _trip(ana, start_date="9999-12-30", end_date="9999-12-31", items=[

@@ -109,6 +109,12 @@ port. The host must be reachable from it.
     unused invitations.
   - **A traveller's link always includes notes and booking references**, because a traveller
     edits the items (§4).
+- **D-292 — What sends a trip off this server is the person's to decide, and errs towards
+  keeping back.** From the security review of the host side.
+  - **A connected assistant or third-party app can't invite, or change what a link shows**
+    (§5.3).
+  - **A copied pin is sent only where a pin that may be sent is** (§4). It holds for a trip
+    file too (SPEC-13 §7.6), which follows the same rules in the same code.
 
 ## 3. Invitations
 
@@ -172,7 +178,10 @@ edits the items. The invitation screen says so, and that a copy can't be called 
   another item. An item can therefore arrive with no place.
 - **A copied pin says only that it was copied,** not from where, and the first item can be
   changed or deleted later. So it is sent only if a pin that is sent anyway, on an item that
-  is sent, is at the same spot. This can hold back a harmless pin, never the reverse.
+  is sent, is at the same spot (D-292). This can hold back a harmless pin, never the reverse.
+- **A name, an address, and a drive's stops and distance are sent as text, also when Run·dere
+  filled them in from a withheld link.** Once saved they are the item's own text, which the owner sees and can change, and nothing records
+  where they came from. The page says so beside the choice.
 
 The trip's own cancellation reason crosses with the trip's notes, not before. An item that
 is only a proposal (D-252) doesn't cross while proposed times don't.
@@ -259,7 +268,7 @@ tools for it, as for sharing (owner, 2026-11-25).
 
 **A connected assistant or third-party app can't invite, nor turn on `details`:** its token
 gets `403`. Both send the trip off this server, and an assistant may be acting on words it
-read somewhere. The Run·dere apps, a browser and a person's own API tokens can.
+read somewhere (D-292). The Run·dere apps, a browser and a person's own API tokens can.
 
 Nobody else is shown the links, unlike shares: not the trip's travellers or viewers, nor an
 admin under support access. A link names a person and their server.
