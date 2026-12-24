@@ -489,6 +489,55 @@ def test_a_refresh_changes_rows_in_place(me, host):
     assert _refresh(trip_id) == "same"
 
 
+def test_a_pin_the_host_takes_back_goes(me, host):
+    """D-292: a host may hold a pin back that it sent before, booking references or not."""
+    pin = {"points": [{"role": "place", "lat": 54.4, "lon": -2.9}]}
+    host.doc["timeline"] = [_item("one", "Bistro Example", geo=pin)]
+    trip_id = _join(me, host)
+    assert _items(trip_id)["Bistro Example"].geo["points"][0]["lat"] == 54.4
+    host.doc["timeline"] = [_item("one", "Bistro Example")]
+    host.doc["timeline"][0].pop("geo", None)
+    host.change()
+    assert _refresh(trip_id) == "updated"
+    assert not _items(trip_id)["Bistro Example"].geo
+
+
+def test_inviting_someone_of_the_same_name_makes_a_person_of_their_own(me, host, monkeypatch):
+    """A name on the copy is the host's: hosting a trip as well must not put that person
+    on it, where they would vanish with the link."""
+    from app import trip_links
+    monkeypatch.setattr(settings, "links_host", True)
+    trip_id = _join(me, host)
+    theirs = _roster(trip_id)["Ana Example"].id
+    with SessionLocal() as s:
+        mine = m.Trip(name="Mine Example", owner_id=me.id)
+        s.add(mine)
+        s.commit()
+        link, _ = trip_links.invite(s, s.get(m.User, me.id), mine, role=trip_links.VIEWER,
+                                    name="Ana Example")
+        s.commit()
+        made = s.get(m.TravelerIdentity, link.traveler_id) if link.traveler_id else None
+        on_it = {i for (i,) in s.query(m.TripTraveler.traveler_id).filter_by(trip_id=mine.id)}
+        assert theirs not in on_it and (made is None or made.link_id is None)
+        # The same for a travelling guest, whom the invitation puts on the roster.
+        link, _ = trip_links.invite(s, s.get(m.User, me.id), mine, role=trip_links.TRAVELLER,
+                                    name="Ana Example")
+        s.commit()
+        assert link.traveler_id not in (None, theirs)
+        new = link.traveler_id
+    try:
+        assert me.post(f"/trips/{trip_id}/leave").status_code == 303
+        with SessionLocal() as s:
+            assert s.get(m.TravelerIdentity, new) and not s.get(m.TravelerIdentity, theirs)
+    finally:
+        with SessionLocal() as s:
+            from app.trips.purge import purge_trip
+            for t in s.query(m.Trip).filter_by(owner_id=me.id).all():
+                purge_trip(s, t)
+            s.query(m.TravelerIdentity).filter_by(owner_id=me.id).delete()
+            s.commit()
+
+
 def test_opening_an_old_copy_asks_for_a_new_one(me, host):
     trip_id = _join(me, host)
     old = datetime.now(timezone.utc) - timedelta(minutes=6)

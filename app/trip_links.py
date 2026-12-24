@@ -141,9 +141,10 @@ def _traveller(session: Session, user, trip, traveler_id: int | None, name) -> T
     for t in free.values():
         if t.display_name == name:
             return t
-    # Names are unique among a person's own people (D-265).
-    ident = session.query(TravelerIdentity).filter_by(owner_id=user.id,
-                                                      display_name=name).one_or_none()
+    # Names are unique among a person's own people (D-265); one on a trip they joined
+    # elsewhere isn't theirs, and goes with that link (SPEC-14 §6.1).
+    ident = (session.query(TravelerIdentity).filter_by(owner_id=user.id, display_name=name)
+             .filter(scope.own_people()).one_or_none())
     if ident is not None:
         on_trip = session.get(TripTraveler, {"trip_id": trip.id, "traveler_id": ident.id})
         if on_trip is not None or ident.kind == "self" or who.with_login(session, [ident.id]):
