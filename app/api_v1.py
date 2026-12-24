@@ -2989,7 +2989,8 @@ def _profile_of(session: Session, user, for_id: int | None, *,
     never their own instead; before a write, the answer is held (`acting.hold`)."""
     from app import acting
     if for_id is None or for_id == user.traveler_id:
-        return _own_traveller(session, user)
+        own = _own_traveller(session, user)
+        return acting.hold_own(session, user) if write else own
     if write:
         trav = acting.hold(session, user, for_id)
     else:

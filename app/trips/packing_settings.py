@@ -202,7 +202,7 @@ async def save_packing_profile(request: Request, session: Session = Depends(get_
     _, uid = _owner(request)
     # The inventory is the account's (§6.6): acting for someone never seeds it.
     added, bags_added = save_questionnaire(
-        session, traveler_id, answers, prefs, owner=acting.owner_mode, account=acting.account,
+        session, traveler_id, answers, prefs, account=acting.account,
         seed=not acting.is_other, user_id=uid)
     session.commit()
     if added or bags_added:
@@ -246,18 +246,19 @@ def preference_values(raw: dict) -> dict:
 
 
 def save_questionnaire(session: Session, traveler_id: int | None, answers: dict,
-                       prefs: dict, *, account, owner: bool = False, seed: bool = True,
+                       prefs: dict, *, account, seed: bool = True,
                        user_id: str | None = None) -> tuple[int, int]:
     """Save the answers and preferences onto ONE person's packing profile, then
     (with `seed`) add to `user_id`'s inventory and bags from them (SPEC-5 §6.3),
     add-only, so re-saving is safe. The caller has already decided whose it
     is (the web from `acting_for`, the API the signed-in user only, D-211).
     `account` is whose words these are: the signed-in person's id for their own,
-    None for anyone entering it for someone else (D-294). Returns (inventory items added, bags added). Doesn't commit."""
+    None for anyone entering it for someone else, who.ANYONE with sign-in off
+    (D-294). Returns (inventory items added, bags added). Doesn't commit."""
     values = {"questionnaire": answers,
               "questionnaire_saved_at": datetime.now(timezone.utc).isoformat(), **prefs}
     _start_over(session, traveler_id, account)
-    own = _profile_row(session, traveler_id, owner=owner, account=account)
+    own = _profile_row(session, traveler_id, owner=account is who.ANYONE, account=account)
     if own is None:
         session.add(PackingProfile(values=values, traveler_id=traveler_id))
     else:

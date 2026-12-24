@@ -541,23 +541,30 @@ def login_added(session: Session, traveler_id: int | None, user_id: str) -> None
         households.give(session, ident, user_id)      # "Name (2)" if they have one
 
 
+def stored(session: Session, ident, part: str):
+    """The rows of a part (not "details", which are on the traveller itself). For the
+    `self` traveller that includes those that name nobody, which are read as theirs:
+    0075 gave them to it, but a home saved before there was one still has no traveller."""
+    from app.models import DiscoveryProfile, HomeProfile, PackingProfile
+    from app.resolving import self_traveler_id
+    model = {"preferences": DiscoveryProfile, "homes": HomeProfile,
+             "packing": PackingProfile}[part]
+    whose = model.traveler_id == ident.id
+    if ident.kind == "self" and ident.id == self_traveler_id(session):
+        whose = sa.or_(whose, model.traveler_id.is_(None))
+    return session.query(model).filter(whose)
+
+
 def start_over(session: Session, ident, account, part: str) -> None:
     """Call before saving a part: what another account kept there is deleted, so
-    nothing of it is merged into, shown beside or compared with what is saved. For
-    the `self` traveller that includes the rows from before 4.1 that name nobody,
-    which their pages show as theirs. Caller commits."""
-    from app.models import DiscoveryProfile, HomeProfile, PackingProfile
+    nothing of it is merged into, shown beside or compared with what is saved.
+    Caller commits."""
     if not profile_hidden(ident, account, part):
         return
     if part == "details":
         clear_details(ident)
         return
-    model = {"preferences": DiscoveryProfile, "homes": HomeProfile,
-             "packing": PackingProfile}[part]
-    whose = model.traveler_id == ident.id
-    if ident.kind == "self":
-        whose = sa.or_(whose, model.traveler_id.is_(None))
-    session.query(model).filter(whose).delete(synchronize_session="fetch")
+    stored(session, ident, part).delete(synchronize_session="fetch")
     session.flush()
 
 
@@ -584,11 +591,16 @@ def account_deleted(session: Session, traveler_id: int, user_id: str,
     being deleted, and those parts with it. With nobody else linked only a name
     stays, an ordinary guest, and the answers go with the preferences they were
     about. Caller commits."""
-    from app.models import TravelerIdentity
+    from app.models import TravelerIdentity, User
     others, parts = _accounts(session, traveler_id, but=user_id), set(parts)
     if not others and "preferences" in parts:
         _forget(session, traveler_id, "prefs_yes_at", "prefs_no_at")
         stop_waiting(session, traveler_id)
+    elif not others and session.query(User.id).filter(
+            User.id == user_id, User.traveler_id == traveler_id).count():
+        # Another account's preferences stay, so their yes was to nothing, as when
+        # they are unlinked: it must not start to count the other person's.
+        _forget(session, traveler_id, "prefs_yes_at")
     ident = session.get(TravelerIdentity, traveler_id)
     if ident is not None:
         for part in parts:
@@ -610,7 +622,8 @@ def relinked(session: Session, user_id: str, old: int | None, new: int | None) -
     if old == new:
         return
     session.flush()                           # sessions run with autoflush off
-    ident = session.get(TravelerIdentity, old) if old is not None else None
+    ident = (session.get(TravelerIdentity, old, populate_existing=True)
+             if old is not None else None)
     others = _accounts(session, old, but=user_id) if ident is not None else []
     if ident is not None and not others:
         if ident.profile_user_id not in (None, user_id):

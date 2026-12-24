@@ -2,10 +2,13 @@
 an admin unlinks it, whoever looks after the traveller starts with empty pages that
 say why; the same account finds everything again and no other does. And a linked
 account owns its traveller (D-265). All data is invented."""
+import itertools
 import json
 import os
+import random
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -15,7 +18,7 @@ pytest.importorskip("fastapi")
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app import account_purge, archive, clock, expenses, households, integrations  # noqa: E402
+from app import account_purge, archive, authn, clock, expenses, households, integrations  # noqa: E402
 from app import models as m  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
@@ -455,6 +458,336 @@ def test_deleting_a_traveller_on_the_admin_page_deletes_what_was_entered(w):
     assert ident(w) is None and rows(w) == [0, 0, 0]
 
 
+def purge(w, n):
+    with SessionLocal() as s:
+        account_purge.purge(s, w.uid[n])
+        s.commit()
+
+
+@pytest.mark.parametrize("on_a_trip", [True, False])
+def test_deleting_the_account_linked_since_leaves_the_first_ones(w, on_a_trip):
+    """Ben, unlinked; Cam linked there, saves homes, says yes on a trip; Cam is deleted."""
+    trip = w.new_trip("ben", owner="ada") if on_a_trip else None
+    _link(w, "ben", "none")
+    _link(w, "cam", "none")
+    _link(w, "cam", w.tid["ben"])
+    save(w, "cam", "homes", HERS["homes"])
+    if trip:
+        w.say("cam", "yes", trip)
+    purge(w, "cam")
+    t = ident(w)
+    assert rows(w) == [0, 1, 1] and t.notes == "zz-ben-note" and t.owner_id is None
+    assert entered(w, "ada", "ben") == NONE
+    if trip:                                    # Cam's yes doesn't start to count Ben's words
+        assert w.answer("ben", trip) is None
+    _link(w, "ben", w.tid["ben"])
+    assert entered(w, "ben") == {**ALL, "homes": False}
+
+
+# The rule as a model, against the app: whose each part is, and what is in it.
+class _History:
+    """One traveller, some accounts that may be linked to it, and an admin."""
+
+    def __init__(self, w, names, trip):
+        self.w, self.names, self.log = w, names, []
+        with SessionLocal() as s:
+            t = m.TravelerIdentity(display_name=f"Ud history {w.tag}", kind="guest")
+            s.add(t)
+            s.flush()
+            self.tid = w.tid["history"] = t.id
+            if trip:
+                s.add(m.TripTraveler(trip_id=trip, traveler_id=t.id))
+            self.uid = {}
+            for n in names:
+                u = m.User(username=f"ud-{n}-{w.tag}-{t.id}", auth_source="local",
+                           email=f"ud-{n}-{w.tag}-{t.id}@example.test")
+                s.add(u)
+                s.flush()
+                self.uid[n] = w.uid[f"{n}{t.id}"] = u.id
+                w.web[n] = {"Cookie": f"{settings.auth_cookie_name}={authn.issue_web_token(u)}"}
+            s.commit()
+        self.trip, self.on, self.alive, self.exists = trip, None, set(names), True
+        self.mark, self.has = dict.fromkeys(PAGES), dict.fromkeys(PAGES)
+        self.owner = None
+
+    def ops(self):
+        out = [("save", p) for p in PAGES]
+        out += [("unlink", self.on)] if self.on else [("link", n) for n in sorted(self.alive)]
+        return out + [("delete", n) for n in sorted(self.alive)]
+
+    def do(self, op, arg):
+        self.log.append((op, arg))
+        if op == "save":
+            # A home is added to the ones there; deleting what was theirs comes first.
+            if arg == "homes":
+                with SessionLocal() as s:
+                    if self.mark[arg] == self.on:
+                        s.query(m.HomeProfile).filter_by(traveler_id=self.tid).delete()
+                        s.commit()
+            say = f"zz{len(self.log)}"
+            data = {"homes": {**HERS["homes"], "label": say}, "details": {"notes": say},
+                    "packing": {**HERS["packing"], "clothing": "smart"},
+                    "preferences": {"allergies": say}}[arg]
+            save(self.w, self.on or "ada", arg, data, None if self.on else "history")
+            self.mark[arg], self.has[arg] = self.on, "yes" if arg == "packing" else say
+        elif op == "link":
+            with SessionLocal() as s:
+                authn.link_traveller(s, s.get(m.User, self.uid[arg]), self.tid)
+                s.commit()
+            self.on, self.owner = arg, self.uid[arg]
+            self.mark = {p: v or arg for p, v in self.mark.items()}
+        elif op == "unlink":
+            with SessionLocal() as s:
+                authn.link_traveller(s, s.get(m.User, self.uid[arg]), None)
+                s.commit()
+            self.on = self.owner = None
+        else:
+            was = self.on == arg or arg in self.mark.values()
+            with SessionLocal() as s:
+                account_purge.purge(s, self.uid[arg])
+                s.commit()
+            self.alive.remove(arg)
+            left = self.on == arg
+            self.on = None if left else self.on
+            for p in PAGES:
+                if self.mark[p] == arg:
+                    self.mark[p], self.has[p] = self.on, None
+            if left:            # a bare name is the trip owner's guest; else the admins'
+                self.owner = (self.w.uid["ada"] if self.trip and not any(self.mark.values())
+                              else None)
+            self.exists = bool(not was or self.trip or self.on or any(self.mark.values())
+                               or any(self.has.values()))
+
+    def check(self):
+        with SessionLocal() as s:
+            t = s.get(m.TravelerIdentity, self.tid)
+            assert (t is not None) == self.exists, self.log
+            homes = [h.label for h in s.query(m.HomeProfile).filter_by(traveler_id=self.tid)]
+            pack = s.query(m.PackingProfile).filter_by(traveler_id=self.tid).count()
+            prefs = [p.values["food"]["allergies"] for p in
+                     s.query(m.DiscoveryProfile).filter_by(traveler_id=self.tid)]
+            one = lambda x: x[0] if x else None                          # noqa: E731
+            assert max(len(homes), pack, len(prefs)) <= 1, self.log
+            assert {"homes": one(homes), "packing": "yes" if pack else None,
+                    "preferences": one(prefs), "details": t and t.notes} == self.has, self.log
+            if t is not None:
+                assert {p: getattr(t, c) for p, c in who.PARTS.items()} == {
+                    p: self.uid.get(v) for p, v in self.mark.items()}, self.log
+                assert t.owner_id == self.owner, self.log
+
+
+def _histories(w):
+    """Every order for two accounts, one part saved; then long ones for three."""
+    kinds = [("link", 0), ("link", 1), ("unlink", None), ("save", "homes"),
+             ("delete", 0), ("delete", 1)]
+    for steps in itertools.product(kinds, repeat=5):
+        yield ("kim", "lee"), steps
+    for seed in range(40):
+        yield ("kim", "lee", "max"), random.Random(seed)
+
+
+@pytest.mark.parametrize("on_a_trip", [True, False])
+def test_every_order_of_link_unlink_save_and_delete(w, on_a_trip):
+    trip = w.new_trip(owner="ada") if on_a_trip else None
+    seen, tags = set(), 0
+    for names, steps in _histories(w):
+        rnd = steps if isinstance(steps, random.Random) else None
+        if rnd is None:
+            # Only sequences where every step can happen, and one of two mirror images.
+            on, alive, ok = None, {0, 1}, steps[0] == ("link", 0)
+            for op, a in steps:
+                ok = ok and {"link": on is None and a in alive, "unlink": on is not None,
+                             "save": True, "delete": a in alive}[op]
+                on = a if op == "link" else None if op == "unlink" or (
+                    op == "delete" and on == a) else on
+                alive = alive - {a} if op == "delete" else alive
+            if not ok or steps in seen:
+                continue
+            seen.add(steps)
+        h = _History(w, names, trip)
+        tags += 1
+        for i in range(12 if rnd else len(steps)):
+            if rnd:
+                op, arg = rnd.choice(h.ops())
+            else:
+                op, arg = steps[i]
+                arg = h.on if op == "unlink" else names[arg] if isinstance(arg, int) else arg
+            h.do(op, arg)
+            h.check()
+            if not h.exists:
+                break
+        with SessionLocal() as s:
+            for M in PROFILES:
+                s.query(M).filter_by(traveler_id=h.tid).delete()
+            s.query(m.TripTraveler).filter_by(traveler_id=h.tid).delete()
+            s.query(m.User).filter(m.User.id.in_(h.uid.values())).delete()
+            s.query(m.TravelerIdentity).filter_by(id=h.tid).delete()
+            s.commit()
+    assert tags > 100
+
+
+def test_a_link_made_while_the_account_is_deleted(w, monkeypatch):
+    """Ben's account goes, and his old traveller with it, just as Cam is linked there:
+    Cam gets the traveller or is refused, never one that isn't there."""
+    _link(w, "ben", "none")
+    _link(w, "cam", "none")
+    real, out, threads = who.with_login, [], []
+
+    def link():
+        try:
+            with SessionLocal() as s:
+                authn.link_traveller(s, s.get(m.User, w.uid["cam"]), w.tid["ben"])
+                s.commit()
+        except authn.TravellerTaken as ex:
+            out.append(ex)
+
+    def after_the_look(session, ids, *a):
+        found = real(session, ids, *a)
+        if not threads:
+            threads.append(threading.Thread(target=link))
+            threads[0].start()
+            threads[0].join(1)                  # it waits for the purge, or it is done
+        return found
+    monkeypatch.setattr(who, "with_login", after_the_look)
+    purge(w, "ben")
+    monkeypatch.setattr(who, "with_login", real)
+    assert threads, "the purge asks who is linked"
+    threads[0].join(30)
+    assert len(out) == 1 and ident(w) is None
+    with SessionLocal() as s:
+        assert s.get(m.User, w.uid["cam"]).traveler_id is None
+
+
+def test_a_link_under_way_when_the_account_is_deleted(w):
+    """The other order: the link comes first, and the deletion waits and sees it."""
+    _link(w, "ben", "none")
+    _link(w, "cam", "none")
+    with SessionLocal() as first:
+        authn.link_traveller(first, first.get(m.User, w.uid["cam"]), w.tid["ben"])
+        first.flush()
+        t = threading.Thread(target=purge, args=(w, "ben"))
+        t.start()
+        t.join(1)
+        first.commit()
+    t.join(30)
+    assert ident(w).owner_id == w.uid["cam"] and rows(w) == [0, 0, 0]
+
+
+@pytest.mark.parametrize("part", PAGES)
+def test_a_persons_own_save_that_arrives_after_they_were_unlinked(w, monkeypatch, part):
+    from app import acting
+    real, once = acting.hold_own, [1]
+
+    def late(session, user):
+        if once and user.id == w.uid["ben"]:
+            once.pop()
+            session.commit()
+            _link(w, "ben", "none")
+            save(w, "ada", part, HERS[part], "ben")
+        return real(session, user)
+    monkeypatch.setattr(acting, "hold_own", late)
+    r = w.client.post(PAGES[part], headers=w.web["ben"], data=BEN[part])
+    assert not once and (r.status_code == 404 or "wasn" in r.text or "not saved" in r.text)
+    assert entered(w, "ada", "ben") == NONE
+    assert getattr(ident(w), who.PARTS[part]) is None and "Another account" not in page(
+        w, "ada", part, "ben")
+
+
+@pytest.mark.parametrize("call", ["patch " + PP, "patch /api/v1/me/discovery-profile"])
+def test_so_does_one_from_the_app(w, monkeypatch, call):
+    from app import acting
+    real, once = acting.hold_own, [1]
+
+    def late(session, user):
+        if once:
+            once.pop()
+            session.commit()
+            _link(w, "ben", "none")
+        return real(session, user)
+    monkeypatch.setattr(acting, "hold_own", late)
+    verb, path = call.split()
+    body = {"packing_style": "minimalist"} if path == PP else {"notes": "zz-late"}
+    r = w.client.request(verb, path, headers=w.api["ben"], json=body)
+    assert not once and r.status_code == 404
+    _link(w, "ben", w.tid["ben"])
+    assert entered(w, "ben") == ALL and "zz-late" not in page(w, "ben", "preferences")
+
+
+@pytest.fixture
+def ben_is_self(w):
+    """Ben's is the server's own traveller, the only one."""
+    with SessionLocal() as s:
+        others = [x.id for x in s.query(m.TravelerIdentity).filter_by(kind="self")]
+        s.query(m.TravelerIdentity).filter_by(kind="self").update({"kind": "guest"})
+        s.get(m.TravelerIdentity, w.tid["ben"]).kind = "self"
+        s.commit()
+    yield
+    with SessionLocal() as s:
+        for M in PROFILES:
+            s.query(M).filter(M.traveler_id.is_(None)).delete()
+        t = s.get(m.TravelerIdentity, w.tid["ben"])
+        if t is not None:
+            t.kind = "guest"
+        s.query(m.TravelerIdentity).filter(m.TravelerIdentity.id.in_(others)).update(
+            {"kind": "self"}, synchronize_session=False)
+        s.commit()
+
+
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("part", PAGES)
+def test_saving_with_sign_in_off_leaves_whose_it_is(w, ben_is_self, monkeypatch, part, linked):
+    if not linked:
+        _link(w, "ben", "none")
+    monkeypatch.setattr(settings, "auth_required", False)
+    r = w.client.post(PAGES[part], data=HERS[part])
+    assert r.status_code in (200, 303)
+    monkeypatch.setattr(settings, "auth_required", True)
+    assert [getattr(ident(w), c) for c in MARKS] == [w.uid["ben"]] * 4
+    if not linked:
+        assert entered(w, "ada", "ben") == NONE and "zz-her" not in page(w, "ada", part, "ben")
+
+
+@pytest.mark.parametrize("unlinked", [True, False])
+def test_what_names_nobody_goes_with_the_servers_own_traveller(w, ben_is_self, unlinked):
+    """A home saved before there was such a traveller: shown as its, deleted as its."""
+    with SessionLocal() as s:
+        s.add(m.HomeProfile(kind="base", label="zz-ben-old", lat=1.0, lon=1.0, radius_km=50))
+        s.commit()
+    w.new_trip("ben", owner="ada")
+    assert "zz-ben-old" in page(w, "ben", "homes")
+    if unlinked:
+        _link(w, "ben", "none")
+        assert "zz-ben-old" not in page(w, "ada", "homes", "ben")
+    purge(w, "ben")
+    with SessionLocal() as s:
+        assert not s.query(m.HomeProfile).filter_by(label="zz-ben-old").count()
+
+
+def test_an_archive_holds_what_is_still_theirs(w):
+    def kept(n):
+        with SessionLocal() as s:
+            u = s.get(m.User, w.uid[n])
+            return (archive.traveller_section(s, u), archive.packing_section(s, u)["profile"],
+                    archive.discovery_section(s, u)["profile"])
+    before = kept("ben")
+    _link(w, "ben", "none")
+    who_, packing, prefs = kept("ben")
+    assert who_ == {"traveller": {**before[0]["traveller"], "name": None},
+                    "homes": before[0]["homes"]}
+    assert (packing, prefs) == before[1:]
+    # Not what someone else saved since, nor the name of whoever is linked there now.
+    save(w, "ada", "homes", HERS["homes"], "ben")
+    _link(w, "cam", "none")
+    _link(w, "cam", w.tid["ben"])
+    save(w, "cam", "details", {**HERS["details"], "display_name": w.name("camnow")})
+    who_, packing, prefs = kept("ben")
+    assert who_ == {"traveller": None, "homes": []} and (packing, prefs) == before[1:]
+    # Linked to another traveller, it is that one's.
+    _link(w, "ben", w.tid["gran"])
+    text = json.dumps(kept("ben"), default=str)
+    assert w.name("gran") in text and "zz-ben" not in text and "one_bag" not in text
+
+
 # ------------------------------------------------------------------ the upgrade
 def test_the_upgrade_marks_what_it_can_tell(tmp_path):
     db_url = f"sqlite:///{tmp_path / 'up.db'}"
@@ -479,19 +812,33 @@ def test_the_upgrade_marks_what_it_can_tell(tmp_path):
         "VALUES (1, 'Ud Linked', 'guest', 'v', 'u'), (2, 'Ud Before', 'guest', NULL, NULL), "
         "(3, 'Ud Pair', 'guest', 'v', NULL), (4, 'Ud Left', 'guest', NULL, 'u'), "
         "(5, 'Ud Linked', 'guest', 'u', NULL)")
+    run("INSERT INTO traveler_identities (id, display_name, kind) VALUES (6, 'Ud Me', 'self'), "
+        "(7, 'Ud Other me', 'self')")
+    run("INSERT INTO home_profiles (id, kind, label, radius_km, traveler_id) VALUES "
+        "(1, 'base', 'old', 50, NULL), (2, 'base', 'older', 50, NULL), (3, 'base', 'u', 50, 1)")
+    for table in ("packing_profiles", "discovery_profiles"):
+        run(f"INSERT INTO {table} (id, \"values\", created_at, updated_at) VALUES "
+            "('b', '{}', '2030-01-02', '2030-01-02'), ('a', '{}', '2030-01-01', '2030-01-01')")
     state = ("SELECT id, display_name, owner_id, details_user_id, homes_user_id, "
              "packing_user_id FROM traveler_identities ORDER BY id")
     after = [(1, "Ud Linked (2)", "u", "u", "u", "u"),
              (2, "Ud Before", None, None, None, None),      # nothing recorded whose it was
              (3, "Ud Pair", "v", None, None, None),
              (4, "Ud Left", None, "u", "u", "u"),
-             (5, "Ud Linked", "u", None, None, None)]
+             (5, "Ud Linked", "u", None, None, None),
+             (6, "Ud Me", None, None, None, None), (7, "Ud Other me", None, None, None, None)]
+
+    def named():
+        return [run(f"SELECT id, traveler_id FROM {t} ORDER BY id") for t in (
+            "home_profiles", "packing_profiles", "discovery_profiles")]
     alembic("upgrade", "0075")
     assert run(state) == after
+    assert named() == [[(1, 6), (2, 6), (3, 1)]] + [[("a", 6), ("b", None)]] * 2
     # Again, after someone saved over the homes that were left.
     run("UPDATE traveler_identities SET homes_user_id = NULL WHERE id = 4")
     alembic("stamp", "0068")
     alembic("upgrade", "0075")
     after[3] = (4, "Ud Left", None, "u", None, "u")
     assert run(state) == after
+    assert named() == [[(1, 6), (2, 6), (3, 1)]] + [[("a", 6), ("b", None)]] * 2
     db.dispose()

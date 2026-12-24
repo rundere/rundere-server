@@ -12,11 +12,17 @@ links), as `profile_user_id` already is for the discovery profile (D-289).
 - **A linked traveller becomes its account's own** (D-265), as 0062 did for those
   linked then: "Name (2)" where the account already has someone by that name.
 
+- **Homes from before 4.1 that name nobody** become the `self` traveller's (the first
+  by id), whose pages have always shown them. So do the oldest packing and discovery
+  profile that name nobody, where it has none of its own. Without a `self` traveller
+  they stay the server's.
+
 Safe to run again, and on a fresh database (the baseline is built from the
 current models, which already have these). Marks are filled in only when their
 column is added: a second time would take what someone else saved since.
 
-**A downgrade forgets whose it was.** What an unlinked account left is then shown
+**A downgrade forgets whose it was.** (The homes keep their traveller: 5.2 reads
+them the same.) What an unlinked account left is then shown
 to whoever looks after the traveller, and upgrading again can't tell.
 
 Revision ID: 0075
@@ -55,7 +61,26 @@ def upgrade() -> None:
                    .values(dict.fromkeys(added, account)))
         op.execute(people.update().where(people.c.id.notin_(linked))
                    .values(dict.fromkeys(added, people.c.profile_user_id)))
+    _name_the_unnamed()
     _own_themselves()
+
+
+def _name_the_unnamed() -> None:
+    bind = op.get_bind()
+    me = bind.execute(sa.text(
+        "SELECT min(id) FROM traveler_identities WHERE kind = 'self'")).scalar()
+    if me is None:
+        return
+    bind.execute(sa.text("UPDATE home_profiles SET traveler_id = :me "
+                         "WHERE traveler_id IS NULL"), {"me": me})
+    for table in ("packing_profiles", "discovery_profiles"):
+        if not bind.execute(sa.text(f"SELECT count(*) FROM {table} WHERE traveler_id = :me"),
+                            {"me": me}).scalar():
+            first = bind.execute(sa.text(f"SELECT id FROM {table} WHERE traveler_id IS NULL "
+                                         "ORDER BY created_at, id LIMIT 1")).scalar()
+            if first is not None:
+                bind.execute(sa.text(f"UPDATE {table} SET traveler_id = :me WHERE id = :id"),
+                             {"me": me, "id": first})
 
 
 def _own_themselves() -> None:

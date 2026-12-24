@@ -2961,9 +2961,7 @@ async def save_discovery_profile(request: Request,
     if trav is None and not owner:   # signed in, no traveller: nowhere to keep it
         return templates.TemplateResponse(request, "discovery_profile.html",
                                           _discovery_form_ctx(request, session))
-    account = acting.account
-    save_discovery_values(session, trav, values, owner=owner,
-                          account=None if account is who.ANYONE else account)
+    save_discovery_values(session, trav, values, account=acting.account)
     session.commit()
     return templates.TemplateResponse(request, "discovery_profile.html",
                                       _discovery_form_ctx(request, session, saved=True))
@@ -3006,16 +3004,16 @@ def discovery_values(*, dietary=(), allergies="", prefer_local=False, budget=0,
 
 
 def save_discovery_values(session: Session, traveler: TravelerIdentity | None,
-                          values: dict, *, account: str | None,
-                          owner: bool = False) -> DiscoveryProfile:
+                          values: dict, *, account) -> DiscoveryProfile:
     """Write ONE person's discovery profile (D-95). The caller has already
     decided whose it is: the web from `acting_for`, the API from the signed-in
     user's own traveller only (D-211). `account` is whose words these are: the
     signed-in person's id for their own, None for anyone entering it for someone
-    else (D-289). `owner` (auth off) is the web's alone. Doesn't commit."""
+    else (D-289), who.ANYONE with sign-in off, which is the web's alone. Doesn't
+    commit."""
     tid = traveler.id if traveler else None
-    who.start_over(session, traveler, who.ANYONE if owner else account, "preferences")
-    row = _stored_discovery_row(session, traveler, owner)
+    who.start_over(session, traveler, account, "preferences")
+    row = _stored_discovery_row(session, traveler, account is who.ANYONE)
     if row is None:
         row = DiscoveryProfile(traveler_id=tid, values=values)
         session.add(row)
