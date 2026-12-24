@@ -157,7 +157,7 @@ class FoodResolver:
         allergies = (food.get("allergies") or "").strip()
         budget = food.get("budget_ceiling") or 0
         lines = [f"City: {place.label}", "", "Traveller preferences:"]
-        lines.append(f"- Dietary: {', '.join(diet) if diet else 'no restrictions'} "
+        lines.append(f"- Dietary: {', '.join(diet) if diet else 'none saved'} "
                      "(every place must accommodate these)")
         lines.append(f"- Avoid cuisines: {', '.join(dislikes) if dislikes else 'none'}")
         if likes:
@@ -172,7 +172,10 @@ class FoodResolver:
         lines.append(f"- Budget ceiling: {_BUDGET_LABELS.get(budget, 'no limit')} "
                      "— do not recommend places above this tier")
         lines.append(f"- Allergies to flag (warn, do not exclude): "
-                     f"{allergies or 'none'}")
+                     f"{allergies or 'none saved'}")
+        # D-289: whoever saved nothing is unknown, not free of needs.
+        lines.append("- Others on the trip may have needs they haven't saved: never "
+                     "describe a place as safe or suitable for everyone")
         lines += ["", "Search results (your ONLY source of truth):"]
         for i, r in enumerate(results, 1):
             lines.append(f"[{i}] {r.title} — {r.url}")

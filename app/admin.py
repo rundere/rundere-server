@@ -162,6 +162,15 @@ def mount_admin(app, engine) -> None:
         }
 
         async def on_model_change(self, data, model, is_created, request):
+            # A placeholder is skipped everywhere (D-100): someone with a login
+            # would vanish from their trips' preferences unasked (D-289).
+            if data.get("generic") and not model.generic and not is_created:
+                from app.db import SessionLocal
+                from app.trips import who
+                with SessionLocal() as s:
+                    if who.with_login(s, [model.id]):
+                        raise ValueError(f"{model.display_name} has a login, so they can't be "
+                                         "a placeholder guest. Unlink their account first.")
             # D-265: a traveller belongs to whoever makes them, here the admin.
             if is_created and not model.owner_id:
                 from app import scope

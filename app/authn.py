@@ -475,6 +475,21 @@ def is_first_party(request) -> bool:
     return bool(request.cookies.get(settings.auth_cookie_name))
 
 
+def by_own_hand(request) -> bool:
+    """Is the person themself acting, in the browser or the app? False for a
+    connected assistant's token or a personal API token, which can't agree to
+    anything for them (D-289). Without a bearer token it is a browser: a session
+    cookie or the sign-in proxy (which `is_first_party` doesn't know)."""
+    if request.headers.get("authorization", "")[:7].lower() == "bearer ":
+        return is_first_party(request)
+    return True
+
+
+def own_hand(request: "Request") -> bool:
+    """`by_own_hand` as a FastAPI dependency."""
+    return by_own_hand(request)
+
+
 def first_party_user(request: "Request") -> "User":
     """FastAPI dependency: an authenticated user on a first-party credential
     (403 for connected apps and API tokens)."""
@@ -535,6 +550,9 @@ def create_user(session, username: str, password: str | None = None, *,
                 auth_source: str = "local", traveler_id: int | None = None,
                 external_subject: str | None = None,
                 sharing_prompt: bool = False) -> User:
+    """Raises TravellerTaken when `traveler_id` already has an account."""
+    if traveler_id is not None:
+        _claim_traveller(session, traveler_id)
     # Every new account starts private, whoever creates it (D-220).
     user = User(username=username.strip(), email=(email or "").strip() or None,
                 password_hash=hash_password(password) if password else None,
@@ -542,6 +560,11 @@ def create_user(session, username: str, password: str | None = None, *,
                 traveler_id=traveler_id, external_subject=external_subject,
                 sharing_prompt=sharing_prompt, share_with_admins=False)
     session.add(user)
+    if traveler_id is not None:
+        # D-289: a traveller who gets a login is asked on the trips they're on.
+        from app.trips import who
+        session.flush()                       # its id
+        who.login_added(session, traveler_id, user.id)
     session.commit()
     session.refresh(user)
     return user
@@ -601,6 +624,48 @@ class PlaceholderGuest(ValueError):
         super().__init__(
             f"{name} is a placeholder guest added from a trip. Untick Placeholder "
             "guest for them under Manage travellers, then link the account here.")
+
+
+class TravellerTaken(ValueError):
+    """The traveller already has an account (D-117), or is gone."""
+
+
+def _claim_traveller(session, traveler_id: int, user_id: str | None = None) -> None:
+    """Hold this traveller for an account until the caller commits, or raise
+    TravellerTaken. Accounts and travellers are one to one (D-117, D-250). The
+    write comes first and the look after it: a second link waits for the first
+    to commit (Postgres on the row, SQLite on its one writer), then sees it."""
+    if not session.query(TravelerIdentity).filter(TravelerIdentity.id == traveler_id).update(
+            {"kind": TravelerIdentity.kind}, synchronize_session=False):
+        raise TravellerTaken("That traveller no longer exists.")
+    q = session.query(User.username).filter(User.traveler_id == traveler_id)
+    if user_id is not None:
+        q = q.filter(User.id != user_id)
+    other = q.first()
+    if other is not None:
+        name = session.get(TravelerIdentity, traveler_id).display_name
+        raise TravellerTaken(f"{name} is already linked to {other[0]}. Unlink them first.")
+
+
+def link_traveller(session, user: User, traveler_id: int | None, *,
+                   only_unlinked: bool = False) -> None:
+    """Make an existing account this traveller, or nobody (None): the one way to
+    do it (create_user is the other, for a new account). Raises TravellerTaken
+    when another account has the traveller, and with `only_unlinked` when this
+    account got one meanwhile; then roll back. Linking it to the traveller it
+    already has changes nothing, so a pair from before 5.3 stays. Caller commits."""
+    from app.trips import who
+    # The account first, then the traveller: the purge takes them in that order.
+    session.query(User.id).filter(User.id == user.id).with_for_update().all()
+    session.refresh(user, ["traveler_id"])
+    if traveler_id is not None and traveler_id != user.traveler_id:
+        _claim_traveller(session, traveler_id, user.id)
+        session.refresh(user, ["traveler_id"])          # SQLite: now the only writer
+    before = user.traveler_id
+    if only_unlinked and before is not None:
+        raise TravellerTaken("This account is already linked to a traveller.")
+    user.traveler_id = traveler_id
+    who.relinked(session, user.id, before, traveler_id)                    # D-289
 
 
 def resolve_traveler(session, *, traveler_id: str | int | None,

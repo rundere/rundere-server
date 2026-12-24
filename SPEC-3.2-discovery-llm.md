@@ -110,7 +110,7 @@ time-series by design (you moved from DC to Toronto).
 `traveling_with` is no longer a profile field or a trip hint. It is **derived
 from the trip's TripTraveler roster**: if the trip has companions, the resolver
 reads each companion's own `DiscoveryProfile` for their constraints (mobility,
-dietary). No age fields, no birthdates, no per-trip overrides — each person is
+dietary), once a companion with a login has said yes (D-289). No age fields, no birthdates, no per-trip overrides — each person is
 responsible for keeping their own profile current (D-99).
 
 ### 1.6 Rules: system vs person (D-97)
@@ -851,7 +851,82 @@ The existing Administer → Travellers page gains:
   can't start a run, and the code would give them only their own profile.
   With nobody's profile on the roster, a run is exactly as before. On a
   two-person trip the other traveller's constraints can be worked out; that
-  is accepted (both are editors and can see the roster).
+  is accepted (both are editors and can see the roster). *Amended by D-289:
+  it is accepted only once that person has said yes.*
+- **D-289** — **On a trip, a person's preferences count only after they say yes
+  (owner, 2026-12-23; 5.3).** Amends D-251. It applies to everyone with a login,
+  whoever added them and however: by hand, by a booking, by the API or MCP.
+  - **Putting yourself on a trip is a yes:** creating it, or adding yourself. A
+    booking from your own inbox that puts you on it is one too. Being put on by
+    anyone else isn't. Being on it already isn't an answer, so adding yourself
+    again or filing another booking changes nothing.
+  - **An assistant adding you to a trip that exists isn't your yes.** No MCP tool
+    answers for the person, and otherwise one could undo a "no" by taking them off
+    and adding them again. Creating a trip by MCP is a yes, as anywhere. The same
+    holds for a connected app's token or a personal API token used on the API or
+    the web: answering is refused (403), and adding yourself with one, or logging
+    your booking with one onto a trip that exists, leaves you to be asked.
+  - **A traveller without a login counts at once,** as before: whoever looks after
+    them entered it. If they get a login, they are asked.
+  - **A "no" never becomes a yes without the person.** While the roster row holds a
+    "no", they are left out: also with their account unlinked, after someone else
+    saves the profile, and after an account is linked again, until that person
+    changes it. A row holding both answers counts as a no. Only leaving the trip or
+    deleting the account, which removes the profile too, ends it.
+  - **When an account and a traveller part.** The traveller remembers which account's
+    own words its discovery profile is (`profile_user_id`). Linking an account clears an
+    earlier yes, and makes the profile that account's unless it is another's already.
+    Unlinking keeps the profile: while nobody is linked, it counts only on trips where
+    the person had said yes, and the traveller is "Not included" on every other, new
+    ones too. Someone linked later is asked wherever there is no "no".
+  - **Only that account sees the values,** and sees them again if it is linked again. For
+    any other account, an admin's too, and for whoever looks after the traveller, the
+    page and the API start empty, say why (`notice` in the API and MCP) and say that
+    saving replaces them. Their Discover runs and archive leave the profile out as well.
+    Their yes on a trip shares only what they saved themself: until then nothing of the
+    profile is used, and if they are unlinked first, that yes is cleared, so it can't
+    start to count the other person's words.
+  - **Saving replaces it whole,** and the profile is then the saver's: their account's, or
+    nobody's when whoever looks after the traveller entered it. Deleting the account
+    removes the profile it kept, on a traveller it is no longer linked to as well; with
+    nobody else linked the answers go too. Closing an account changes nothing: it still
+    has a login.
+  - **On the upgrade** each linked traveller's profile becomes that account's. It can't
+    know about accounts unlinked earlier. Two accounts that already share a traveller
+    both keep seeing the one profile, which is marked as neither's.
+  - **On the upgrade,** everyone with a login who is already on a trip stays counted.
+  - **The question** is on Home and on the trip page, for that person only. Home
+    asks about trips still ahead; one that is over or cancelled asks on its own page.
+    Yes and no can both be changed on the trip page. Being taken off a trip and
+    added again asks again. A changed mind counts from the next look or run:
+    research someone has already run stays theirs as it is.
+  - **Until it is a yes,** the trip's editors see "Not included: <names>", with a
+    warning not to assume there are no allergies or other needs. No and no answer
+    look the same to them, and it says this for someone with no saved preferences
+    too, so it never reveals who has some. Viewers see none of it.
+  - **Always, whoever is on the trip,** the page, the food section of the trip's PDF, `trip_preferences` (never null for
+    an editor), the MCP instructions, the research kits that plan for people and the
+    Discover food prompt say that others may have saved nothing, and to ask everyone.
+    They name nobody with an empty profile, which would reveal who has a filled one,
+    and mention guests added by name only in general.
+  - **A person's own Discover run always uses their own preferences,** whatever
+    they answered, with those of the others who said yes.
+  - **Only the person can answer:** not the owner, a household manager or an admin.
+  - **One account per traveller** (D-117, D-250): a new link to a traveller who has
+    an account is refused, also when two are made at the same moment. Links made
+    earlier stay. An answer that arrives after its account was moved to another
+    traveller isn't stored. A traveller with a login can't
+    be turned into a placeholder guest.
+  - **With sign-in off** nobody is asked and nobody is listed as not included, also with
+    an account still linked. An earlier "no" still leaves that person out. When it is
+    turned on, the traveller who gets the first account is asked, as anyone who gets a
+    login is.
+  - **Where:** `trip_travelers.prefs_yes_at` and `prefs_no_at`, both empty until
+    answered, and `traveler_identities.profile_user_id` (a soft link).
+    `who.preference_split` decides who counts, for every reader. `trip_preferences`
+    gains `not_included`; `GET`/`PUT /api/v1/trips/{id}/my-preferences` is the caller's
+    own answer (capability `my_trip_preferences`). The archive holds the person's own
+    answers. A trip file or an import never carries one.
 
 ---
 

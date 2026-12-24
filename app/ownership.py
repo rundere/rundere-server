@@ -27,7 +27,8 @@ from dataclasses import dataclass
 # Column names that tie a row to a person. A column with one of these names
 # that a table's entry doesn't declare fails the registry test.
 PERSON_COLUMNS = frozenset({"owner_id", "user_id", "author_id", "actor_id", "created_by",
-                            "updated_by", "fetched_by", "requested_by", "traveler_id"})
+                            "updated_by", "fetched_by", "requested_by", "traveler_id",
+                            "profile_user_id"})
 
 USER, TRAVELLER = "user", "traveller"       # what a person-link column holds
 
@@ -141,14 +142,16 @@ _ENTRIES: tuple[Entry, ...] = (
                         "is cleared"),
 
     # ---------------------------------------------------------------- §1.3 traveller and profiles
-    Entry("traveler_identities", PROFILE, EXPORT_OWN, CONDITIONAL, _u("owner_id"),
+    Entry("traveler_identities", PROFILE, EXPORT_OWN, CONDITIONAL, _u("owner_id", "profile_user_id"),
           parent="users.traveler_id",
           export_note="the person's own row; companions appear in trip files as names only",
           deletion_note="kept as a guest name when a surviving trip still lists it, with "
                         "every other field cleared; otherwise deleted (SPEC-13 §3.5). "
                         "Guests the person owned (D-265) pass to the owner of the "
                         "earliest surviving trip that lists them, or are deleted when "
-                        "nothing lists them"),
+                        "nothing lists them. A discovery profile the person kept for a "
+                        "traveller they are no longer linked to goes too, and "
+                        "profile_user_id is cleared (D-289)"),
     Entry("home_profiles", PROFILE, EXPORT_OWN, DELETE, _t("traveler_id")),
     Entry("packing_profiles", PROFILE, EXPORT_OWN, DELETE, _t("traveler_id")),
     Entry("discovery_profiles", PROFILE, EXPORT_OWN, DELETE, _t("traveler_id")),
@@ -187,7 +190,10 @@ _ENTRIES: tuple[Entry, ...] = (
                         "without the link, until it expires: its owner must not learn that "
                         "there was an account"),
     Entry("trip_travelers", TRIP, EXPORT_NAMES, WITH_TRIP, _t("traveler_id"),
-          deletion_note="on a surviving trip the row stays, now a guest"),
+          export_note="and the person's own answer on whether their preferences count "
+                      "(D-289), never anyone else's",
+          deletion_note="on a surviving trip the row stays, now a guest, and their answer "
+                        "is cleared"),
     Entry("trip_activities", TRIP, EXPORT_TRIP, WITH_TRIP, parent="trips.id",
           export_note="owned: all; shared: only items logged from the person's own "
                       "captures (no author column)"),
