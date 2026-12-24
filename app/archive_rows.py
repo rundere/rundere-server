@@ -46,7 +46,7 @@ from app.trips import proposals, who
 from app.trips.types import TRIP_ACTIVITY_TYPES
 
 # A whole account: about ten times one with 300 trips and 10,000 items (SPEC-13
-# §7.7 has the sizes and times measured). One JSON file is in memory at a time, so
+# §7.7 has the sizes and times measured, D-295). One JSON file is in memory at a time, so
 # `max_json` and `max_values` bound that; MAX_JSON_TOTAL bounds the time.
 MAX_JSON_TOTAL = 256 * MB
 MAX_TRIPS, MAX_PERSONS, MAX_ALL_ITEMS = 3000, 2000, 100_000

@@ -69,7 +69,7 @@ rules.
 | `account_events` | Audit log of actions on an account | `user_id` (who it's about), `actor_id` (who did it) | The person's own log: action, time, and whether they or an admin did it | Kept without the person: `user_id` and `detail` cleared. Where they were the actor, `actor_id` cleared |
 | `ai_calls` | One row per AI call: feature, model, duration, outcome | `user_id` (nullable) | No. It holds no content, and it's gone after 90 days | Kept: `user_id` cleared. The row still ages out at 90 days |
 | `archive_exports` | One row per build of the person's archive (§2.5). The zip is at `<TX_EXPORT_DIR>/<user_id>/<id>.zip` | `user_id`, and the folder | No: bookkeeping for the archive itself | Deleted, with the person's export folder |
-| `origins` | Which row of another server a local row came from (SPEC-14 §6.1) | `user_id` | No: it means nothing on a third server | Deleted |
+| `origins` | Which row of another server a local row came from (SPEC-14 §6.1) | `user_id` | The person's own imports, as `origins` on the rows they made (§2.2). Never a linked copy's | Deleted |
 | `households` | A household: its name (SPEC-16, D-280) | Through `household_members` | The name of the person's own household | Stays for the others. Closed when nobody is left who can manage it (SPEC-16 §6) |
 | `household_members` | Which household an account is in, and its role | `user_id` (primary key) | Their own role, never who else is in it | Deleted. If they were the last manager, the longest-standing member becomes one |
 | `household_invites` | Invitations, waiting up to 7 days | `created_by`, `user_id` (the account it matched) | No | The ones they sent are cancelled and pass to another manager of that household without the text typed, so a "no" still counts, or are deleted when it has none. One sent to them loses its `user_id` but stays until it expires, as `trip_share_requests` do |
@@ -253,8 +253,15 @@ documents/<sha256>.<pdf|ics|eml>
   server id, so links inside the archive (a journal entry's `trip_id`, a
   filing's `place_id`) resolve within it. An importer issues new ids and
   rewrites those links.
+- **`origins`** (missing before 5.3) is on every row an import can recognise: the
+  person themself, a trip they own and its items, travellers, people, places, lists, journal
+  entries, captures, files, and packing inventory, templates and bags. It lists where the
+  row was before it was imported here, as `server_id` and `id`, 50 at most, so it can be
+  recognised on a server it left (§7.4). An empty `server_id` is an archive from before 5.3.
+  A person's `id` is a hash of their name. It holds only what this person's own imports
+  recorded. It is empty on a trip shared with them, and a trip file (§7.6) never has it.
 - **Other people are names.** Each trip file has its own `travellers` list of
-  `{ref, name, is_me, person, on_trip}`; expenses, shares and "who it's for" point at
+  `{ref, name, is_me, person, on_trip, origins}`; expenses, shares and "who it's for" point at
   a `ref`. `person` (`p1`, `p2`…) is the same for one person in every file of the
   archive, `people.json` included, so an import can tell two people with one name
   apart. It is numbered per archive and says nothing outside it. `on_trip` is false
@@ -889,6 +896,20 @@ linked trips and households (owner, 2026-12-23): the trip file (§7.6) and impor
   download and someone else can import as a trip of their own. It is a copy. It isn't
   kept up to date (SPEC-14 is).
 
+- **D-295 — What an import keeps, asks and recognises.**
+  1. The person's own **no** to sharing preferences on a trip comes along. A yes never does,
+     theirs or anyone's (D-289).
+  2. A value about them that is **empty here** starts as the archive's. One that is filled in
+     starts as theirs, and so does the theme, because a stored theme can't say whether it was chosen.
+  3. **Captures** come back needing review, with the reason "came with your archive", and never
+     approved or pending.
+  4. The **limits** in §7.7.
+  5. The **summary** is kept for up to 30 days in the person's export folder.
+  6. A **file deleted before the export** is not made again.
+  7. **What moved away and comes back is recognised**, through any number of servers (§7.4). It
+     stays as it is here. The version that was changed elsewhere is offered as a second copy, for
+     trips and journal entries, and never replaces anything.
+
 Exporting is never limited by a plan or a limit. A read-only account can still do it
 (SPEC-15 §4).
 
@@ -967,16 +988,30 @@ How it is built:
   random uuid and the row is theirs. That holds for the archive of this very account, and for one from
   before 5.3. People have no id in an archive, so a name that is unique in it stands for one. Two of one
   name come over once, as two people. A later trip that names one of them gets a new person, unless
-  the importer ticks who it is.
-- **"Deleted here"** is what the preview says of a trip when `origins` knows it and it is gone, or when
-  the file says it is from this server and it isn't theirs. The second is also what someone else's
-  archive gets, and an id that belongs to another person here gets the same answer as one nobody has.
+  the importer ticks who it is. The preview says so beside the name.
+- **"It was here and isn't any more"** is what the preview says of a trip when `origins` knows it and it is
+  gone, or when the file says it is or was on this server and it isn't theirs. The second is also what
+  someone else's archive gets, and an id that belongs to another person here gets the same answer as
+  one nobody has. An account that is younger than every trip said to be from here never had them: that
+  is someone who deleted their account and starts again, and everything is offered as new.
 - **`server_id` and ids are claims.** They choose what is skipped, never which row is written to.
 - **Left out for now, attached later.** When a trip comes in a later import, the journal entries,
   files and captures that came before it get their link to it, if that is still empty.
-- **One hop.** An archive made here from imported trips and loaded back into the server they first came
-  from is a new archive there, and its trips come in a second time. The preview lists them before
-  anything is added.
+- **There and back** (D-295). A row also carries its `origins`, and each is looked up like its own id.
+  What an import makes remembers all of them, so home, hosted, home adds nothing, and nor does
+  a way round through a third server. They are claims too: looked up among the importer's own rows
+  and nowhere else. A made-up one can at worst make a trip of their own count as already here, which the
+  preview shows by the name it has here.
+- **Changed there in the meantime.** What is here stays as it is, and the preview says so. For each trip
+  that is already here it offers the archive's version as a second copy, and one for all the journal
+  entries whose date, text or values differ. Neither is ticked to begin with. While they have that
+  copy, it isn't offered again. It is a trip or an entry of its own: journal entries, files and places
+  stay with the first, and a later export doesn't say where the copy came from. Places, files,
+  captures, lists and packing have no second copy, and costs go with their trip.
+- **People who come back.** Someone whose name says they came from here is offered as the same person, ticked.
+  Their details here are kept, also where they were emptied. One who isn't among their people any more
+  isn't added again unless a chosen trip names them. Someone renamed here since isn't recognised,
+  and the preview shows them as new.
 
 ### 7.5 Moving, in either direction
 
@@ -988,13 +1023,11 @@ How it is built:
 4. Delete the old account when ready (D-242). Import never does this.
 
 **A family** moves one adult at a time. Whoever owns the shared trips goes first. As each
-person arrives, the owner connects their name on the imported trips to the new account,
-with that person's agreement (D-250). Until then linked trips (SPEC-14) keep both servers
-on the same plans.
-
-As built, connecting a name is what it always was, with no second way: the person asks under Account
-to be that name, and an admin agrees (D-250), or the household's manager for someone in one (SPEC-16
-§6). An imported person is like any other here. The import's summary and `docs/howto.md` say so.
+person arrives, they ask under Account to be the name they have on the imported trips. An admin
+approves that (D-250), or the household's manager for someone in the household. After a manager's
+approval the owner of any trip outside the household still lets them in, as SPEC-16 §6 says. Until
+then linked trips (SPEC-14) keep both servers on the same plans. An imported person is like any
+other here, and there is no second way to connect one. The import's summary and `docs/howto.md` say so.
 
 **Server to server without a file** can come later with the same format. The file stays,
 because it works when one server is gone.
@@ -1147,3 +1180,4 @@ database backup does that job for the same version, and it needs its own decisio
   to the web page. (built in wave 9b; §3 amended 2026-11-14)
 - **D-275 — Import an archive.** Proposed 2026-12-22, §7.1. Built for 5.3.
 - **D-276 — The trip file.** Proposed 2026-12-22, §7.6. Built for 5.3.
+- **D-295 — What an import keeps, asks and recognises.** 2026-12-24, §7.1. Built for 5.3.

@@ -369,7 +369,7 @@ def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
             # so ask. Once it all came over, an empty one was emptied here.
             if not b or a == b and key in (*_TRAVELLER, "look"):
                 continue
-            empty = not a                # never the theme: a default looks like a choice
+            empty = not a                # never the theme, whose default looks chosen (D-295)
             values.append({"key": key, "label": label, "mine": a, "theirs": b, "has": not empty,
                            "use": empty and not came})
     people = [{**p, "local": m.local is not None, "known": m.row and m.row.display_name,
@@ -970,7 +970,7 @@ class Import:
         off = documents_svc.status(self.s)[1]
         self.s.commit()
         for d in doc:
-            if d["path"] is None:                        # deleted there too, or missing
+            if d["path"] is None:                        # deleted there too, or missing (D-295)
                 if self.maps.get("document", d["id"]) is None:
                     self._count("document", "removed")
                 continue

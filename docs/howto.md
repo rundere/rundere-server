@@ -184,8 +184,10 @@ Good to know:
   the archive again to get them.
 - If the archive is too large to upload, whoever runs the server can raise `TX_IMPORT_MAX_MB`, and the
   limit of a reverse proxy in front of it.
-- Going back later? Export from the new server and import on the old one. Trips that first came from the
-  old server aren't recognised there and would be added a second time, so untick those you still have.
+- Going back later? Export from the new server and import on the old one. Run·dere recognises what
+  first came from there, also after a stop at a third server, and adds only what is new.
+- What is already here stays as it is, even if you changed it on the other server. The preview
+  can bring the other version of a trip or journal entry too, as a second copy.
 
 **A family** moves one adult at a time, starting with whoever owns the shared trips. When the next
 person gets an account, they enter their name exactly as it is on those trips and ask to be that person.

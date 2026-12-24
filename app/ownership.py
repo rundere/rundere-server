@@ -114,9 +114,9 @@ _ENTRIES: tuple[Entry, ...] = (
     Entry("archive_exports", ACCOUNT, EXPORT_NO, DELETE, _u("user_id"),
           export_note="build bookkeeping for the archive itself (SPEC-13 §2.5)",
           deletion_note="with the person's export folder"),
-    Entry("origins", ACCOUNT, EXPORT_NO, DELETE, _u("user_id"),
-          export_note="which rows came from another server (SPEC-14 §6.1); means nothing "
-                      "on a third one"),
+    Entry("origins", ACCOUNT, EXPORT_OWN, DELETE, _u("user_id"),
+          export_note="where the person's own imports came from, on the rows they made, so "
+                      "the server they left knows them again (D-295); never a linked copy's"),
     Entry("households", ACCOUNT, EXPORT_OWN, CONDITIONAL,
           parent="household_members.household_id",
           export_note="the name of the person's own household (D-280)",

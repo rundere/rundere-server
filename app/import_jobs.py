@@ -37,7 +37,7 @@ from app.models import (TripActivity, TripBudgetItem, TripExpense, TripExpenseCo
 log = logging.getLogger("rundere.import")
 
 KIND = "account"
-KEEP_SECONDS = 30 * 24 * 60 * 60
+KEEP_SECONDS = 30 * 24 * 60 * 60          # D-295
 RUNNING, STOPPED, DONE = "running", "stopped", "done"
 _FILE = "import-run.json"
 
