@@ -2706,7 +2706,7 @@ def save_travel_profile(request: Request, nationality: str = Form(""),
     if trav is None:
         return templates.TemplateResponse(request, "travel_profile.html",
             {"request": request, "trav": None, "no_traveller": True, "acting": acting,
-             "currencies": _currency_options(), "zones": _zones(),
+             "details": who.details(None, None), "currencies": _currency_options(), "zones": _zones(),
          "countries": _country_options(), "saved": False})
     who.start_over(session, trav, acting.account, "details")
     nat = (nationality or "").strip().upper()

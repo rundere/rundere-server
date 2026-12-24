@@ -203,14 +203,19 @@ def test_every_other_reader(w, monkeypatch):
                                archive.discovery_section(s, u)], default=str)
             return {
                 "homes": bool(load_homes_for_user(s, u.id)),
-                "packing": profile_ready(s, tid, owner=False, account=u.id)
-                or load_profile(s, tid, owner=False, account=u.id)["packing_style"] == "one_bag",
+                "answered": profile_ready(s, tid, owner=False, account=u.id),
+                "packing": load_profile(s, tid, owner=False,
+                                        account=u.id)["packing_style"] == "one_bag",
                 "clock": str(clock.zone_for(s, u)) == "Asia/Tokyo",
                 "currency": expenses.own_currency(s, u) == "CAD",
                 "airtrail": integrations._traveller_airtrail_id(s, u) is not None,
                 "me": "CAD" in w.client.get("/api/v1/auth/me", headers=w.api[n]).text,
-                "run": any("CA" == r["nationality"] or r["home_profiles"] for r in runs),
-                "archive": any(x in kept for x in ("zz-ben", "Zz Benjamin", "one_bag", "CAD"))}
+                "run": any(r["nationality"] == "CA" for r in runs),
+                "run homes": any(r["home_profiles"] for r in runs),
+                "run currency": any("CAD" in r["base_currencies"] for r in runs),
+                **{f"archive {x}": x in kept for x in (
+                    "zz-ben-house", "zz-ben-note", "Zz Benjamin", "zz-ben-nut", "one_bag",
+                    "CAD")}}
     mine = used("ben")
     assert all(mine.values()), mine                         # the test reads every place
     nat = 'title="Nationality">CA<'
@@ -226,6 +231,20 @@ def test_every_other_reader(w, monkeypatch):
     _link(w, "cam", w.tid["ben"])
     theirs = used("cam")
     assert not any(theirs.values()), theirs
+
+
+def test_picking_bags_still_knows_a_linked_persons_one_bag_rule(w):
+    from planning.runner import reassign_bags
+    trip = w.new_trip(owner="ben")
+    with SessionLocal() as s:
+        plan = m.PackingPlan(trip_id=trip, user_id=w.uid["ben"])
+        line = m.PackingItem(trip_id=trip, user_id=w.uid["ben"], item_key="zz:thing",
+                             label="Zz thing", category="clothing", bag="checked")
+        s.add_all([plan, line])
+        s.flush()
+        reassign_bags(s, plan, w.uid["ben"], w.tid["ben"])
+        assert line.bag == "carry_on"
+        s.rollback()
 
 
 def test_the_servers_own_traveller(w, monkeypatch):
@@ -342,6 +361,44 @@ def test_a_traveller_linked_before_the_upgrade_goes_to_its_account(w):
         account_purge.purge(s, w.uid["ana"])
         s.commit()
     assert ident(w).owner_id == w.uid["ben"] and entered(w, "ben") == ALL
+
+
+def test_what_waits_for_an_account_outlives_the_travellers_owner(w):
+    """An owner can still be recorded there from before 5.3."""
+    _link(w, "ben", "none")
+    save(w, "ada", "homes", HERS["homes"], "ben")
+    with SessionLocal() as s:
+        s.get(m.TravelerIdentity, w.tid["ben"]).owner_id = w.uid["ana"]
+        s.commit()
+        account_purge.purge(s, w.uid["ana"])
+        s.commit()
+    assert ident(w).owner_id is None and rows(w) == [0, 1, 1]
+    _link(w, "ben", w.tid["ben"])
+    assert entered(w, "ben") == {**ALL, "homes": False}
+
+
+def test_a_households_manager_starts_empty_too(w):
+    with SessionLocal() as s:
+        home = m.Household(name=f"Ud {w.tag}")
+        s.add(home)
+        s.flush()
+        s.add(m.HouseholdMember(household_id=home.id, user_id=w.uid["ana"], role="manager"))
+        hid = home.id
+        s.commit()
+    try:
+        _link(w, "ben", "none")
+        with SessionLocal() as s:
+            t = s.get(m.TravelerIdentity, w.tid["ben"])
+            t.owner_id, t.household_id = w.uid["ana"], hid
+            s.commit()
+        assert entered(w, "ana", "ben") == NONE
+        assert all("Another account kept the" in page(w, "ana", p, "ben") for p in PAGES)
+    finally:
+        with SessionLocal() as s:
+            s.get(m.TravelerIdentity, w.tid["ben"]).household_id = None
+            s.query(m.HouseholdMember).filter_by(household_id=hid).delete()
+            s.query(m.Household).filter_by(id=hid).delete()
+            s.commit()
 
 
 @pytest.mark.parametrize("on_a_trip", [True, False])

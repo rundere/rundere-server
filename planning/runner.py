@@ -236,8 +236,8 @@ def reassign_bags(session: Session, plan: PackingPlan, user_id: str | None,
     The caller commits."""
     picked = picked_bags(session, plan, user_id)
     items = catalog.items(session)
-    one_bag = load_profile(session, traveler_id,
-                           owner=user_id is None).get("packing_style") == "one_bag"
+    one_bag = load_profile(session, traveler_id, owner=user_id is None,
+                           account=user_id).get("packing_style") == "one_bag"
     rows = (session.query(PackingItem)
             .filter(PackingItem.trip_id == plan.trip_id, PackingItem.user_id == user_id,
                     PackingItem.status == "draft", PackingItem.edited.is_(False)).all())

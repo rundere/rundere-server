@@ -521,6 +521,18 @@ def _owned_travellers(session: Session, uid: str, res: Result) -> None:
         if linked:                       # never a trip owner's: they are their own (D-265)
             households.give(session, row, linked[0])
             continue
+        waits = {p for p, c in who.PARTS.items() if getattr(row, c) is not None}
+        if waits:
+            # Another account's, unlinked since, which finds it again when it is
+            # linked (D-294): only what the leaver entered goes. The admins' now.
+            row.owner_id = None
+            for part, model in (("homes", HomeProfile), ("packing", PackingProfile),
+                                ("preferences", DiscoveryProfile)):
+                if part not in waits:
+                    _delete(session, res, model, model.traveler_id == row.id)
+            if "details" not in waits:
+                who.clear_details(row)
+            continue
         if _referenced(session, row.id):
             heir = (session.query(Trip.owner_id).join(
                         TripTraveler, TripTraveler.trip_id == Trip.id)
