@@ -7,16 +7,18 @@ import secrets
 import socket
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import event
 
 from test_trip_links import API, NEVER, SECRET, _fill, client, w   # noqa: F401 - `w` is a fixture
 
 from app import link_edits, link_payload, link_routes, models as m, trip_links
 from app.auth import RateLimiter
 from app.config import settings
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 
 PATH = "/link/v1/trip/edits"
 NOW = datetime.now(timezone.utc)
@@ -330,8 +332,107 @@ def test_two_changes_to_one_version_and_one_request_sent_twice_at_once(w, ed):  
         body = {"id": secrets.token_urlsafe(24), "action": "add",
                 "item": {"type": "dining", "values": DINNER}}
         before = _count(w)
-        assert {r.status_code for r in _at_once(*[lambda: ed.raw(body)] * 3)} == {200}
+        assert {r.status_code for r in _at_once(*[lambda: ed.raw(body)] * 2)} == {200}
         assert _count(w) == before + 1
+
+
+@contextmanager
+def _connections():
+    """How many database connections were out at one time."""
+    out, most, now = set(), [0], threading.Lock()
+
+    def taken(_, record, __):
+        with now:
+            out.add(id(record))
+            most[0] = max(most[0], len(out))
+
+    def back(_, record):
+        with now:
+            out.discard(id(record))
+    event.listen(engine, "checkout", taken)
+    event.listen(engine, "checkin", back)
+    try:
+        yield most
+    finally:
+        event.remove(engine, "checkout", taken)
+        event.remove(engine, "checkin", back)
+
+
+def test_a_request_never_waits_for_a_second_connection(w, ed):   # noqa: F811
+    """Forty of them that do take the whole pool, and then wait for each other."""
+    ref = w.item("dining", DINNER)
+    version = ed.item(ref)["version"]
+    url = client.post(f"{API}/trips/{w.trip}/links", headers=w.heads["ana"],
+                      json={"role": "viewer", "name": "Ben"}).json()["url"]
+    code = url.split("#")[1]
+    for what, call in {
+            "read": lambda: client.get("/link/v1/trip", headers=ed.head),
+            "change": lambda: ed.send("change", ref, version, item={"values": {"name": "B"}}),
+            "stale": lambda: ed.send("change", ref, version, item={"values": {"name": "C"}}),
+            "preview": lambda: client.post("/link/v1/preview", json={"code": code}),
+            "join": lambda: client.post("/link/v1/join", json={
+                "code": code, "credential": secrets.token_urlsafe(32), "server_id": "x"})}.items():
+        with _connections() as most:
+            assert call().status_code == (409 if what == "stale" else 200), what
+        assert most[0] == 1, what
+
+
+def test_a_link_has_two_changes_in_hand_at_most(w, ed, monkeypatch):   # noqa: F811
+    other, inside, go = Editor(w, traveler_id=None, name="Gran"), threading.Semaphore(0), \
+        threading.Event()
+    was = link_edits.apply
+
+    def slow(*a):
+        inside.release()
+        assert go.wait(20)
+        return was(*a)
+    monkeypatch.setattr(link_edits, "apply", slow)
+    got = []
+    first = [threading.Thread(target=lambda: got.append(ed.add().status_code)) for _ in range(2)]
+    [t.start() for t in first]
+    assert all(inside.acquire(timeout=20) for _ in first)
+    r = ed.add()
+    assert (r.status_code, r.headers["retry-after"]) == (429, "5") and not go.is_set()
+    go.set()
+    assert other.add().status_code == 200                     # another link's places are its own
+    [t.join() for t in first]
+    assert got == [200, 200] and ed.add().status_code == 200 and not link_routes._editing
+
+
+def test_the_owner_and_a_change_never_wait_for_each_other(w, ed, monkeypatch):   # noqa: F811
+    """On Postgres: both take the trip, the link, the item and its tags in that order."""
+    ana, mums = w.heads["ana"], w.people["mum"]
+    for n in range(8):
+        refs = [w.item("dining", {**DINNER, "name": f"{n}{k}"}) for k in range(3)]
+        with SessionLocal() as s:
+            guest = m.TravelerIdentity(display_name=f"G{n} {w.tag}", kind="guest",
+                                       owner_id=w.ids["ana"])
+            s.add(guest)
+            s.flush()
+            s.add(m.TripTraveler(trip_id=w.trip, traveler_id=guest.id))
+            s.add_all([m.TripActivityTraveler(activity_id=r, traveler_id=t)
+                       for r in refs for t in (guest.id, mums)])
+            s.commit()
+            gone = guest.id
+        e = Editor(w, traveler_id=gone)
+        doc = e.doc()
+        version = {i["ref"]: i["version"] for i in doc["timeline"]}
+        me = [next(p["ref"] for p in doc["people"] if p["name"].startswith("Ana"))]
+        at = f"{API}/trips/{w.trip}"
+
+        def change(ref, e=e, version=version, me=me):
+            return lambda: e.send("change", ref, version[ref], item={"for": me}).status_code
+        # One at a time, so that the item's own order is tried and not only the trip's.
+        a, b = _at_once(change(refs[0]), lambda: client.delete(
+            f"{at}/activities/{refs[0]}", headers=ana).status_code)
+        assert a in (200, 409) and b == 204
+        a, b = _at_once(change(refs[1]), lambda: client.patch(
+            f"{at}/activities/{refs[1]}", headers=ana, json={"traveler_ids": [mums]}).status_code)
+        assert a in (200, 409) and b == 200
+        a, b = _at_once(change(refs[2]), lambda: client.delete(
+            f"{at}/travelers/{gone}", headers=ana).status_code)
+        assert a in (200, 410) and b == 204, (a, b)
+
 
 
 def _just_before(monkeypatch, fn, do):

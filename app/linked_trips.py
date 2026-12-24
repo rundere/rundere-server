@@ -641,7 +641,7 @@ def parse(typed: str) -> tuple[str, str]:
 def _check_host(session: Session, user_id: str, server_id: str, host_url: str) -> None:
     """A server says its own id, so it could say another's. One this person already has
     trips from is known by its address too."""
-    if server_id == server_identity.server_id():
+    if server_id == server_identity.server_id(session):
         raise Refused(OWN_SERVER)
     known = session.query(LinkedTrip.host_url).filter(
         LinkedTrip.user_id == user_id, LinkedTrip.host_server_id == server_id,

@@ -35,7 +35,7 @@ from pathlib import Path
 import jsonschema
 from sqlalchemy.orm import Session
 
-from app import archive_read, link_client, link_payload, scope, trip_links
+from app import archive_read, link_client, link_payload, scope, server_identity, trip_links
 from app.models import TripActivity, TripLink, TripLinkEdit, TripTraveler
 from app.trip_outgoing import FIELDS, OTHER_LINK, TEXT_MAX, TIMES, _HTTP, year_ok
 from app.trips import geo as geo_svc
@@ -258,8 +258,8 @@ def _limits(session: Session, link, trip, action: str) -> None:
         raise Refused(FULL)
 
 
-def _read_as(session: Session, link, trip) -> tuple[dict, bytes, str]:
-    doc = link_payload.document(session, link, trip, editing=True)
+def _read_as(session: Session, link, trip, server_id: str) -> tuple[dict, bytes, str]:
+    doc = link_payload.document(session, link, trip, server_id=server_id, editing=True)
     return doc, *link_payload.encode(doc)
 
 
@@ -268,6 +268,7 @@ def apply(session: Session, link_id: str, body: dict) -> tuple[str, bytes, str]:
     exception the caller rolls back."""
     trip_id = session.query(TripLink.trip_id).filter(TripLink.id == link_id).scalar()
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    server_id = server_identity.server_id(session)
     session.rollback()                   # what is read from here on is read under the locks
     if not trip_links.lock(session, trip_id) or not session.query(TripLink).filter(
             TripLink.id == link_id, TripLink.ended_at.is_(None), TripLink.trip_id == trip_id
@@ -284,7 +285,7 @@ def apply(session: Session, link_id: str, body: dict) -> tuple[str, bytes, str]:
     # has to be what is written to.
     a = session.query(TripActivity).filter_by(id=body["ref"], trip_id=trip_id).populate_existing(
         ).with_for_update().one_or_none() if body["action"] != "add" else None
-    doc, data, etag = _read_as(session, link, trip)
+    doc, data, etag = _read_as(session, link, trip, server_id)
     known = session.query(TripLinkEdit).filter_by(link_id=link_id,
                                                   request_id=body["id"]).one_or_none()
     if known is not None:                # the answer to the first one was lost
@@ -312,7 +313,7 @@ def apply(session: Session, link_id: str, body: dict) -> tuple[str, bytes, str]:
     session.flush()
     ref = a.id
     try:
-        doc, data, etag = _read_as(session, link, trip)
+        doc, data, etag = _read_as(session, link, trip, server_id)
     except link_payload.TooLarge:
         raise Refused(FULL) from None
     if len(data) > max(MAX_BYTES, size):

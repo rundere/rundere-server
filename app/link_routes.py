@@ -29,6 +29,9 @@ import asyncio
 import json
 import logging
 import re
+import threading
+from collections import Counter
+from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -56,6 +59,9 @@ bad_credential_limiter = RateLimiter(30, 10 * 60)
 link_limiter = RateLimiter(120, 60 * 60)
 # Changes have their own, so that a busy evening of planning doesn't stop the refreshes.
 edit_limiter = RateLimiter(240, 60 * 60)
+AT_ONCE = 2                              # changes of one link in hand, in this process
+_editing: Counter[str] = Counter()
+_editing_lock = threading.Lock()
 
 
 async def guard(request: Request, call_next):
@@ -80,8 +86,8 @@ def _fail(status: int, detail: str, **headers) -> HTTPException:
     return HTTPException(status, detail, headers=headers)
 
 
-def _slow_down() -> HTTPException:
-    return _fail(429, "too many requests, try again later", **{"Retry-After": "600"})
+def _slow_down(seconds: int = 600) -> HTTPException:
+    return _fail(429, "too many requests, try again later", **{"Retry-After": str(seconds)})
 
 
 def _gone() -> HTTPException:
@@ -156,8 +162,8 @@ def _plain(value) -> str | None:
     return text[:trip_links.NAME_MAX].strip() or None
 
 
-def _invitation(link, trip) -> dict:
-    return {"version": link_payload.VERSION, "server_id": server_identity.server_id(),
+def _invitation(session: Session, link, trip) -> dict:
+    return {"version": link_payload.VERSION, "server_id": server_identity.server_id(session),
             "role": link.role, "details": bool(link.details), "trip": link_payload.header(trip)}
 
 
@@ -167,7 +173,7 @@ def preview(request: Request, body: dict = Depends(_body), session: Session = De
     if found is None:
         raise _no_invitation(request)
     link, trip = found
-    return JSONResponse({**_invitation(link, trip),
+    return JSONResponse({**_invitation(session, link, trip),
                          "invited_by": trip_links.inviter(session, trip, link)})
 
 
@@ -193,7 +199,7 @@ def join(request: Request, body: dict = Depends(_body), session: Session = Depen
         raise _fail(503, "try again shortly", **{"Retry-After": "5"}) from None
     if found is None:
         raise _no_invitation(request)
-    return JSONResponse(_invitation(*found))
+    return JSONResponse(_invitation(session, *found))
 
 
 # --------------------------------------------------------------------------- credentials
@@ -232,6 +238,25 @@ async def _change(request: Request) -> bytes:
     return await _raw(request, link_edits.MAX_BODY)
 
 
+@contextmanager
+def _in_hand(link_id: str):
+    """One of a link's two places. A change waits for the trip with a database connection
+    in its hand, so a link that sends fifty at once would keep everyone else from theirs.
+    A guest's server sends one at a time (§9); the second place is for the same one sent
+    again after its answer was lost."""
+    with _editing_lock:
+        if _editing[link_id] >= AT_ONCE:
+            raise _slow_down(5)
+        _editing[link_id] += 1
+    try:
+        yield
+    finally:
+        with _editing_lock:
+            _editing[link_id] -= 1
+            if not _editing[link_id]:
+                del _editing[link_id]
+
+
 def _same(header: str, etag: str) -> bool:
     """If-None-Match. A proxy that compresses marks the tag as weak."""
     return any(t.strip().removeprefix("W/") == etag for t in header.split(","))
@@ -250,8 +275,9 @@ def trip(request: Request, link=Depends(_link), session: Session = Depends(get_s
     # Said by a guest's server that can edit (§9). One that can't gets what it always got.
     asked = link_payload.EDITING in request.headers.get(link_payload.ACCEPTS, "").split(",")
     try:
-        doc = link_payload.document(session, link, found, editing=asked
-                                    and link_edits.may_edit(session, link, found))
+        doc = link_payload.document(session, link, found,
+                                    server_id=server_identity.server_id(session),
+                                    editing=asked and link_edits.may_edit(session, link, found))
         data, etag = link_payload.encode(doc)
         fresh = _same(request.headers.get("if-none-match", ""), etag)
         if not fresh:
@@ -283,7 +309,9 @@ def _answer(status: int, data: bytes | None = None, etag: str | None = None,
 def edit(link_id: str = Depends(_editor), raw: bytes = Depends(_change),
          session: Session = Depends(get_session)):
     try:
-        ref, data, etag = link_edits.apply(session, link_id, link_edits.read(raw))
+        change = link_edits.read(raw)
+        with _in_hand(link_id):
+            ref, data, etag = link_edits.apply(session, link_id, change)
     except link_edits.Refused as why:
         session.rollback()
         return _answer(link_edits.STATUS[why.code], why.current, why.etag, code=why.code)

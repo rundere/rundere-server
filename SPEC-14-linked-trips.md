@@ -316,6 +316,8 @@ a link credential works nowhere else.
   database 1,000 a day. One link adds at most 500 items a year, and none to a trip that has
   1,500. A change may not take the trip over 4 MB, unless it was and the change makes it
   smaller. One request is at most 256 KB.
+  A link has two changes in hand at most, in each process: a third gets its `429` at once,
+  because each one that waits for the trip holds a database connection.
 - `join` refuses a credential that is the code: others have seen the code.
 - `last_seen_at` is written at most once an hour.
 - No answer may be stored by a proxy or browser, whatever its status, and none repeats what

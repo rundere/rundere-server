@@ -26,7 +26,7 @@ from pathlib import Path
 import jsonschema
 from sqlalchemy.orm import Session
 
-from app import scope, server_identity
+from app import scope
 from app.archive import _s
 from app.models import TravelerIdentity, TripTraveler, User
 from app.trip_links import MAX_ITEMS, MAX_TAGS, NAME_MAX
@@ -93,7 +93,8 @@ def _proposed(a, people: dict[str, str]) -> dict | None:
             "by": people.get(a.proposed_by or ""), "suggested": a.proposed_by is None}
 
 
-def document(session: Session, link, trip, *, editing: bool = False) -> dict:
+def document(session: Session, link, trip, *, server_id: str, editing: bool = False) -> dict:
+    """`server_id` is the caller's to read, before it takes a lock (app/server_identity.py)."""
     notes = booking = bool(link.details)
     items = [a for a in scope.linked_activities(session, trip, proposals_too=editing)
              if a.type in FIELDS and (notes or a.type != proposals.NOTE)]
@@ -118,7 +119,7 @@ def document(session: Session, link, trip, *, editing: bool = False) -> dict:
                 del said[key]
     pins = Pins(items, values)
     doc = {
-        "version": VERSION, "server_id": server_identity.server_id(),
+        "version": VERSION, "server_id": server_id,
         "role": link.role, "details": bool(link.details),
         "trip": {"ref": trip.id, **header(trip), "cancelled": trip.cancelled_at is not None},
         "people": [{"ref": refs[tid], "name": (name or "").strip()[:NAME_MAX] or "Traveller",
