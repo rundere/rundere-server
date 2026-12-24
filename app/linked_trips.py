@@ -57,9 +57,11 @@ OVER_DAYS, SOON_DAYS = 30, 7
 NOTICE_DAYS = 30                         # how long the news that a trip ended waits
 JOIN_DAYS = 8                            # an invitation's 7 days, and one to be sure
 
-# Every one of these makes this server ask another for something, at an address the
-# person typed: looking at an invitation, joining, "Try again", opening an old copy.
+# How often one person makes this server ask another (D-293): at an address they typed
+# (looking at an invitation, joining), and apart from that for trips they already joined
+# (opening an old copy, "Try again"). So an app that opens trips never blocks Join.
 ask_limiter = RateLimiter(20, 10 * 60)
+refresh_limiter = RateLimiter(60, 10 * 60)
 PER_PERSON = 2                           # of link_client.MAX_AT_ONCE, the background included
 _asking: dict[str, int] = {}
 _asking_lock = threading.Lock()
@@ -98,10 +100,10 @@ def joining() -> bool:
                 and secretbox.available())
 
 
-def _count(user_id: str) -> None:
+def _count(limiter: RateLimiter, user_id: str) -> None:
     """One more request this person caused, or Refused."""
     with _asking_lock:                   # the limiter alone would miss some of two at once
-        allowed = ask_limiter.allow(user_id)
+        allowed = limiter.allow(user_id)
     if not allowed:
         raise Refused(TOO_MANY)
 
@@ -563,7 +565,7 @@ def refresh(session_factory, link_id: str, *, again: bool = False) -> str:
 def refresh_for(session_factory, user_id: str, link_id: str, *, again: bool = False) -> str:
     """`refresh`, because this person opened the trip or pressed "Try again". Refused when
     they did that a lot."""
-    _count(user_id)
+    _count(refresh_limiter, user_id)
     return refresh(session_factory, link_id, again=again)
 
 
@@ -642,7 +644,7 @@ def _check_host(session: Session, user_id: str, server_id: str, host_url: str) -
 def preview(session_factory, user_id: str, typed: str) -> tuple[str, link_client.Invitation]:
     """(the host's address, what the invitation is for). Changes nothing on either side."""
     host_url, code = parse(typed)
-    _count(user_id)
+    _count(ask_limiter, user_id)
     try:
         with _turn(user_id):
             found = link_client.preview(host_url, code)
@@ -714,7 +716,7 @@ def join(session_factory, user_id: str, typed: str) -> Joined:
     """Use an invitation and make the copy. Safe to repeat with the same invitation: after
     a lost answer it goes on where it stopped, and once joined it finds the trip."""
     host_url, code = parse(typed)
-    _count(user_id)
+    _count(ask_limiter, user_id)
     with session_factory() as session:
         user = session.get(User, user_id)
         if user is None:

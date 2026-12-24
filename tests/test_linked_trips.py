@@ -180,6 +180,7 @@ def me(monkeypatch, host):
                  ("secrets_key", "ab" * 32), ("secrets_keys", ""), ("secrets_key_file", "")):
         monkeypatch.setattr(settings, k, v)
     monkeypatch.setattr(linked_trips.ask_limiter, "_hits", {})
+    monkeypatch.setattr(linked_trips.refresh_limiter, "_hits", {})
     # What runs beside a request runs in it here, so a test can look right after.
     monkeypatch.setattr(linked_trips, "_submit", lambda fn, *a: fn(*a))
     mine = Me()
@@ -697,20 +698,34 @@ def test_the_host_does_not_know_the_link(me, host):
 
 
 def test_trying_again_is_counted_and_logged_once(me, host):
-    trip_id = _join(me, host)                                 # the first of twenty
+    trip_id = _join(me, host)
     host.answers["GET", "/link/v1/trip"] = 401
     before, path = host.count("GET"), f"/trips/{trip_id}/linked/refresh"
-    came = [me.post(path, again="true") for _ in range(22)]
-    assert [r.status_code for r in came].count(303) == 19 == host.count("GET") - before
+    came = [me.post(path, again="true") for _ in range(62)]
+    assert [r.status_code for r in came].count(303) == 60 == host.count("GET") - before
     assert came[-1].status_code == 429 and "asked other servers a lot" in came[-1].text
     assert me.post(path, again="true", headers={"hx-request": "true"}).status_code == 204
     # Opening an old copy is one more, on a page and by an app.
     _set(trip_id, state="ok", tried_at=None)
     assert me.post(path, headers={"hx-request": "true"}).status_code == 204
     assert me.get(f"/api/v1/trips/{trip_id}").status_code == 200
-    assert host.count("GET") - before == 19
+    assert host.count("GET") - before == 60
     with SessionLocal() as s:
         assert s.query(m.AccountEvent).filter_by(user_id=me.id, action="link_refused").count() == 1
+    # Counted apart from addresses they type (D-293): Join still works.
+    look = host.invitation("n" * 43)
+    seen = [me.post("/trips/join/preview", invitation=look) for _ in range(20)]
+    assert [r.status_code for r in seen].count(200) == 19         # joining was the first
+    assert "asked other servers a lot" in seen[-1].text
+
+
+def test_looking_at_invitations_doesnt_stop_a_trip_refreshing(me, host):
+    trip_id = _join(me, host)
+    for _ in range(20):
+        me.post("/trips/join/preview", invitation=host.invitation("n" * 43))
+    before = host.count("GET")
+    r = me.post(f"/trips/{trip_id}/linked/refresh", again="true")
+    assert r.status_code == 303 and host.count("GET") == before + 1
 
 
 def test_one_person_asks_two_things_at_once(me, host):

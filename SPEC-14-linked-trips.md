@@ -130,6 +130,11 @@ port. The host must be reachable from it.
     confirm a changed server, leave or close a notice (D-292). One that opens a linked trip
     gets the copy.
   - **Leaving** is on the web only. It deletes the copy at once and tells the host once.
+  - **Limits.** A trip names 5,000 people at most in all of its items together (§4). One
+    person has two requests to other servers under way at a time. In 10 minutes they set off
+    20 to an address they typed (looking at an invitation, joining), and 60 for trips they
+    already joined (opening one, **Try again**). The two are counted apart, so an app that
+    opens trips can't block **Join**.
 
 ## 3. Invitations
 
@@ -405,8 +410,8 @@ refusal.
   then once a day, and never sooner than `Retry-After` says (a day at most).
 - No database transaction is open while a host is asked, and at most 6 are asked at once,
   2 of them for one person.
-- What a person sets off (looking at an invitation, joining, **Try again**, opening an old
-  copy) is limited to 20 in 10 minutes together.
+- What a person sets off is limited (D-293): 20 in 10 minutes for looking at invitations and
+  joining, and apart from those 60 in 10 minutes for **Try again** and opening an old copy.
 - The background round waits for no host. One that is still answering is left out of the next
   round, and gets a minute of each at most.
 - A trip that ends before it arrived leaves nothing, and the person is told that it stopped
