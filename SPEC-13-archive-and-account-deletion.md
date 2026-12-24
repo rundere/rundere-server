@@ -86,7 +86,8 @@ rules.
 | `discovery_profiles` | Discovery preferences | `traveler_id` | Their own, and in `people.json` those of the people without a login they made or manage | Deleted |
 
 Rows with a NULL `traveler_id` are the server's defaults. They are never
-exported and never deleted with an account.
+exported and never deleted with an account, except where the account's traveller is the
+server's own (`self`), whose pages show them as its (D-294).
 
 ### 1.4 Own-only content (10 tables)
 
@@ -299,7 +300,11 @@ rows.
 
 **`profile/traveller.json`**: the person's traveller (name, aliases,
 nationality, base currency, time zone, notes) and their homes and home
-airports with their dates.
+airports with their dates. An account whose login was unlinked still gets what is marked
+as its own (D-294), here and in the next two files: `name` is then `null`, as it may be
+about someone else by now, and where it left things on several travellers, all the homes
+and the latest of each other part are in it. Once linked to another traveller, the archive
+holds that one's and nothing of an earlier one's.
 
 **`profile/discovery.json`**: the Discovery profile's values.
 
@@ -648,8 +653,9 @@ for admins. It is driven by the registry of §1.1, and these rules hold:
     trip's owner (D-294).
   - Homes, travel details, packing and discovery profiles the leaver kept on a traveller
     they are no longer linked to are deleted too, and their marks cleared (D-294). The
-    traveller goes with them when all four were the leaver's, it has no owner and no trip
-    lists it. What another unlinked account kept isn't deleted with this one.
+    traveller goes with them when nothing is left on it, it has no owner and no trip lists
+    it. What another unlinked account kept isn't deleted with this one, on the leaver's own
+    traveller either: that then stays, with no owner.
   - A kept guest name stays unique for its owner (D-265). If the same person
     comes back, they pick a new traveller name, or an admin links the new
     account to the old name, which is audited as it is today.

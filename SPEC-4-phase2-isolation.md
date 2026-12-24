@@ -278,11 +278,26 @@ reserved).
   - **Whose the traveller is.** Linking makes the account its owner, "Name (2)" when it has
     someone by that name. Unlinking leaves it with no owner, so the admins look after it:
     it doesn't go back to whoever made it, as nothing records who that was.
-  - **Deleting the account** deletes what it kept, on a traveller it is no longer linked to
-    as well, and the traveller too when all of it was the account's and no trip lists it.
-    Deleting an account that made a traveller another account is linked to passes it to
-    that account, never to a trip's owner. Deleting someone else's account leaves alone
-    what waits for an unlinked one. Deleting a traveller deletes all of it.
+  - **Deleting an account deletes only its own:** the parts marked as its, on any
+    traveller, and on the one it is linked to or made also the parts marked as nobody's.
+    A part marked as another account's stays, and so does the traveller while one is left,
+    also when the account deleted is the one linked there now. Its owner is then nobody,
+    the admins. The traveller goes too when nothing is left on it, no account is linked, it
+    has no owner and no trip lists it. Preferences that stay don't start to count because
+    the deleted account had said yes.
+  - **One made by an account that is deleted, and linked to another,** passes to the linked
+    account, never to a trip's owner. Deleting the traveller itself deletes all of it.
+  - **At the same moment.** A deletion and a link to the same traveller come one after the
+    other: the link finds the traveller as the deletion left it, or is refused. A person's
+    own save that arrives after their login was unlinked is refused with "nothing was
+    saved" (404 in the API); it never lands as whoever looks after the traveller's.
+  - **The archive holds what is still theirs.** An account with no traveller now gets the
+    parts marked as its own; one linked to another traveller gets that one's only
+    (SPEC-13 §2).
+  - **Homes that name nobody,** from before 4.1, belong to the server's own (`self`)
+    traveller: 0075 gives them to it, with the packing and discovery profile that name
+    nobody if it has none. Without a `self` traveller they stay the server's. One saved
+    since, before there was a `self`, is read, given to it on an unlink and deleted as its.
   - **Preferences on a trip are as D-289 has them:** where the person had said yes they
     still count, combined and unnamed, after the login is unlinked.
   - **On the upgrade** everything on a linked traveller becomes that account's, and the
@@ -290,7 +305,7 @@ reserved).
     it stays as it is and whoever looks after the traveller still sees it. Two accounts
     that already share a traveller both keep seeing everything.
   - **With sign-in off** there is one person, who sees everything; what they save changes
-    nothing about whose it is.
+    nothing about whose it is, for all four pages.
   - **Where:** `traveler_identities.details_user_id`, `homes_user_id` and
     `packing_user_id` beside `profile_user_id` (migration 0075). `app/trips/who.py` has the
     one rule, `profile_hidden`.

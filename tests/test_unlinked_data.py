@@ -758,6 +758,15 @@ def test_what_names_nobody_goes_with_the_servers_own_traveller(w, ben_is_self, u
     if unlinked:
         _link(w, "ben", "none")
         assert "zz-ben-old" not in page(w, "ada", "homes", "ben")
+        with SessionLocal() as s:               # nor if an admin changes who `self` is
+            for n, kind in (("ben", "guest"), ("ada", "self")):
+                s.get(m.TravelerIdentity, w.tid[n]).kind = kind
+                s.flush()
+            s.commit()
+        assert "zz-ben-old" not in page(w, "ada", "homes")
+        with SessionLocal() as s:
+            s.get(m.TravelerIdentity, w.tid["ada"]).kind = "guest"
+            s.commit()
     purge(w, "ben")
     with SessionLocal() as s:
         assert not s.query(m.HomeProfile).filter_by(label="zz-ben-old").count()

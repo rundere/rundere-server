@@ -555,6 +555,21 @@ def stored(session: Session, ident, part: str):
     return session.query(model).filter(whose)
 
 
+def _name_the_unnamed(session: Session, ident) -> None:
+    """Rows that name nobody were shown as this `self` traveller's: from here on they
+    are, so they can't turn up as another's if an admin changes who `self` is. As 0075
+    did: all the homes, and a profile only where it has none of its own."""
+    if ident.kind != "self":
+        return
+    for part in ("homes", "packing", "preferences"):
+        rows = stored(session, ident, part).all()
+        if part != "homes" and any(r.traveler_id is not None for r in rows):
+            continue
+        for r in rows if part == "homes" else sorted(rows, key=lambda r: r.created_at)[:1]:
+            r.traveler_id = ident.id
+    session.flush()
+
+
 def start_over(session: Session, ident, account, part: str) -> None:
     """Call before saving a part: what another account kept there is deleted, so
     nothing of it is merged into, shown beside or compared with what is saved.
@@ -631,6 +646,7 @@ def relinked(session: Session, user_id: str, old: int | None, new: int | None) -
             # with them gone it must not start to count the other person's.
             _forget(session, old, "prefs_yes_at")
         _keep_for(ident, user_id)             # however it came to be linked
+        _name_the_unnamed(session, ident)
     if ident is not None and ident.owner_id == user_id:
         # They own the traveller while they are it (D-265). After that it is a pair's
         # other account's, or nobody's, which is the admins': not the ex-account's
