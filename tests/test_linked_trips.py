@@ -2,7 +2,7 @@
 
 The host is `Host`, a small HTTP server on this machine that a test makes say anything,
 so what is tested is this server's own network code too. Two real servers talk to each
-other in tests/linked_servers.py. All data is invented."""
+other in scripts/check_links.py. All data is invented."""
 import copy
 import json
 import logging
