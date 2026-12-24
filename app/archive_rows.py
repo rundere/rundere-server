@@ -49,6 +49,9 @@ from app.trips.types import TRIP_ACTIVITY_TYPES
 # `max_json` and `max_values` bound that; MAX_JSON_TOTAL bounds the time.
 MAX_JSON_TOTAL = 256 * MB
 MAX_TRIPS, MAX_PERSONS, MAX_ALL_ITEMS = 3000, 2000, 100_000
+# Everything on a trip besides its timeline: costs and their shares, comments,
+# rates, Discover and packing. A trip is one transaction, so this bounds that too.
+MAX_LINES_ON_TRIP, MAX_ALL_LINES = 10_000, 300_000
 
 
 def limits(max_upload: int) -> Limits:
@@ -382,7 +385,8 @@ def trip_rows(doc: dict, user: User, people: dict[str, int], me: str | None,
     if (len(set(refs)) != len(refs) or not set(refs) <= set(people)
             or not doc["name"].strip()):
         raise Unfit("It isn't in the form Run·dere uses")
-    if len(refs) > MAX_PEOPLE or len(doc["timeline"]) > MAX_ITEMS:
+    if (len(refs) > MAX_PEOPLE or len(doc["timeline"]) > MAX_ITEMS
+            or _lines(doc) > MAX_LINES_ON_TRIP):
         raise Unfit("It has more on it than this server takes for one trip")
     start, end = a_day(doc["start_date"]), a_day(doc["end_date"])
     if _too_long(start, end):
@@ -571,6 +575,14 @@ def _packing_rows(doc, user, trip, find: Find, links, stamps, out: TripRows) -> 
 
 
 # --------------------------------------------------------------------------- the check, once, on upload
+def _lines(doc: dict) -> int:
+    return (sum(1 + len(e["shares"]) for e in doc["expenses"])
+            + sum(1 + len(b["for"]) for b in doc["planned_costs"])
+            + sum(1 + len(f["items"]) for f in doc["discover"]["findings"])
+            + len(doc["discover"]["excluded_places"]) + len(doc["my_comments"]) + len(doc["rates"])
+            + len(doc["packing"]["items"] if doc["packing"] else ()))
+
+
 def _ids(rows: list[dict]) -> list[str]:
     ids = [r["id"] for r in rows]
     if len(set(ids)) != len(ids) or not all(0 < len(i) <= 64 for i in ids):
@@ -619,11 +631,12 @@ def check(path: Path, max_upload: int) -> dict:
                     raise BadArchive(DAMAGED)
                 people[p["person"]] = {"person": p["person"], "name": _name(p["name"]), "full": True,
                                        "in_household": p["in_household"], "trips": []}
-        items = 0
+        items = lines = 0
         for name in trips:
             doc = r.json(name, "trip")
             items += len(doc["timeline"])
-            if items > MAX_ALL_ITEMS or len(people) > MAX_PERSONS:
+            lines += _lines(doc)
+            if items > MAX_ALL_ITEMS or lines > MAX_ALL_LINES or len(people) > MAX_PERSONS:
                 raise BadArchive(TOO_BIG)
             _check_trip(doc, name, plan, people)
         if len(people) > MAX_PERSONS:

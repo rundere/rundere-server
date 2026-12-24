@@ -914,7 +914,7 @@ what each holds.
 | Travellers on a trip | "Me" is the importer. Each other name becomes a person without a login, or an existing one of theirs with the same name if they choose that in the preview |
 | Costs entered or paid by someone else | Kept, with that person as the payer. The importer is recorded as having entered them |
 | Journal, places and lists, packing inventory, templates and bags | Theirs. A place they have saved already stays as it is |
-| Homes, traveller details, Discovery and packing preferences | Theirs. Where the account already has a value, the preview asks: keep mine, or use the archive's. Keeping theirs is the default. Their name is never changed |
+| Homes, traveller details, Discovery and packing preferences | Theirs. Where the account already has a value, the preview asks: keep mine, or use the archive's. Keeping theirs is the default; an empty one is filled in. Their name is never changed |
 | Their answer about sharing preferences on a trip (D-289) | A no stays a no. A yes isn't brought over, theirs or anyone's: they are asked again here |
 | Documents | Stored after the type check and the virus scan every upload gets. With no scanner configured they are skipped and listed |
 | Captures waiting in review | Back in review |
@@ -965,7 +965,9 @@ How it is built:
 
 - **A row they have is never changed.** It is found through `origins`, or by its own id when that is a
   random uuid and the row is theirs. That holds for the archive of this very account, and for one from
-  before 5.3. People have no id in an archive, so a name that is unique in it stands for one.
+  before 5.3. People have no id in an archive, so a name that is unique in it stands for one. Two of one
+  name come over once, as two people. A later trip that names one of them gets a new person, unless
+  the importer ticks who it is.
 - **"Deleted here"** is what the preview says of a trip when `origins` knows it and it is gone, or when
   the file says it is from this server and it isn't theirs. The second is also what someone else's
   archive gets, and an id that belongs to another person here gets the same answer as one nobody has.
@@ -1095,10 +1097,12 @@ And for an account (`app/import_jobs.py`, `app/import_routes.py`):
 
 - **The limits** are about ten times a large account: 3,000 trips, 100,000 items on all of them,
   2,000 people, 256 MB of JSON, 32 MB and 1,000,000 values in one file, and per trip what a trip file
-  may have. One JSON file is in memory at a time. Measured with 300 trips, 9,900 items, 3,300
+  may have. Costs with their shares, comments, rates, Discover and packing count together: 10,000 lines
+  on a trip and 300,000 on all. One JSON file is in memory at a time. Measured with 300 trips, 9,900 items, 3,300
   expenses, 18,000 packing lines, 3,000 places and 3,000 journal entries: checking takes 4 seconds,
   importing 12 on SQLite and 25 on Postgres, with under 40 MB more memory, and the longest
-  transaction 0.2 seconds. The worst file the limits let through takes about 6 seconds to check. One
+  transaction 0.2 seconds. The worst file the limits let through takes about 25 seconds to check and 30
+  to import, with 0.8 seconds as its longest transaction. One
   archive is checked at a time on a server, and another waits half a minute, then is told to try again.
 - **Every value is held to its column** before anything is written, also on SQLite, which wouldn't mind.
   What isn't in the schemas, such as a packing plan's notes or saved preferences, is held to the

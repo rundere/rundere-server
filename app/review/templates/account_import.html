@@ -98,7 +98,7 @@
     {% for v in offer['values'] %}
     <li><fieldset><legend>{{ v.label }}</legend>
       <label><input type="radio" name="value-{{ v.key }}" value="mine"{% if not v.use %} checked{% endif %}>
-        <span>{% if v.has %}Keep mine: {{ shown(v.key, v.mine) }}{% elif v.key == 'look' %}Keep the standard look{% else %}Leave it empty{% endif %}</span></label>
+        <span>{% if v.has %}Keep mine: {{ shown(v.key, v.mine) }}{% else %}Leave it empty{% endif %}</span></label>
       <label><input type="radio" name="value-{{ v.key }}" value="archive"{% if v.use %} checked{% endif %}>
         <span>Use the archive's: {{ shown(v.key, v.theirs) }}</span></label>
     </fieldset></li>

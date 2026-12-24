@@ -68,6 +68,9 @@ _KINDS = {"trip": (Trip, Trip.owner_id), "place": (SavedPlace, SavedPlace.owner_
 ME = "me"                                # origins.kind of "their own profile came over once"
 
 
+_MANY = "\0many"                         # no name holds this
+
+
 def _person_id(name: str) -> str:
     """People have no id outside their server, so a name stands in for one."""
     return hashlib.sha256(name.casefold().encode("utf-8")).hexdigest()
@@ -220,7 +223,7 @@ def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
             # so ask. Once it all came over, an empty one was emptied here.
             if not b or a == b and key in (*_TRAVELLER, "look"):
                 continue
-            empty = not a or key == "look" and a["theme"] == "base"
+            empty = not a                # never the theme: a default looks like a choice
             values.append({"key": key, "label": label, "mine": a, "theirs": b, "has": not empty,
                            "use": empty and not came})
     known, people = candidates(session, user), []
@@ -391,19 +394,23 @@ class Import:
         taken = {n for (n,) in self.s.query(TravelerIdentity.display_name)
                  .filter(TravelerIdentity.owner_id == user.id)}
         names = Counter(p["name"].casefold() for p in self.plan["people"])
-        household = []
+        household, marked = [], set()
         for p in self.plan["people"]:
             if done.get(p["person"]) in living:
                 continue
             once = names[p["name"].casefold()] == 1
-            before = self.here.person(p["name"]) if once else None
-            back = _living(before, living)
+            # Two of a name can't be told apart later, so `origins` only knows that
+            # they came: a trip that needs one of them asks again.
+            key = p["name"] if once else p["name"] + _MANY
+            before = self.here.person(key)
+            back = _living(before, living) if once else None
             needed = any(n in self.choices.trips for n in p["trips"])
             if back is not None:
                 done[p["person"]] = back
                 self._count("person", "here")
                 continue
-            if not needed and (not p["full"] or before is not None and not self.choices.again):
+            if not needed and (not p["full"] or before is not None and not (
+                    self.choices.again and _living(before, living) is None)):
                 continue
             # Each of theirs once: two Mums stay two people.
             row = known.pop(p["name"].casefold(), None) if p["person"] in self.choices.same else None
@@ -423,8 +430,10 @@ class Import:
                     if p["person"] in self.choices.household:
                         household.append(row.id)
             done[p["person"]] = row.id
-            if once:
-                self._remember("person", [(_person_id(p["name"]), str(row.id))])
+            if once or key not in marked:
+                marked.add(key)
+                self._remember("person", [(_person_id(key), str(row.id))])
+                self.s.flush()
         self._commit()
         self._to_household(household)
 

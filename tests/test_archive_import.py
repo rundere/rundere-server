@@ -249,7 +249,7 @@ if DEPS:
         data = _change(sent["zip"], edit={
             "profile/traveller.json": lambda d: d["traveller"].update(name="Imx Rowan"),
             "trips/": lambda d: [p.update(name="Imx Rowan") for p in d["travellers"] if p["is_me"]]})
-        doc = _import(ada, data, again="1")
+        doc = _import(ada, data, again="1", value_look="archive")
         assert doc["status"] == "done" and not doc["failed"]
         first, second = _plain(data), _plain(_export(ada, env))
         assert first.keys() == second.keys()
@@ -490,6 +490,42 @@ if DEPS:
                 m.TravelerIdentity, m.TravelerIdentity.id == m.HomeProfile.traveler_id).filter(
                 m.TravelerIdentity.owner_id == ada.id,
                 m.TravelerIdentity.display_name == "Wren Vale").count()
+
+    def test_two_people_of_one_name_come_once_and_stay_two(sent):
+        def twins(d):
+            d["people"].append({**copy.deepcopy(d["people"][0]), "person": "p99", "nationality": "SE"})
+        data = _change(sent["zip"], edit={"people.json": twins})
+        ada = _user()
+        c = _web(ada)
+        _import(ada, data, c)
+        before = _counts()
+        with SessionLocal() as s:
+            assert s.query(m.TravelerIdentity).filter(
+                m.TravelerIdentity.owner_id == ada.id,
+                m.TravelerIdentity.display_name.like("Wren Vale%")).count() == 2
+        _import(ada, data, c)
+        _import(ada, data, c, again="1")
+        assert _counts() == before
+
+    def test_an_account_waiting_to_be_deleted_cannot_import(sent):
+        ada = _user()
+        c = _web(ada)
+        at, _, form = _offer(c, sent["zip"])
+        with SessionLocal() as s:
+            s.get(m.User, ada.id).deletion_due_at = datetime.now(timezone.utc) + timedelta(days=7)
+            s.commit()
+        for r in (c.get("/account/import"), _upload(c, sent["zip"]), c.get(at), c.post(at, data=form)):
+            assert r.status_code == 303 and r.headers["location"].startswith("/account/delete")
+        assert _trip(ada) is None
+
+    def test_the_standard_look_they_chose_is_kept(sent):
+        ada = _user()
+        with SessionLocal() as s:
+            s.get(m.User, ada.id).ui_theme = "base"
+            s.commit()
+        _import(ada, sent["zip"])
+        with SessionLocal() as s:
+            assert s.get(m.User, ada.id).ui_theme == "base"
 
     def _in_household(d):
         for p in d["people"]:
@@ -869,11 +905,16 @@ if DEPS:
         path.write_bytes(sent["zip"])
         archive_rows.check(path, MAX)
         for name, value in (("MAX_JSON_TOTAL", 1000), ("MAX_TRIPS", 2), ("MAX_PERSONS", 1),
-                            ("MAX_ALL_ITEMS", 3)):
+                            ("MAX_ALL_ITEMS", 3), ("MAX_ALL_LINES", 10)):
             with monkeypatch.context() as mp:
                 mp.setattr(archive_rows, name, value)
                 with pytest.raises(BadArchive):
                     archive_rows.check(path, MAX)
+        with monkeypatch.context() as mp:                # one trip that is too much is left out
+            mp.setattr(archive_rows, "MAX_LINES_ON_TRIP", 10)
+            trips = archive_rows.check(path, MAX)["trips"]
+            assert ["more on it" in t["problem"] for t in trips] == [
+                t["name"] == "Lofoten by ferry" for t in trips]
         path.write_bytes(_change(sent["zip"], manifest={"scope": "trip"}))
         with pytest.raises(BadArchive):
             archive_rows.check(path, MAX)
