@@ -86,7 +86,7 @@ def document(session: Session, link, trip) -> dict:
         for key in TIMES & said.keys():
             if not year_ok(said[key]):
                 del said[key]
-    pins = Pins(items, values, booking=booking)
+    pins = Pins(items, values)
     return {
         "version": VERSION, "server_id": server_identity.server_id(),
         "role": link.role, "details": bool(link.details),

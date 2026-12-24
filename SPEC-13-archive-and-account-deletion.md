@@ -943,9 +943,9 @@ linked trips use too, SPEC-14 §4):
   notes, cancellation reasons and whole **Note** items, titles too. Both are off by default.
 - **A pin, label or address leaves only if the field it came from leaves.** With booking references
   off, a pin found from a link in Source stays behind, and so do all the stops, the road, the distance
-  and the time of a drive that was read from one. A pin copied from another item goes only if a pin that
-  is in the file anyway is at the same spot, because it doesn't say where it was copied from and
-  that item may be gone (D-292, SPEC-14 §2). A label that isn't in the item's own text is
+  and the time of a drive that was read from one. Whatever is ticked, a pin copied from another item
+  goes only if a pin that is in the file anyway is at the same spot, because it doesn't say where it
+  was copied from and that item may be gone or left out (D-292, SPEC-14 §2). A label that isn't in the item's own text is
   replaced by one that is. A name, an address, or a drive's stops and distance that Run·dere
   filled in from such a link are the item's own text by then, and go. The page says so.
 - **Proposed times never go** (D-252). An item with no firm time is left out, and so is a proposed

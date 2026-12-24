@@ -14,9 +14,10 @@ FastAPI repeats what was sent, and what is sent is secret.
 
 **Limits.** A code or credential is looked up before anything is refused, so a
 stranger who shares a guest's address (a home, a phone network, a proxy that
-doesn't pass addresses on) can't lock the guest out by guessing. Only failures are
-counted, and only they are refused. `address_limiter` bounds the work itself, far
-above what a real server asks.
+doesn't pass addresses on) can't lock the guest out. Only failures are counted by
+address, and only they are refused by it: never add a limit by address in front of
+the lookup. A junk request costs one indexed read at most, and how many of them
+arrive is for the proxy to limit (SPEC-14 §5.2).
 
 `guard` stands in front of all of it (app/main.py): nothing is stored on the way,
 and with hosting off every method gets the 404 of an address that isn't there.
@@ -50,8 +51,6 @@ _SERVER = re.compile(r"(?=.{1,255}\Z)([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[
 # Codes that can't be used and credentials nobody has, by address.
 bad_code_limiter = RateLimiter(30, 10 * 60)
 bad_credential_limiter = RateLimiter(30, 10 * 60)
-# Everything, by address, good or bad: five a second, for ten minutes.
-address_limiter = RateLimiter(3000, 10 * 60)
 # Everything a known link asks, by link. A refresh is due every 5 minutes at most.
 link_limiter = RateLimiter(120, 60 * 60)
 
@@ -69,11 +68,6 @@ async def guard(request: Request, call_next):
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     return response
-
-
-def _limit_address(request: Request) -> None:
-    if not address_limiter.allow(client_ip(request)):
-        raise _slow_down()
 
 
 router = APIRouter(include_in_schema=False)
@@ -159,7 +153,7 @@ def _invitation(link, trip) -> dict:
             "role": link.role, "details": bool(link.details), "trip": link_payload.header(trip)}
 
 
-@router.post("/link/v1/preview", dependencies=[Depends(_limit_address)])
+@router.post("/link/v1/preview")
 def preview(request: Request, body: dict = Depends(_body), session: Session = Depends(get_session)):
     found = trip_links.preview(session, _code(request, body))
     if found is None:
@@ -169,7 +163,7 @@ def preview(request: Request, body: dict = Depends(_body), session: Session = De
                          "invited_by": trip_links.inviter(session, trip, link)})
 
 
-@router.post("/link/v1/join", dependencies=[Depends(_limit_address)])
+@router.post("/link/v1/join")
 def join(request: Request, body: dict = Depends(_body), session: Session = Depends(get_session)):
     credential, name = _secret(body, "credential"), _plain(body.get("name"))
     server_id, server = body.get("server_id"), body.get("server")
@@ -198,7 +192,6 @@ def join(request: Request, body: dict = Depends(_body), session: Session = Depen
 def _link(request: Request, session: Session = Depends(get_session)):
     """The link whose credential this is. 401 for one never seen, 410 for one that
     ended, which is said to nobody else."""
-    _limit_address(request)
     scheme, _, credential = request.headers.get("authorization", "").partition(" ")
     link = (trip_links.find(session, credential)
             if scheme.lower() == "bearer" and trip_links.SECRET.fullmatch(credential) else None)
