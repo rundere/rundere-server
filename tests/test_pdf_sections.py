@@ -516,3 +516,205 @@ def test_a_better_or_moved_location_still_replaces_the_pin():
     assert geo.keep_better(old, better) is better
     assert geo.keep_better(old, moved) is moved            # values changed: old pin is wrong now
     assert geo.keep_better(None, moved) is moved
+
+
+def _drives(ids, n):
+    """`n` drives with a road line of five points and two pins each."""
+    from resolve.routing import encode_polyline
+    with SessionLocal() as s:
+        for k in range(n):
+            line = [(33 + k + i / 10, -112.0) for i in range(5)]
+            s.add(TripActivity(
+                trip_id=ids["trip"], type="drive", starts_at=f"2031-05-02T1{k}:00",
+                values={"when": f"2031-05-02T1{k}:00", "from": f"Stop {k}", "to": f"Stop {k + 1}"},
+                geo={"points": [{"role": r, "label": r, "lat": la, "lon": lo, "source": "photon",
+                                 "address": None}
+                                for r, (la, lo) in (("from", line[0]), ("to", line[-1]))],
+                     "route": {"polyline": encode_polyline(line)}}))
+        s.commit()
+
+
+def test_one_pdf_draws_only_so_many_drive_maps(trip, monkeypatch):
+    """Past the cap a drive is still printed, and says why it has no map."""
+    _drives(trip, 4)
+    assert _html(trip).count('class="route-map"') == 4 and pdf.NO_ROUTE_MAP not in _html(trip)
+    monkeypatch.setattr(pdf, "MAX_DRIVE_MAPS", 3)
+    html = _html(trip)
+    assert html.count('class="route-map"') == 3 and html.count(pdf.NO_ROUTE_MAP) == 1
+    assert "Stop 4" in html
+
+
+def test_every_map_in_a_pdf_shares_one_total(trip, monkeypatch):
+    from app.trips import maps
+    _drives(trip, 4)
+    drawn, real = [], maps.render_map
+
+    def count(markers, lines, **kw):
+        drawn.append(sum(len(ln.points) for ln in lines))
+        return real(markers, lines, **kw)
+    monkeypatch.setattr(maps, "render_map", count)
+    # The flight's arc (49), then per drive its line twice (5 + 5) and two pins (40).
+    monkeypatch.setattr(pdf, "MAX_DRAWN", 49 + 2 * 50)
+    html = _html(trip)
+    assert html.count('class="route-map"') == 2 and html.count(pdf.NO_ROUTE_MAP) == 2
+    assert sum(drawn) <= pdf.MAX_DRAWN
+
+
+def test_a_long_note_without_spaces_is_laid_out_quickly(trip):
+    """The table's columns are fixed, not worked out from the text."""
+    import time
+    with SessionLocal() as s:
+        note = "".join(chr(0x4E00 + i * i * 7 % 20000) for i in range(6000))
+        s.add(TripActivity(trip_id=trip["trip"], type="dining", starts_at="2031-05-02",
+                           values={"when": "2031-05-02", "name": "Example Cafe", "address": note,
+                                   "notes": note}))
+        s.commit()
+        began = time.monotonic()
+        assert pdf.render_timeline_pdf(s, s.get(Trip, trip["trip"])).startswith(b"%PDF")
+    assert time.monotonic() - began < 10
+
+
+def _pdf(ids):
+    with SessionLocal() as s:
+        return pdf.render_timeline_pdf(s, s.get(Trip, ids["trip"]))
+
+
+def _pages(data):
+    import io
+    from pypdf import PdfReader
+    return [p.extract_text() for p in PdfReader(io.BytesIO(data)).pages]
+
+
+def test_a_very_long_trip_is_laid_out_in_parts(trip, monkeypatch):
+    """Everything is printed once, in order, with the pages numbered through."""
+    _drives(trip, 4)
+    whole = _pages(_pdf(trip))
+    assert f"Page 1 of {len(whole)}" in whole[0]
+    monkeypatch.setattr(pdf, "PART_SIZE", 3)
+    parts = _pages(_pdf(trip))
+    assert len(parts) > len(whole)
+    for n, text in enumerate(parts, 1):
+        assert f"Page {n}" in text and "PDF sections test · Timeline" in text
+        assert " of " not in text.split("Page ")[-1]
+    text = "\n".join(parts)
+    assert text.count("Travellers:") == text.count("Shared from Run·dere") == 1
+    assert "(continued)" in text.lower()
+    at = [text.index(x) for x in ("Hotel Example", "Stop 1", "Stop 2", "Stop 3", "Stop 4",
+                                  "Example Bistro", "Example Cabs")]
+    assert at == sorted(at)
+
+
+def test_parts_keep_every_item_and_no_empty_day(monkeypatch):
+    monkeypatch.setattr(pdf, "PART_SIZE", 2)
+    days = [{"heading": f"D{d}", "activities": [
+        {"rows": [], "title": f"{d}{n}", "subtitle": ""} for n in range(k)]}
+        for d, k in enumerate((1, 1, 3, 1))]
+    parts = pdf._parts(days)
+    assert [[(d["heading"], [a["title"] for a in d["activities"]]) for d in p] for p in parts] == [
+        [("D0", ["00"])], [("D1", ["10"])], [("D2", ["20"])], [("D2 (continued)", ["21"])],
+        [("D2 (continued)", ["22"])], [("D3", ["30"])]]
+    assert pdf._parts([]) == [[]]
+
+
+@pytest.fixture
+def client(trip, monkeypatch):
+    """Ada, signed in on the web."""
+    from fastapi.testclient import TestClient
+    from app import authn
+    from app.config import settings
+    from app.main import app
+    monkeypatch.setattr(settings, "auth_required", True)
+    with SessionLocal() as s:
+        token = authn.issue_access_token(s.get(User, trip["a"]))
+    return TestClient(app, headers={"Cookie": f"{settings.auth_cookie_name}={token}"}), {
+        "Authorization": f"Bearer {token}"}
+
+
+def test_one_pdf_at_a_time_and_the_rest_of_the_app_goes_on(trip, client, monkeypatch):
+    import threading
+    from app.main import app
+    from fastapi.testclient import TestClient
+    web, bearer = client
+    began, go, answers = threading.Event(), threading.Event(), []
+    real = pdf._add_maps
+
+    def slow(days):
+        began.set()
+        assert go.wait(20)
+        return real(days)
+    monkeypatch.setattr(pdf, "_add_maps", slow)
+    monkeypatch.setattr(pdf, "WAIT_SECONDS", 0.1)
+    url = f"/trips/{trip['trip']}/timeline.pdf"
+    first = threading.Thread(target=lambda: answers.append(web.get(url)))
+    first.start()
+    try:
+        assert began.wait(20)
+        if engine.dialect.name != "sqlite":                # no connection kept for a PDF
+            assert engine.pool.checkedout() == 0
+        assert web.get(f"/trips/{trip['trip']}").status_code == 200
+        busy = web.get(url)
+        assert (busy.status_code, busy.headers["retry-after"]) == (503, str(pdf.RETRY_SECONDS))
+        assert pdf.BUSY in busy.text
+        api = TestClient(app).get(f"/api/v1/trips/{trip['trip']}/timeline.pdf", headers=bearer)
+        assert (api.status_code, api.json()["detail"]) == (503, pdf.BUSY)
+        assert api.headers["retry-after"] == str(pdf.RETRY_SECONDS)
+    finally:
+        go.set()
+        first.join(30)
+    assert answers[0].status_code == 200 and answers[0].content.startswith(b"%PDF")
+    assert web.get(url).status_code == 200                 # and the next one has its turn
+
+
+def test_only_a_few_wait_for_their_pdf(monkeypatch):
+    """Each one waiting holds a worker the rest of the app needs."""
+    monkeypatch.setattr(pdf, "WAIT_SECONDS", 60)
+    taken = 0
+    try:
+        while pdf._queue.acquire(blocking=False):
+            taken += 1
+        assert taken == pdf._MAX_WAITING + 1
+        with pytest.raises(pdf.Busy):
+            with pdf._one_at_a_time():
+                pass
+    finally:
+        for _ in range(taken):
+            pdf._queue.release()
+
+
+def test_an_error_in_one_pdf_doesnt_hold_up_the_next(trip, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(pdf, "timeline_context", lambda *a: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            _pdf(trip)
+    assert _pdf(trip).startswith(b"%PDF")
+
+
+def test_a_tile_server_that_hangs_costs_one_pdf_so_much(trip, monkeypatch):
+    """One limit for every map together, not one each."""
+    import threading
+    import time
+    from app.config import settings
+    from app.trips import maps
+    _drives(trip, 6)
+    release, asked = threading.Event(), []
+
+    def hangs(*a):
+        asked.append(a)
+        release.wait(30)
+    monkeypatch.setattr(settings, "map_tile_url", "http://tiles.example.test/{z}/{x}/{y}.png")
+    monkeypatch.setattr(maps, "_tile", hangs)
+    real = maps.TileTime
+    monkeypatch.setattr(maps, "TileTime", lambda: real(0.5))
+    began = time.monotonic()
+    try:
+        html = _html(trip)
+    finally:
+        release.set()
+    assert time.monotonic() - began < 5
+    assert html.count("data:image/png;base64,") == 8       # six drives, the trip, the flight: all drawn
+    assert 0 < len(asked) <= 6                             # the first map's; no other map asked
+
+
+def test_the_tile_limit_is_twenty_seconds():
+    from app.trips import maps
+    assert maps.TileTime().left == 20

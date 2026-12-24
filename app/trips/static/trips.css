@@ -605,6 +605,15 @@ details.yn-finding[open] > summary .yn-finding-caret { transform: rotate(90deg);
 .yn-pdf-form fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .yn-pdf-form legend { font-weight: 600; margin-bottom: 4px; }
 .yn-pdf-form label { display: flex; gap: 8px; align-items: center; min-height: 28px; }
+/* SPEC-13 §7.6: importing a trip file. */
+.yn-import { margin-top: 12px; }
+.card.yn-import { padding: 16px; gap: 12px; }
+.yn-import .field { max-width: 460px; }
+.yn-import-name { overflow-wrap: anywhere; }
+.yn-import-list { margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
+.yn-import-people { padding-left: 0; list-style: none; }
+.yn-import-people > li { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; }
+.yn-import-go { margin-top: 12px; }
 .yn-pdf-topics { display: flex; flex-direction: column; gap: 2px; padding-left: 26px; }
 .yn-pdf-form fieldset:has(input[name="discover"]:not(:checked)) .yn-pdf-topics { display: none; }
 .yn-pdf-hint { margin: 0; font-size: 13px; color: var(--color-neutral-600); max-width: 280px; white-space: normal; }
