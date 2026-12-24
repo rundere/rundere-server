@@ -160,18 +160,20 @@ def test_an_unknown_choice_is_refused_and_nothing_is_saved(person, body):
     assert _stored(DiscoveryProfile, u.traveler_id) is None
 
 
-def test_its_always_your_own_and_for_is_ignored(person):
+def test_for_never_reaches_someone_with_an_account(person):
     ana, ha = person("ana")
     ben, hb = person("ben")
     client.patch(DP, headers=hb, json={"food": {"allergies": "mp-ben-allergy"}})
-    # Ana names Ben's traveller with ?for=: it's ignored, she writes her own.
+    # Ana names Ben's traveller with ?for=: a 404, and her own isn't written instead.
     r = client.patch(f"{DP}?for={ben.traveler_id}", headers=ha,
                      json={"food": {"allergies": "mp-ana-allergy"}})
-    assert r.status_code == 200
-    assert _stored(DiscoveryProfile, ana.traveler_id)["food"]["allergies"] == "mp-ana-allergy"
+    assert r.status_code == 404
+    assert _stored(DiscoveryProfile, ana.traveler_id) is None
     assert _stored(DiscoveryProfile, ben.traveler_id)["food"]["allergies"] == "mp-ben-allergy"
-    ed = client.get(f"{DP}/editor?for={ben.traveler_id}", headers=ha).json()
-    assert ed["values"]["food"]["allergies"] == "mp-ana-allergy"
+    for path in (DP, f"{DP}/editor", PP):
+        assert client.get(f"{path}?for={ben.traveler_id}", headers=ha).status_code == 404
+    own = client.get(f"{DP}/editor?for={ana.traveler_id}", headers=ha)
+    assert own.status_code == 200
 
 
 def test_no_traveller_is_refused_and_writes_nothing(person):

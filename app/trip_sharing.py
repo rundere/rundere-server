@@ -42,7 +42,8 @@ def _now() -> datetime:
 
 def on_trip_ids(session: Session, trip) -> set[str]:
     """Accounts that already see the trip: its owner, travellers and viewers."""
-    roster = session.query(TripTraveler.traveler_id).filter(TripTraveler.trip_id == trip.id)
+    roster = session.query(TripTraveler.traveler_id).filter(TripTraveler.trip_id == trip.id,
+                                                            scope.open_roster())
     ids = {u for (u,) in session.query(User.id).filter(User.traveler_id.in_(roster))}
     ids |= {u for (u,) in session.query(TripMember.user_id)
             .filter(TripMember.trip_id == trip.id)}

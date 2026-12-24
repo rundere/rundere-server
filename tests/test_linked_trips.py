@@ -1420,7 +1420,14 @@ def test_going_back_before_linked_trips_leaves_nothing_of_a_copy(tmp_path):
                        m.TripActivity(id=f"{tid}-a", trip_id=tid, type="tour", values={}),
                        m.TripActivityTraveler(activity_id=f"{tid}-a", traveler_id=1)])
         s.commit()
-    alembic("downgrade", "0071")
+
+    def names():
+        with eng.connect() as c:
+            return c.execute(sa.text("SELECT sql FROM sqlite_master WHERE name = "
+                                     "'uq_traveler_identities_owner_name'")).scalar()
+    assert "link_id IS NULL AND household_id IS NULL" in names()
+    alembic("downgrade", "0068")
+    assert names().endswith("WHERE household_id IS NULL")          # as 0068 made it
     with eng.connect() as c:
         for table, column in (("trips", "id"), ("trip_activities", "trip_id"),
                               ("trip_activity_travelers", "activity_id")):

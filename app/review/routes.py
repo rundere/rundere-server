@@ -1037,7 +1037,11 @@ def _passenger_context(session: Session, payload: dict, me: int | None = None,
         else:
             unmatched.append(name)
     from app.trips import who
-    logins = who.with_login(session, [i.id for i in identities])
+    ids = {int(i.id) for i in identities}
+    trip = session.get(Trip, item.trip_id) if item is not None and item.trip_id else None
+    logins = who.with_login_to_pick(session, ids, trip.owner_id if trip else owner_id)
+    if trip is not None:                          # let in on this trip, waiting on another
+        logins |= who.with_login(session, ids & set(who.roster_ids(session, trip.id)), trip.id)
     identities = sorted(identities, key=lambda i: who.order_key(i.id, i.display_name,
                                                                 logins, me))
     return {
@@ -1072,7 +1076,7 @@ def _who_context(session: Session, item: TravelItem, payload: dict) -> dict | No
     if not chosen:
         chosen = {me} & set(names)
     chosen = (chosen & set(names)) or set(names)
-    logins = who.with_login(session, names)
+    logins = who.with_login(session, names, item.trip_id)
     return {"travelers": [{"id": tid, "name": n, "checked": tid in chosen,
                            "kind": idents[tid].kind, "has_account": tid in logins}
                           for tid, n in sorted(names.items(), key=lambda kv: who.order_key(
@@ -1102,7 +1106,7 @@ def costs_context(session: Session, item: TravelItem, payload: dict) -> dict | N
         if chosen not in names:
             chosen = me
         ctx["payer_id"] = chosen if chosen in names else None
-        logins = who.with_login(session, names)
+        logins = who.with_login(session, names, item.trip_id)
         ctx["payers"] = [{"id": tid, "name": n, "kind": idents[tid].kind,
                           "has_account": tid in logins}
                          for tid, n in sorted(names.items(), key=lambda kv: who.order_key(

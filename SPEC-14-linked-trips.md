@@ -356,7 +356,9 @@ was deleted here. The code that removes a linked copy removes its `origins` rows
 
 People on the trip become traveller rows with a new `link_id` column. They are left
 out of every picker and of name matching on captures, belong to the joining person,
-and go when the link goes. "Me" is the joining person's own traveller. Joining is not a yes
+and go when the link goes. They never enter a household, are linked to an account or
+take a name from one of the person's own people (SPEC-16 §6), and nobody on a linked
+trip waits for its owner to agree to their account. "Me" is the joining person's own traveller. Joining is not a yes
 to counting anyone's preferences (D-289): nobody on a linked trip is asked, counted or
 listed as not included.
 

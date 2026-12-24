@@ -132,11 +132,13 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         if pw is None:
             return 1
         traveler_id = _opt(args, "--traveler")
+        if traveler_id and _in_household(session, int(traveler_id)):
+            return 1
         try:
             user = authn.create_user(session, username, pw, email=_opt(args, "--email"),
                                      is_admin="--admin" in args,
                                      traveler_id=int(traveler_id) if traveler_id else None)
-        except authn.TravellerTaken as e:
+        except (authn.NotLinkable, authn.TravellerTaken) as e:
             print(e)
             return 1
         print(f"created user {username!r}"
@@ -200,9 +202,11 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         if found is None or found.link_id is not None:      # a name on a linked trip
             print(f"no traveler with id {tid} (see /admin -> Travellers)")
             return 1
+        if _in_household(session, tid):
+            return 1
         try:
             authn.link_traveller(session, user, tid)
-        except authn.TravellerTaken as e:
+        except (authn.NotLinkable, authn.TravellerTaken) as e:
             print(e)
             return 1
         session.commit()
@@ -210,6 +214,19 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         return 0
 
     return 2
+
+
+def _in_household(session, tid: int) -> bool:
+    """SPEC-16 §6: linking an account opens every trip the person is on, so for a
+    household's person without a login its managers do it, and other people's
+    trips wait for their owners."""
+    from app.models import TravelerIdentity
+    t = session.get(TravelerIdentity, tid)
+    if t is None or t.household_id is None:
+        return False
+    print("refusing: that traveler is in a household. The person asks from their own account "
+          "(/account/traveller) and a manager of the household approves it")
+    return True
 
 
 def _delete_account_cmd(session, args: list[str]) -> int:

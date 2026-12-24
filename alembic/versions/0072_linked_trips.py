@@ -3,19 +3,19 @@
 - `linked_trips`: one row per trip a person joined. Its credential is encrypted.
 - `traveler_identities.link_id`: a person who is only here because a linked trip
   names them. Names stay unique among a person's own people (D-265) and may repeat
-  among these, so the unique index leaves them out.
+  among these, so the unique index leaves them out, as it does a household's (0068).
 
 Safe to run again, and on a fresh database (the baseline is built from the
 current models, which already have this).
 
 Revision ID: 0072
-Revises: 0071
+Revises: 0068
 """
 import sqlalchemy as sa
 from alembic import op
 
 revision = "0072"
-down_revision = "0071"
+down_revision = "0068"
 branch_labels = None
 depends_on = None
 
@@ -23,10 +23,11 @@ TABLE, PEOPLE = "linked_trips", "traveler_identities"
 NAMES = "uq_traveler_identities_owner_name"
 
 
-def _names_index(where) -> None:
+def _names_index(where: str) -> None:
+    only = sa.text(where)
     op.drop_index(NAMES, table_name=PEOPLE, if_exists=True)
     op.create_index(NAMES, PEOPLE, ["owner_id", "display_name"], unique=True,
-                    sqlite_where=where, postgresql_where=where)
+                    sqlite_where=only, postgresql_where=only)
 
 
 def upgrade() -> None:
@@ -62,7 +63,7 @@ def upgrade() -> None:
     if "link_id" not in {c["name"] for c in insp.get_columns(PEOPLE)}:
         op.add_column(PEOPLE, sa.Column("link_id", sa.String(36)))
     op.create_index(f"ix_{PEOPLE}_link_id", PEOPLE, ["link_id"], if_not_exists=True)
-    _names_index(sa.text("link_id IS NULL"))
+    _names_index("link_id IS NULL AND household_id IS NULL")
 
 
 def downgrade() -> None:
@@ -77,7 +78,7 @@ def downgrade() -> None:
     op.execute("DELETE FROM trips WHERE source = 'linked'")
     op.execute("DELETE FROM origins WHERE via = 'link'")
     op.execute(f"DELETE FROM {PEOPLE} WHERE link_id IS NOT NULL")
-    _names_index(None)
+    _names_index("household_id IS NULL")               # as 0068 left it
     op.drop_index(f"ix_{PEOPLE}_link_id", table_name=PEOPLE)
     op.drop_column(PEOPLE, "link_id")
     op.drop_table(TABLE)

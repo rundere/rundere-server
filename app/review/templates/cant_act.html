@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Not saved{% endblock %}
+{% block content %}
+{# app/acting.py CantAct. Never says who, or why: the same for a made-up id. #}
+<div class="app">
+  <div class="ops"><div class="ops-row"><h1 class="pagetitle">Not saved</h1></div></div>
+  <div style="padding:16px;max-width:680px">
+    <p><strong>You can't change that person's profile any more, so nothing was saved.</strong></p>
+    <p class="why">They may have their own login now, or you may no longer manage their household.</p>
+    <a class="act primary" href="{{ request.url.path }}">Open your own profile</a>
+  </div>
+</div>
+{% endblock %}

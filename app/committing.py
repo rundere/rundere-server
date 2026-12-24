@@ -1274,9 +1274,10 @@ def _join_roster(session: Session, trip_id: str | None, travelers, item: TravelI
     if not trip_id:
         return
     owner = session.get(User, item.owner_id) if item.owner_id and own_hand else None
+    # Themself first, then by id: add_to_roster can hold an account, then a person.
+    travelers = sorted((t for t in travelers if t is not None), key=lambda t: (
+        owner is None or str(t.id) != str(owner.traveler_id), str(t.id)))
     for who_ in travelers:
-        if who_ is None:
-            continue
         # The resolver's identities are plain records with string ids; the
         # roster needs the traveller row itself.
         try:
