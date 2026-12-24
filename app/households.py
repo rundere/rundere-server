@@ -5,6 +5,10 @@ people each other know (`scope.household_people`): their name and username can b
 picked, no more. Being a manager gives no server rights, and being an admin gives
 no rights here: nothing in this file looks at `is_admin`.
 
+It can also hold people without a login, such as a child
+(`traveler_identities.household_id`). Its managers look after them: who may is
+`scope.can_act_for`, and the changes are under "people without a login" below.
+
 **The managers must not learn whether an account exists**, or that someone is in
 another household. So an invitation by username or email works as a trip's share
 request does (app/trip_sharing.py): the same row, answer and list for a real
@@ -19,6 +23,7 @@ one account in one household (`household_members`' primary key).
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -28,12 +33,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import scope, trip_sharing
-from app.models import (AccountEvent, Household, HouseholdInvite, HouseholdMember,
-                        TravelerIdentity, User)
+from app.models import (AccountEvent, DiscoveryProfile, HomeProfile, Household,
+                        HouseholdInvite, HouseholdMember, PackingProfile,
+                        TravelerIdentity, Trip, TripTraveler, User)
 
 DAYS = 7                   # how long an invitation waits (§6)
 MAX_LIVE = 20              # unexpired invitations, cancelled and answered ones included
 MAX_NAME = 80
+MAX_PEOPLE = 20            # people without a login
+MAX_PERSON_NAME = 128      # traveler_identities.display_name
 MANAGER, MEMBER = "manager", "member"
 ACCEPTED, DECLINED = "accepted", "declined"
 _NOBODY = "0" * 36          # an id no account has, so a made-up name costs the same queries
@@ -199,25 +207,39 @@ def remove(session: Session, user, user_id: str) -> None:
     them = _other(session, _mine(session, user), user_id)
     if them.role == MANAGER:
         raise Refused("A manager can't be removed. They can step down or leave themself.")
+    home_id = them.household_id
     _end(session, them)
+    _pass_on(session, home_id, user_id)
     _log(session, user_id, user.id, "household_removed")
     session.commit()
 
 
-def leave(session: Session, user) -> None:
+def leave(session: Session, user, copies=()) -> None:
+    """The people without a login stay (§6). A manager who goes can take a copy
+    of the ones they pick, traveller ids in `copies`."""
     me = _mine(session, user, manage=False)
     if me.role == MANAGER and not _other_managers(session, me):
         raise Refused(_LAST)
+    home_id, picked = me.household_id, _picked(session, me, copies)
     _end(session, me)
+    _pass_on(session, home_id, user.id)
+    for person in picked:                 # after: the originals' names are free now
+        _copy(session, person, user.id)
     _log(session, user.id, user.id, "household_left")
     session.commit()
 
 
-def close(session: Session, user) -> None:
+def close(session: Session, user, copies=()) -> None:
+    """Each person without a login goes back to the manager who added them. The
+    one closing it can take a copy of the others, as when leaving."""
     me = _mine(session, user)
+    picked = _picked(session, me, copies)
     for m in _all(session, me.household_id):
         _log(session, m.user_id, user.id, "household_closed")
-    _close(session, me.household_id)
+    _close(session, me.household_id, by=user.id)
+    for person in picked:
+        if person.owner_id != user.id:    # they get that one itself
+            _copy(session, person, user.id)
     session.commit()
 
 
@@ -227,7 +249,11 @@ def _all(session: Session, household_id: str) -> list[HouseholdMember]:
             .order_by(HouseholdMember.joined_at, HouseholdMember.user_id).all())
 
 
-def _close(session: Session, household_id: str) -> None:
+def _close(session: Session, household_id: str, by: str | None = None) -> None:
+    for person in session.query(TravelerIdentity).filter(
+            TravelerIdentity.household_id == household_id).all():
+        _hand_back(session, person, by)
+    session.flush()
     for m in _all(session, household_id):
         _end(session, m)
     # Kept until they expire, so a "no" also outlasts starting another household.
@@ -249,6 +275,291 @@ def _end(session: Session, member: HouseholdMember) -> None:
         {"user_id": None}, synchronize_session=False)
     session.delete(member)
     session.flush()
+
+
+# ------------------------------------------------------------------ people without a login
+# A traveller with `household_id` set and no account (§3). `owner_id` is the
+# manager who added them. Every change holds the household, then the person, as
+# `acting.hold` does for their profiles.
+_PROFILES = (HomeProfile, PackingProfile, DiscoveryProfile)
+# Not carried to a copy: what a row is, and for the person whose they are.
+_ROW = {"id", "traveler_id", "created_at", "updated_at"}
+_WHOSE = {"display_name", "owner_id", "household_id", "kind", "airtrail_user_id"}
+
+
+def people(session: Session, household_id: str) -> list[TravelerIdentity]:
+    """The household's people without a login, by name. What its members see of
+    them is the name alone; the rest is for its managers."""
+    return (session.query(TravelerIdentity)
+            .filter(TravelerIdentity.household_id == household_id, scope.no_account())
+            .order_by(TravelerIdentity.display_name, TravelerIdentity.id).all())
+
+
+def can_bring(session: Session, user) -> list[TravelerIdentity]:
+    """Who this person could bring in: travellers they made themself, that no
+    account and no household has. Never someone else's (D-265)."""
+    return (session.query(TravelerIdentity)
+            .filter(*_bringable(user)).order_by(TravelerIdentity.display_name).all())
+
+
+def _bringable(user) -> tuple:
+    # Not `self`: its homes and preferences are also the server's defaults.
+    return (TravelerIdentity.owner_id == user.id, TravelerIdentity.household_id.is_(None),
+            TravelerIdentity.kind != "self", scope.no_account())
+
+
+def _hold_person(session: Session, traveler_id: int, *where) -> TravelerIdentity:
+    """Hold the row until the transaction ends, then see whether it still fits.
+    The caller holds the household."""
+    session.flush()
+    row = session.query(TravelerIdentity).filter(TravelerIdentity.id == traveler_id)
+    row.update({"display_name": TravelerIdentity.display_name}, synchronize_session=False)
+    found = row.filter(*where).populate_existing().one_or_none()
+    if found is None:
+        raise NotFound
+    return found
+
+
+def _person(session: Session, user, traveler_id: int) -> TravelerIdentity:
+    """Someone this manager looks after, with the household and the person held."""
+    _mine(session, user)
+    return _hold_person(session, traveler_id, scope.managed_people(session, user))
+
+
+def _person_name(raw: str) -> str:
+    name = (raw or "").strip()
+    if not name or len(name) > MAX_PERSON_NAME or not name.isprintable():
+        raise Refused(f"Give a name of up to {MAX_PERSON_NAME} characters.")
+    return name
+
+
+def _free_name(session: Session, person: TravelerIdentity, owner_id: str) -> str:
+    """The person's name, or "Name (2)" when `owner_id` already has someone else
+    by it: names are unique per owner (D-265), and who looks after a person
+    changing hands must never fail on one."""
+    session.flush()
+    taken = {n for (n,) in session.query(TravelerIdentity.display_name).filter(
+        TravelerIdentity.owner_id == owner_id, TravelerIdentity.id != person.id)}
+    name, n = person.display_name, 2
+    while name in taken:
+        name, n = f"{person.display_name[:MAX_PERSON_NAME - 6]} ({n})", n + 1
+    return name
+
+
+def _give(session: Session, person: TravelerIdentity, owner_id: str) -> None:
+    if person.owner_id != owner_id:
+        person.display_name = _free_name(session, person, owner_id)
+        person.owner_id = owner_id
+        session.flush()
+
+
+def _room_for_one(session: Session, household_id: str) -> None:
+    if len(people(session, household_id)) >= MAX_PEOPLE:
+        raise Refused(f"A household can have {MAX_PEOPLE} people without a login.")
+
+
+def _save_name(session: Session, person: TravelerIdentity, refusal: str) -> None:
+    try:
+        with session.begin_nested():
+            session.add(person)
+            session.flush()
+    except IntegrityError:
+        raise Refused(refusal) from None
+
+
+def add_person(session: Session, user, name: str) -> int:
+    name = _person_name(name)
+    me = _mine(session, user)
+    _room_for_one(session, me.household_id)
+    person = TravelerIdentity(display_name=name, kind="guest", owner_id=user.id,
+                              household_id=me.household_id)
+    _save_name(session, person, f"You already have a traveller called {name}. "
+                                "Bring them in, or choose another name.")
+    _log(session, user.id, user.id, "household_person_added")
+    session.commit()
+    return person.id
+
+
+def bring_in(session: Session, user, traveler_id: int) -> int:
+    """A traveller this manager made joins the household. A trip's placeholder
+    guest (D-100) becomes a real one: they are going to have a profile."""
+    me = _mine(session, user)
+    person = _hold_person(session, traveler_id, *_bringable(user))
+    _room_for_one(session, me.household_id)
+    person.household_id, person.generic = me.household_id, False
+    _log(session, user.id, user.id, "household_person_added")
+    session.commit()
+    return person.id
+
+
+def rename_person(session: Session, user, traveler_id: int, name: str) -> None:
+    name = _person_name(name)
+    person = _person(session, user, traveler_id)
+    try:
+        with session.begin_nested():
+            person.display_name = name
+            session.flush()
+    except IntegrityError:
+        raise Refused("That name is in use. Choose another.") from None
+    session.commit()
+
+
+def remove_person(session: Session, user, traveler_id: int) -> None:
+    """Delete someone the household looks after: homes, travel details, packing
+    and preferences. A trip they are on keeps their name, as when an account is
+    deleted (SPEC-13 §3.5), and nothing else of them."""
+    from app import account_purge
+    askers = _hold_askers(session, traveler_id)
+    person = _person(session, user, traveler_id)
+    for model in _PROFILES:
+        session.query(model).filter(model.traveler_id == person.id).delete(
+            synchronize_session=False)
+    _drop_requests(session, person.id, askers)
+    if account_purge._referenced(session, person.id):
+        person.household_id = None
+        person.aliases = []
+        person.airtrail_user_id = None
+        person.nationality = person.base_currency = person.timezone = person.notes = None
+    else:
+        session.delete(person)
+    _log(session, user.id, user.id, "household_person_removed")
+    session.commit()
+
+
+def hand_back(session: Session, user, traveler_id: int) -> None:
+    """Take someone out of the household, with everything entered for them. They
+    go to the manager who added them (§6)."""
+    _hand_back(session, _person(session, user, traveler_id), user.id)
+    _log(session, user.id, user.id, "household_person_handed_back")
+    session.commit()
+
+
+def _hand_back(session: Session, person: TravelerIdentity, by: str | None) -> None:
+    """`by` gets someone whose own manager's account is closed or on its way out:
+    they would be out of reach, or deleted with it."""
+    person.household_id = None
+    if by is not None and session.query(User.id).filter(
+            User.id == person.owner_id, scope.usable_account()).first() is None:
+        _give(session, person, by)
+
+
+def _pass_on(session: Session, household_id: str, user_id: str) -> None:
+    """Whoever added people to the household has left it: they stay, and are now
+    another manager's to get back."""
+    heir = next(iter(_managers(session, household_id)), None)
+    if heir is None:
+        return
+    for person in session.query(TravelerIdentity).filter(
+            TravelerIdentity.household_id == household_id,
+            TravelerIdentity.owner_id == user_id).all():
+        _give(session, person, heir.user_id)
+
+
+def _picked(session: Session, me: HouseholdMember, ids) -> list[TravelerIdentity]:
+    """The people a manager going takes a copy of. A member sees names only, so
+    there is nothing for them to copy."""
+    ids = set(ids)
+    if not ids:
+        return []
+    if me.role != MANAGER:
+        raise NotManager
+    found = [p for p in people(session, me.household_id) if p.id in ids]
+    if len(found) != len(ids):
+        raise NotFound
+    return found
+
+
+def _copy(session: Session, person: TravelerIdentity, owner_id: str) -> None:
+    """The person as they are now, as a traveller of `owner_id`'s own: name,
+    travel details, homes, packing and preferences. On no trip, and from here on
+    the two are changed separately."""
+    def carried(row, but=frozenset()) -> dict:
+        return {c.key: copy.deepcopy(getattr(row, c.key)) for c in row.__table__.columns
+                if c.key not in _ROW | but}
+    twin = TravelerIdentity(**carried(person, _WHOSE), kind="guest", owner_id=owner_id,
+                            display_name=_free_name(session, person, owner_id))
+    session.add(twin)
+    session.flush()
+    for model in _PROFILES:
+        for row in session.query(model).filter(model.traveler_id == person.id).all():
+            session.add(model(**carried(row), traveler_id=twin.id))
+    session.flush()
+
+
+# --- a person gets a login (§6): they ask to be linked (D-250), a manager answers
+def link_requests(session: Session, household_id: str) -> list[dict]:
+    """Accounts asking to be linked to someone in the household, for its managers."""
+    rows = (session.query(User, TravelerIdentity)
+            .join(TravelerIdentity, TravelerIdentity.id == User.requested_traveler_id)
+            .filter(TravelerIdentity.household_id == household_id, scope.no_account(),
+                    User.traveler_id.is_(None), scope.usable_account())
+            .order_by(User.username).all())
+    return [{"user_id": u.id, "username": u.username, "person_id": t.id,
+             "name": t.display_name} for u, t in rows]
+
+
+def _hold_askers(session: Session, traveler_id: int, *also: str) -> list[str]:
+    """Hold every account that asks to be this person, before the household and in
+    one order: two managers answering two of them at once would otherwise each
+    wait for the account the other holds."""
+    ids = {u for (u,) in session.query(User.id).filter(
+        User.requested_traveler_id == traveler_id)} | set(also)
+    for user_id in sorted(ids):
+        _hold_account(session, user_id)
+    return sorted(ids)
+
+
+def _drop_requests(session: Session, traveler_id: int, held: list[str]) -> None:
+    """Only the ones held. One made this very moment stays, and is refused later:
+    nothing links a second account to someone."""
+    session.query(User).filter(User.requested_traveler_id == traveler_id,
+                               User.id.in_(held)).update(
+        {"requested_traveler_id": None, "link_requested_at": None}, synchronize_session=False)
+
+
+def _asking(person: TravelerIdentity, user_id: str) -> tuple:
+    return (User.id == user_id, User.requested_traveler_id == person.id,
+            User.traveler_id.is_(None), scope.usable_account())
+
+
+def approve_link(session: Session, user, traveler_id: int, user_id: str) -> None:
+    """The person has an account now, and is their own from here: no manager can
+    act for them (scope.can_act_for). Approving puts nobody in the household;
+    that takes an invitation and their own yes.
+
+    Being on a trip with an account means editing it (D-199), which a manager
+    can only give for the household's own trips. On every other one the person
+    stays a name until that trip's owner agrees (`awaiting_owner`)."""
+    askers = _hold_askers(session, traveler_id, user_id)
+    person = _person(session, user, traveler_id)
+    home_id = person.household_id
+    # In one statement, so a request they just took back isn't answered.
+    if not session.query(User).filter(*_asking(person, user_id)).update(
+            {"traveler_id": person.id, "requested_traveler_id": None,
+             "link_requested_at": None}, synchronize_session=False):
+        raise Refused("That request is no longer open.")
+    inside = [m.user_id for m in _all(session, home_id)] + [user_id]
+    session.query(TripTraveler).filter(
+        TripTraveler.traveler_id == person.id,
+        TripTraveler.trip_id.notin_(session.query(Trip.id).filter(Trip.owner_id.in_(inside)))
+    ).update({"awaiting_owner": True}, synchronize_session=False)
+    person.household_id = None
+    _give(session, person, user_id)       # D-265: a linked traveller is their account's
+    _drop_requests(session, person.id, askers)    # who else said they were them
+    _log(session, user_id, user.id, "household_traveller_linked")
+    session.commit()
+    session.expire_all()
+
+
+def decline_link(session: Session, user, traveler_id: int, user_id: str) -> None:
+    _hold_account(session, user_id)
+    person = _person(session, user, traveler_id)
+    if not session.query(User).filter(*_asking(person, user_id)).update(
+            {"requested_traveler_id": None, "link_requested_at": None},
+            synchronize_session=False):
+        raise Refused("That request is no longer open.")
+    _log(session, user_id, user.id, "household_link_request_dismissed")
+    session.commit()
 
 
 # ------------------------------------------------------------------ inviting
@@ -482,6 +793,8 @@ def account_deleted(session: Session, user_id: str) -> dict[str, int]:
         # anyone while the only manager's account is closed (§6).
         if (managed_it or not _managers(session, home_id)) and _succeed(session, home_id):
             gone["households"] = 1
+        else:
+            _pass_on(session, home_id, user_id)
     # A "no" to an invitation they sent still counts for the household, so the
     # rows pass to another manager. `_end` cancelled them all, answered or not:
     # which ones leave the list must not show who said no. What was typed goes.

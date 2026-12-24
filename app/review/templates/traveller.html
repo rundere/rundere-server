@@ -10,21 +10,22 @@
 
   <div style="padding:16px;max-width:680px">
   {% if ask %}
-    {# D-250: the name is taken. Ask, don't block: nothing links until an admin says so. #}
+    {# D-250: the name is taken. Ask, don't block: nothing links until an admin says so, or a manager for
+       someone in a household (SPEC-16 §6). The page is the same for both, so it doesn't tell which. #}
     <p><strong>There's already a {{ ask }} on trips here. Is that you?</strong></p>
-    <p class="why">If it is, an admin links your account to them, and their trips show up
-      for you. You can carry on using Run·dere in the meantime.</p>
+    <p class="why">If it is, an admin or a manager of their household links your account to
+      them, and their trips show up for you. Some may wait until the trip's owner agrees. You can carry on using Run·dere in the meantime.</p>
     <form method="post" action="/account/traveller/request" style="margin-top:12px">
       <input type="hidden" name="next" value="{{ next }}">
       <input type="hidden" name="name" value="{{ ask }}">
-      <button class="act primary" type="submit">Yes, ask an admin to link me</button>
+      <button class="act primary" type="submit">Yes, ask to be linked</button>
     </form>
     <div class="rowacts" style="margin-top:12px;gap:12px">
       <a class="act" href="/account/traveller?next={{ next | urlencode }}">No, that's someone else</a>
       <a class="act" href="{{ next }}">Skip for now</a>
     </div>
   {% elif pending %}
-    <p><strong>Waiting for an admin to link you to {{ pending }}.</strong></p>
+    <p><strong>Waiting to be linked to {{ pending }}.</strong></p>
     <p class="why">They've been told. You'll get an email when it's done.</p>
     <form method="post" action="/account/traveller/request/cancel" style="margin-top:12px">
       <input type="hidden" name="next" value="/account/traveller?next={{ next | urlencode }}">

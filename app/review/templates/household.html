@@ -15,6 +15,7 @@
     <p class="why" style="margin-bottom:8px">You can be in one household at a time. To join another one, leave this one first.</p>
   {% endif %}
   {% include "_household_invites.html" %}
+  {% if not read_only %}{% include "_household_link_requests.html" %}{% endif %}
 
   {% if not home %}
     <p>A household is a group of people who plan trips together, such as a family. Members find
@@ -57,6 +58,73 @@
       </li>
       {% endfor %}
     </ul>
+
+    {% if people or manager %}
+    <h3 style="margin-top:28px" id="people">People without a login</h3>
+    <p class="why">Someone who doesn't sign in, such as a child.{% if manager %} The household's managers
+      set up their homes, travel details, packing and preferences, and can add them to trips. Other
+      members see their names only.{% else %} The household's managers look after them.{% endif %}</p>
+    {% endif %}
+    {% if people %}
+    <ul aria-label="People without a login" style="list-style:none;margin:12px 0 0;padding:0">
+      {% for p in people %}
+      <li style="padding:10px 0;border-bottom:1px solid var(--line)">
+        <strong style="overflow-wrap:anywhere">{{ p.name }}</strong>
+        {% if manager %}
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
+          <a class="act tiny" href="/review/home?for={{ p.id }}">Homes</a>
+          <a class="act tiny" href="/trips/settings/travel-profile?for={{ p.id }}">Travel details</a>
+          <a class="act tiny" href="/trips/settings/packing-profile?for={{ p.id }}">Packing</a>
+          <a class="act tiny" href="/trips/settings/discovery-profile?for={{ p.id }}">Preferences</a>
+        </div>
+        {% if not read_only %}
+        <details style="margin-top:8px"><summary class="why" style="cursor:pointer">Rename, take out or delete</summary>
+          <form method="post" action="/settings/household/people/{{ p.id }}/rename">
+            <div class="field"><label for="hh-person-{{ p.id }}">Name</label>
+              <input id="hh-person-{{ p.id }}" name="name" maxlength="{{ max_person }}" value="{{ p.name }}" required></div>
+            <button class="act tiny" type="submit" style="margin-top:8px">Save name</button>
+          </form>
+          <p class="why" style="margin-top:12px">Taking {{ p.name }} out keeps everything entered for them.
+            They go back to {{ "you" if p.mine else "the manager who added them" }}, and this household's
+            managers can't open their profiles any more.</p>
+          <p class="why">Deleting {{ p.name }} deletes their homes, travel details, packing and preferences
+            for everyone here. Trips they are on keep their name and stay as they are.</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
+            <form method="post" action="/settings/household/people/{{ p.id }}/hand-back" style="margin:0"
+                  data-confirm="Take {{ p.name }} out of the household? The other managers can't look after them any more.">
+              <button class="act tiny" type="submit">Take out of the household</button></form>
+            <form method="post" action="/settings/household/people/{{ p.id }}/remove" style="margin:0"
+                  data-confirm="Delete {{ p.name }}? Their homes, travel details, packing and preferences are deleted for good. Trips they are on keep their name.">
+              <button class="act tiny danger" type="submit">Delete</button></form>
+          </div>
+        </details>
+        {% endif %}
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if manager and not read_only %}
+    <form method="post" action="/settings/household/people" style="margin-top:12px">
+      <div class="field"><label for="hh-person">Add someone who doesn't sign in</label>
+        <input id="hh-person" name="name" maxlength="{{ max_person }}" autocomplete="off" placeholder="Their name" required></div>
+      <button class="act" type="submit" style="margin-top:12px">Add person</button>
+    </form>
+    {% if can_bring %}
+    <form method="post" action="/settings/household/people/bring" style="margin-top:16px">
+      <div class="field"><label for="hh-bring">Or bring in a traveller you made</label>
+        <select id="hh-bring" name="traveler_id" required>
+          <option value="" disabled selected>Choose…</option>
+          {% for t in can_bring %}<option value="{{ t.id }}">{{ t.display_name }}</option>{% endfor %}
+        </select></div>
+      <button class="act" type="submit" style="margin-top:12px">Bring in</button>
+    </form>
+    <p class="why" style="margin-top:8px">The household's other managers can then open and change
+      everything entered for them.</p>
+    {% endif %}
+    <p class="why" style="margin-top:8px">When they want their own login, they sign up and give their
+      name as it is here. You are then asked whether it's them.</p>
+    {% endif %}
 
     {% if manager and not read_only %}
     <h3 style="margin-top:28px" id="invite">Invite someone</h3>
@@ -105,17 +173,42 @@
     <h3 style="margin-top:28px">Leave</h3>
     <p class="why">Trips you are on, and shares made by hand, stay as they are. Nothing of yours is deleted.
       {% if manager %}The only manager has to name another one first, or close the household.{% endif %}</p>
+    {% if manager and people %}
+    <p class="why">People without a login stay with the household when you leave. When it closes, each
+      goes to the manager who added them. You can take a copy of their name, homes, travel details,
+      packing and preferences. A copy is on no trip, and the two are changed separately from then on.</p>
+    {% endif %}
+    {# One form: the copies ticked go with whichever button is pressed. #}
+    {% if manager and people %}
+    <form id="hh-go" method="post" action="/settings/household/leave" style="margin:12px 0 0">
+      <fieldset style="border:0;margin:0;padding:0"><legend class="why">Take a copy of</legend>
+      {% for p in people %}
+      <label style="display:flex;gap:8px;align-items:center;padding:4px 0;overflow-wrap:anywhere">
+        <input type="checkbox" name="copies" value="{{ p.id }}" style="width:auto"> {{ p.name }}</label>
+      {% endfor %}</fieldset>
+    </form>
+    {% endif %}
     <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px">
+      {% if manager and people %}
+      <button class="act" type="submit" form="hh-go"
+              data-confirm="Leave the household? You would need a new invitation to come back.">Leave household</button>
+      {% else %}
       <form method="post" action="/settings/household/leave" style="margin:0"
             data-confirm="Leave the household? You would need a new invitation to come back.">
         <button class="act" type="submit">Leave household</button></form>
+      {% endif %}
       {% if manager %}
       <form method="post" action="/settings/household/step-down" style="margin:0"
-            data-confirm="Stop being a manager? You stay in the household as a member.">
+            data-confirm="Stop being a manager? You stay in the household as a member.{% if people %} You can't open the profiles of its people without a login any more.{% endif %}">
         <button class="act" type="submit">Stop being a manager</button></form>
+      {% if people %}
+      <button class="act danger" type="submit" form="hh-go" formaction="/settings/household/close"
+              data-confirm="Close the household for everyone? This can't be undone. No trips or accounts are deleted. Each person without a login goes to the manager who added them.">Close household</button>
+      {% else %}
       <form method="post" action="/settings/household/close" style="margin:0"
             data-confirm="Close the household for everyone? This can't be undone. No trips or accounts are deleted.">
         <button class="act danger" type="submit">Close household</button></form>
+      {% endif %}
       {% endif %}
     </div>
     {% endif %}

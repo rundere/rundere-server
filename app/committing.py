@@ -1264,7 +1264,8 @@ def _join_roster(session: Session, trip_id: str | None, travelers) -> None:
     starts with the person who captured it, and a flight's named passengers join
     the trip it files under, as a hand-added traveller would. Already on it is
     a no-op; nobody is ever removed here."""
-    from app.models import TravelerIdentity, TripTraveler
+    from app.models import TravelerIdentity
+    from app.trips import who
     if not trip_id:
         return
     for who_ in travelers:
@@ -1278,9 +1279,7 @@ def _join_roster(session: Session, trip_id: str | None, travelers) -> None:
             continue
         if ident is None or ident.generic:
             continue
-        if session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id}) is None:
-            session.add(TripTraveler(trip_id=trip_id, traveler_id=ident.id,
-                                     role="self" if ident.kind == "self" else "companion"))
+        who.add_to_roster(session, trip_id, ident)
     session.flush()
 
 

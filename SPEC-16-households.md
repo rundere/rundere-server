@@ -2,8 +2,9 @@
 
 Status: **agreed 2026-12-22; managed accounts (D-286) and what they change about sharing
 settled with the owner 2026-12-23.** Built so far: households, their managers and members,
-and invitations (§3, §6). Not yet: people without a login, managed accounts (§4.1),
-automatic sharing (§4), the order of the pickers, and the API (§9). Release: **5.3**, with
+invitations, and people without a login (§3, §6, with their API). Not yet: managed
+accounts (§4.1), automatic sharing (§4), the order of the pickers, and the rest of the
+API (§9). Release: **5.3**, with
 linked trips and import (SPEC-14, SPEC-13 §7).
 
 ## 1. Why
@@ -82,6 +83,15 @@ another server uses a linked trip (SPEC-14).
 - **Acting for someone.** A manager can open the home, travel, packing and discovery
   profiles of a person without a login, the pages an admin uses today (`?for=`). An
   admin of the server gets no new access.
+  - **One rule, `scope.can_act_for`**, for the web and the API. Someone in a household is
+    its managers' alone: an admin who could act for a traveller can't once that traveller is
+    brought into one, unless they manage it. Anyone else without an account stays as before.
+  - **It is asked again when the change is made**, with the household and the person held, so
+    a page opened earlier saves nothing after its reader stepped down or the person got a
+    login. The answer is a 404. It is never saved to the reader's own profile instead.
+  - **Members see their names only**, on the Household page. For a manager they are also in
+    the pickers, to pick and never to match (D-288), except the ones that manager added
+    themself, who are matched like any traveller they made (D-265).
 - **"Share my new trips with my household"**: each account's own setting, off by default.
   When on, a trip they create or that a booking of theirs creates is shared view-only
   with the household's accounts. The trip page shows it and can turn it off for that trip.
@@ -200,11 +210,38 @@ shown to anyone outside it.
 - **People without a login stay with the household** when the manager who added them
   leaves, so the other parent keeps them. The one leaving is offered a copy of each. When
   a household closes, each goes to the manager who added them.
+  - **Whose they are** (`owner_id`) passes to another manager when that manager leaves, is
+    removed or is deleted. Stepping down changes nothing but who can open them.
+  - **The copy** is a manager's to take, ticked by name and never by default, when leaving
+    or closing. It holds the name, travel details, homes, packing and preferences. It is on
+    no trip and in no household, and the two are changed separately from then on.
+  - **Taking someone out** of the household gives them, with everything entered, to the
+    manager who added them, or to the one doing it when that account is closed. The same
+    goes for closing it.
+  - **Deleting someone** deletes their homes, travel details, packing and preferences. A
+    trip they are on keeps their name, as after an account's deletion (SPEC-13 §3.5).
+  - **None of this changes a trip.** Nobody is added to or taken off one.
+  - **When the new owner already has someone by that name**, the one arriving becomes
+    "Name (2)": names are unique per owner (D-265). A household can have 20 people without
+    a login.
 - **A child gets a login.** They sign up and claim their traveller, as D-250 does today,
   and a manager approves instead of an admin. From then on it is theirs and no manager can
   edit it. Being on a trip with an account means editing it (D-199), so approval alone
   opens only trips owned by the household's accounts. On any other trip they stay a name
   until that trip's owner confirms.
+  - **The managers are told, and no admin is.** The request isn't on the Users page, and no
+    admin page or command links an account to someone in a household. A request for anyone
+    else goes to an admin, as before. The person asking sees the same page either way.
+  - **Whom a name means.** Names are unique per owner only. Someone already in a household
+    means the person in it; anyone else, the oldest traveller by that name. So a child with
+    a common name joins the household first.
+  - **Approving doesn't add the account to the household.** That takes an invitation and
+    their own yes.
+  - **Waiting for a trip's owner** is `trip_travelers.awaiting_owner`. Until the owner
+    agrees, the account is not on that trip for any rule, list, count or export, and
+    everyone else on it still sees a guest. Only whoever decides who sees the trip is
+    asked, and is shown the username. If they add the person to another of their trips
+    meanwhile, or a booking names them, that trip waits too. An ownerless trip waits for an admin.
 - **Bringing someone in.** A manager can add a new person, or a traveller without a login
   that they own (D-265). Never someone else's traveller, and never one with an account.
 
@@ -226,7 +263,8 @@ settles it per region before opening one.
 | `households` | `id`, `name`, `created_at` |
 | `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `joined_at` |
 | `household_invites` | `household_id`, `created_by` (one row per manager who asked), `typed` (or `code_hash` for a link), `user_id` (the account it matched), `answer`, `cancelled_at`, `created_at`, `expires_at` |
-| `traveler_identities` | adds `household_id`: a person without a login who belongs to one |
+| `traveler_identities` | adds `household_id`: a person without a login who belongs to one. NULL once an account is linked |
+| `trip_travelers` | adds `awaiting_owner`: a child's new account waits for this trip's owner (§6) |
 | `users` | adds `share_with_household`, off by default |
 | `trip_members` | adds `via_household`: shares to remove when someone leaves |
 
@@ -245,6 +283,12 @@ settles it per region before opening one.
 `/api/v1/me/household/…`. Capability: `households`. The existing profile endpoints take
 the same "for" person as the web. No MCP tools for membership. Older apps keep working:
 nothing they use changes shape.
+
+**Built:** `GET` and `POST /me/household/people`, `PATCH` and `DELETE …/people/{id}`,
+`POST …/people/{id}/hand-back`, and `?for=<id>` on `/me/discovery-profile`, its `/editor` and
+`/me/packing-profile`. A `for` the caller can't act for is a 404. Capability:
+`household_people`. Answering a child's link request, and a trip owner's agreement to it, are
+on the web only.
 
 ## 10. Tests the build must have
 

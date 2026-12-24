@@ -45,6 +45,19 @@
 </div>
 {% endif %}
 
+{# SPEC-16 §6: only whoever decides who sees the trip is asked. #}
+{% for w in travelers_waiting if not read_only %}
+<div class="card blueprint" style="margin-top:12px;padding:12px 14px">
+  <strong style="overflow-wrap:anywhere">{{ w.name }} has a Run·dere login now ({{ w.username }}).</strong>
+  <p class="yn-traveler-hint">Their household linked it. They can't see this trip until you agree.
+    If you let them in, they can see and edit it. If you don't know them, do nothing.</p>
+  <form hx-post="/trips/{{ trip_id }}/travelers/{{ w.id }}/let-in"
+        hx-target="#travelers-section" hx-swap="outerHTML" style="margin:8px 0 0">
+    <input type="hidden" name="user_id" value="{{ w.user_id }}">
+    <button class="btn btn-secondary bp-sm" type="submit">Let them see and edit this trip</button></form>
+</div>
+{% endfor %}
+
 {% if not read_only %}
 
 {% if travelers_available %}

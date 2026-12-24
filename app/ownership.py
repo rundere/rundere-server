@@ -143,10 +143,14 @@ _ENTRIES: tuple[Entry, ...] = (
     # ---------------------------------------------------------------- §1.3 traveller and profiles
     Entry("traveler_identities", PROFILE, EXPORT_OWN, CONDITIONAL, _u("owner_id"),
           parent="users.traveler_id",
-          export_note="the person's own row; companions appear in trip files as names only",
+          export_note="the person's own row, and people without a login whom they made or "
+                      "look after as a household manager (SPEC-16); companions appear in "
+                      "trip files as names only",
           deletion_note="kept as a guest name when a surviving trip still lists it, with "
                         "every other field cleared; otherwise deleted (SPEC-13 §3.5). "
-                        "Guests the person owned (D-265) pass to the owner of the "
+                        "People without a login in a household stay with it, as another "
+                        "manager's (SPEC-16 §6). Other "
+                        "guests the person owned (D-265) pass to the owner of the "
                         "earliest surviving trip that lists them, or are deleted when "
                         "nothing lists them"),
     Entry("home_profiles", PROFILE, EXPORT_OWN, DELETE, _t("traveler_id")),

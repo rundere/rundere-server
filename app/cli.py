@@ -132,6 +132,8 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         if pw is None:
             return 1
         traveler_id = _opt(args, "--traveler")
+        if traveler_id and _in_household(session, int(traveler_id)):
+            return 1
         user = User(username=username, email=_opt(args, "--email"),
                     password_hash=authn.hash_password(pw), auth_source="local",
                     is_admin="--admin" in args, share_with_admins=False,   # D-220
@@ -198,12 +200,27 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         if session.get(TravelerIdentity, tid) is None:
             print(f"no traveler with id {tid} (see /admin -> Travellers)")
             return 1
+        if _in_household(session, tid):
+            return 1
         user.traveler_id = tid
         session.commit()
         print(f"linked {username!r} to traveler {tid}")
         return 0
 
     return 2
+
+
+def _in_household(session, tid: int) -> bool:
+    """SPEC-16 §6: linking an account opens every trip the person is on, so for a
+    household's person without a login its managers do it, and other people's
+    trips wait for their owners."""
+    from app.models import TravelerIdentity
+    t = session.get(TravelerIdentity, tid)
+    if t is None or t.household_id is None:
+        return False
+    print("refusing: that traveler is in a household. The person asks from their own account "
+          "(/account/traveller) and a manager of the household approves it")
+    return True
 
 
 def _delete_account_cmd(session, args: list[str]) -> int:

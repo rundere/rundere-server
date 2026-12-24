@@ -593,7 +593,19 @@ def set_user_email(session, user: User, email: str | None) -> str | None:
     return None
 
 
-class PlaceholderGuest(ValueError):
+class NotLinkable(ValueError):
+    """An admin can't link an account to this traveller. Says why."""
+
+
+class InHousehold(NotLinkable):
+    """A person without a login in a household: only its managers link an account
+    to them (SPEC-16 §6). Doesn't say so, because who is in a household isn't an
+    admin's to know."""
+    def __init__(self):
+        super().__init__("That traveller can't be linked here.")
+
+
+class PlaceholderGuest(NotLinkable):
     """The traveller is a trip's placeholder guest (D-100). D-249: promote them
     on Manage travellers first; an account never links to one."""
     def __init__(self, name: str):
@@ -618,11 +630,17 @@ def resolve_traveler(session, *, traveler_id: str | int | None,
 
     A placeholder guest (D-100) is never linked, by name or by id: it raises
     PlaceholderGuest. D-249: an admin promotes them on Manage travellers
-    (untick Placeholder guest), then links the account on the Users page."""
+    (untick Placeholder guest), then links the account on the Users page.
+
+    Nor is a household's person without a login (SPEC-16 §6): by id it raises
+    InHousehold, and a typed name passes them over."""
     if new_name and new_name.strip():
         name = new_name.strip()
-        existing = session.query(TravelerIdentity).filter(
-            func.lower(TravelerIdentity.display_name) == name.lower()).first()
+        same = session.query(TravelerIdentity).filter(
+            func.lower(TravelerIdentity.display_name) == name.lower())
+        if reuse_existing:
+            same = same.filter(TravelerIdentity.household_id.is_(None))
+        existing = same.order_by(TravelerIdentity.id).first()
         if existing is not None:
             if not reuse_existing:
                 raise ValueError("a traveller with that name already exists")
@@ -637,6 +655,8 @@ def resolve_traveler(session, *, traveler_id: str | int | None,
     if traveler_id in (None, "", "none"):
         return None
     picked = session.get(TravelerIdentity, int(traveler_id))
+    if picked is not None and picked.household_id is not None:
+        raise InHousehold
     if picked is not None and picked.generic:
         raise PlaceholderGuest(picked.display_name)
     return int(traveler_id)

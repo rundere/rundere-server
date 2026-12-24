@@ -36,12 +36,12 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app import account_deletion as deletion
-from app import authn
+from app import authn, scope
 from app.auth import RateLimiter, client_ip
 from app.config import settings
 from app.db import get_session
 from app.email import deliver, email_configured, send_email, smtp_summary
-from app.models import AccountEvent, TravelerIdentity, User
+from app.models import AccountEvent, HouseholdMember, TravelerIdentity, User
 
 log = logging.getLogger("rundere.accounts")
 router = APIRouter()
@@ -61,7 +61,8 @@ def _travelers(session: Session) -> list[TravelerIdentity]:
     not real people) are excluded from selection until promoted on Manage
     travellers (D-249)."""
     return (session.query(TravelerIdentity)
-            .filter(TravelerIdentity.generic.is_(False))
+            .filter(TravelerIdentity.generic.is_(False),
+                    TravelerIdentity.household_id.is_(None))     # its managers' (SPEC-16 §6)
             .order_by(TravelerIdentity.display_name).all())
 
 
@@ -69,13 +70,19 @@ _ASK_ADMIN = ("To be linked to a traveller who's already on trips, ask an admin 
               "(Administer → Users).")
 
 
-def _named_traveler(session: Session, name: str) -> TravelerIdentity | None:
-    """The traveller with this name, any case (names are unique), or None."""
+def _named_traveler(session: Session, name: str,
+                    user: User | None = None) -> TravelerIdentity | None:
+    """The traveller with this name, any case, or None. Names are unique per owner
+    only (D-265), so two families can each have a Mia: someone who has joined a
+    household means the one in it (SPEC-16 §6)."""
     name = (name or "").strip()
     if not name:
         return None
-    return session.query(TravelerIdentity).filter(
-        func.lower(TravelerIdentity.display_name) == name.lower()).first()
+    same = session.query(TravelerIdentity).filter(
+        func.lower(TravelerIdentity.display_name) == name.lower()).order_by(TravelerIdentity.id)
+    home = scope.household_of(session, user)
+    ours = same.filter(TravelerIdentity.household_id == home.household_id).first() if home else None
+    return ours or same.first()
 
 
 def _claim_problem(session: Session, traveler_id: str, new_name: str) -> str:
@@ -101,7 +108,7 @@ def _claim_traveler(session: Session, user: User, traveler_id: str,
         return "", None
     if (problem := _claim_problem(session, traveler_id, new_name)):
         return problem, None
-    if (taken := _named_traveler(session, new_name)) is not None:
+    if (taken := _named_traveler(session, new_name, user)) is not None:
         return "", taken.display_name
     user.traveler_id = authn.resolve_traveler(session, traveler_id=None, new_name=new_name)
     session.commit()
@@ -116,13 +123,25 @@ def _ask_page(request: Request, name: str, nxt: str):
         "next": _safe_next(nxt), "travelers": [], "ask": name})
 
 
-def _notify_link_request(session: Session, user: User) -> None:
-    """Tell the admins someone asks to be linked (D-250). Only the username goes
-    out (D-197: no one's content in an alert); the Users page shows which
-    traveller. Best effort: email and the admin notification targets."""
+def _notify_link_request(session: Session, user: User, traveller: TravelerIdentity) -> None:
+    """Tell whoever answers it that someone asks to be linked (D-250): a
+    household's managers for a person in it (SPEC-16 §6), else the admins. Only
+    the username goes out (D-197: no one's content in an alert); the page shows
+    which traveller. Best effort: email and the admin notification targets."""
     from app import notify
     from app.config import settings
     base = (settings.public_base_url or "").rstrip("/")
+    if traveller.household_id is not None:
+        page = f"{base}/settings/household" if base else "Settings → Household"
+        for email in (session.query(User.email)
+                      .join(HouseholdMember, HouseholdMember.user_id == User.id)
+                      .filter(HouseholdMember.household_id == traveller.household_id,
+                              HouseholdMember.role == "manager", User.email.isnot(None),
+                              User.id != user.id, scope.usable_account())):
+            send_email(email[0], "Run·dere: is this someone in your household?",
+                       f"{user.username} has an account now and says they are someone in your "
+                       f"household. Link them or say no on {page}.")
+        return
     where = f"{base}/users" if base else "Administer → Users"
     text = (f"{user.username} asks to be linked to a traveller who is already on "
             f"trips. Link them or dismiss it on {where}.")
@@ -237,7 +256,7 @@ def setup_submit(request: Request, username: str = Form(...), password: str = Fo
         tid = authn.resolve_traveler(session, traveler_id=traveler_id,
                                      new_name=new_traveler, kind="self",
                                      reuse_existing=True)
-    except authn.PlaceholderGuest as e:                      # D-249
+    except authn.NotLinkable as e:                      # D-249
         return templates.TemplateResponse(
             request, "setup.html", {"travelers": _travelers(session), "error": str(e),
                                     "username": username}, status_code=400)
@@ -653,7 +672,7 @@ def traveller_request(next: str = Form("/"), name: str = Form(""),
     dest = _safe_next(next)
     if user.traveler_id is not None:
         return RedirectResponse(dest, status_code=303)
-    traveller = _named_traveler(session, name)
+    traveller = _named_traveler(session, name, user)
     if traveller is None:                          # renamed or gone meanwhile
         return RedirectResponse(f"/account/traveller?next={quote_plus(dest)}", status_code=303)
     first = user.requested_traveler_id != traveller.id
@@ -663,7 +682,7 @@ def traveller_request(next: str = Form("/"), name: str = Form(""),
         _audit(session, user, user, "link_requested", str(traveller.id))
     session.commit()
     if first:                                      # no repeat alerts for the same ask
-        _notify_link_request(session, user)
+        _notify_link_request(session, user, traveller)
     return RedirectResponse(dest, status_code=303)
 
 
@@ -693,12 +712,13 @@ def users_page(request: Request, msg: str = "", err: str = "", link: str = "",
     users = session.query(User).order_by(User.username).all()
     tmap = {t.id: t for t in _travelers(session)}
     # D-250: who asks to be linked to which traveller (placeholder guests too).
+    # Someone in a household is its managers' to answer (SPEC-16 §6).
     asked = {u.requested_traveler_id for u in users if u.requested_traveler_id is not None}
     amap = ({t.id: t for t in session.query(TravelerIdentity)
-             .filter(TravelerIdentity.id.in_(asked)).all()} if asked else {})
+             .filter(TravelerIdentity.id.in_(asked),
+                     TravelerIdentity.household_id.is_(None)).all()} if asked else {})
     requests = {u.id: amap[u.requested_traveler_id] for u in users
                 if u.requested_traveler_id in amap and u.traveler_id is None}
-    from app import scope
     return templates.TemplateResponse(request, "users.html", {
         "users": users, "travelers": _travelers(session), "tmap": tmap,
         "requests": requests,
@@ -738,7 +758,7 @@ def users_create(request: Request, username: str = Form(...), password: str = Fo
     try:
         tid = authn.resolve_traveler(session, traveler_id=traveler_id, new_name=new_traveler,
                                      reuse_existing=True)    # admin: typing a name = picking it
-    except authn.PlaceholderGuest as e:                      # D-249: promote them first
+    except authn.NotLinkable as e:                      # D-249: promote them first
         return RedirectResponse(f"/users?err={quote_plus(str(e))}", status_code=303)
     authn.create_user(session, username, password, email=email or None,
                       is_admin=bool(is_admin), traveler_id=tid)
@@ -914,13 +934,19 @@ def users_link_traveler(user_id: str, traveler_id: str = Form("none"),
         user.traveler_id = authn.resolve_traveler(session, traveler_id=traveler_id,
                                                   new_name=new_traveler,
                                                   reuse_existing=True)  # admin: as picking it
-    except authn.PlaceholderGuest as e:                      # D-249: promote them first
+    except authn.NotLinkable as e:                      # D-249: promote them first
         return RedirectResponse(f"/users?err={quote_plus(str(e))}", status_code=303)
     user.requested_traveler_id = user.link_requested_at = None     # D-250: answered
     _audit(session, user, admin, "traveller_linked", str(user.traveler_id or ""))
     session.commit()
     _notify_private(user, "changed which traveller your account is linked to")
     return RedirectResponse(f"/users?msg=Linked+traveller+for+{user.username}", status_code=303)
+
+
+def _household_answers(traveller: TravelerIdentity | None) -> bool:
+    """SPEC-16 §6: a request for someone in a household is its managers' to answer.
+    An admin isn't told that it exists, so the answer is that of a closed one."""
+    return traveller is not None and traveller.household_id is not None
 
 
 @router.post("/users/{user_id}/traveler/approve")
@@ -935,6 +961,8 @@ def users_approve_link(user_id: str, admin: User = Depends(authn.require_admin),
         return RedirectResponse("/users?err=No+such+user", status_code=303)
     traveller = (session.get(TravelerIdentity, user.requested_traveler_id)
                  if user.requested_traveler_id is not None else None)
+    if _household_answers(traveller):
+        return RedirectResponse("/users?err=That+request+is+no+longer+open", status_code=303)
     if traveller is None or user.traveler_id is not None:
         user.requested_traveler_id = user.link_requested_at = None
         session.commit()
@@ -965,6 +993,8 @@ def users_dismiss_link(user_id: str, admin: User = Depends(authn.require_admin),
     if user is None:
         return RedirectResponse("/users?err=No+such+user", status_code=303)
     if user.requested_traveler_id is not None:
+        if _household_answers(session.get(TravelerIdentity, user.requested_traveler_id)):
+            return RedirectResponse("/users?err=That+request+is+no+longer+open", status_code=303)
         user.requested_traveler_id = user.link_requested_at = None
         _audit(session, user, admin, "link_request_dismissed")
         session.commit()

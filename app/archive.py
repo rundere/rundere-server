@@ -41,6 +41,7 @@ import zipfile
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app import scope, server_identity
@@ -68,7 +69,7 @@ NOT_INCLUDED = (
     "The AI call log and Discovery run history.",
     "Server-wide data: the packing catalogue, the phrasebook, rules and settings.",
     "Who your trips are shared with.",
-    "Who else is in your household.",
+    "Who else has an account in your household.",
     "Other people's data. On a trip shared with you, only what you added; other "
     "travellers appear as names.",
     "Anything kept in AirTrail or AdventureLog. Those services have their own exports.",
@@ -153,36 +154,58 @@ def account_section(session: Session, user: User) -> dict:
     }
 
 
-def traveller_section(session: Session, user: User) -> dict:
-    tid = user.traveler_id
-    me = session.get(TravelerIdentity, tid) if tid is not None else None
-    homes = []
-    if me is not None:
-        # traveler_id NULL = the server's defaults, never a person's (§1.3).
-        homes = (session.query(HomeProfile).filter(HomeProfile.traveler_id == me.id)
-                 .order_by(HomeProfile.effective_from, HomeProfile.id).all())
+def _traveller(me: TravelerIdentity) -> dict:
     return {
-        "traveller": None if me is None else {
-            "name": me.display_name,
-            "aliases": [str(a) for a in (me.aliases or [])],
-            "nationality": _s(me.nationality),
-            "base_currency": _s(me.base_currency),
-            "timezone": _s(me.timezone),
-            "notes": _s(me.notes),
-        },
-        "homes": [{
-            "kind": h.kind, "label": h.label, "iata": _s(h.iata),
-            "lat": h.lat, "lon": h.lon, "radius_km": h.radius_km,
-            "country": _s(h.country), "effective_from": _s(h.effective_from),
-            "effective_to": _s(h.effective_to), "notes": _s(h.notes),
-        } for h in homes],
+        "name": me.display_name,
+        "aliases": [str(a) for a in (me.aliases or [])],
+        "nationality": _s(me.nationality), "base_currency": _s(me.base_currency),
+        "timezone": _s(me.timezone),
+        "notes": _s(me.notes),
     }
 
 
-def _profile(session: Session, model, user: User) -> dict | None:
-    if user.traveler_id is None:
+def _homes(session: Session, traveler_id: int | None) -> list[dict]:
+    if traveler_id is None:
+        return []           # NULL = the server's defaults, never a person's (§1.3)
+    rows = (session.query(HomeProfile).filter(HomeProfile.traveler_id == traveler_id)
+            .order_by(HomeProfile.effective_from, HomeProfile.id).all())
+    return [{
+        "kind": h.kind, "label": h.label, "iata": _s(h.iata),
+        "lat": h.lat, "lon": h.lon, "radius_km": h.radius_km,
+        "country": _s(h.country), "effective_from": _s(h.effective_from),
+        "effective_to": _s(h.effective_to), "notes": _s(h.notes),
+    } for h in rows]
+
+
+def traveller_section(session: Session, user: User) -> dict:
+    me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
+    return {"traveller": _traveller(me) if me is not None else None,
+            "homes": _homes(session, me.id if me is not None else None)}
+
+
+def people_section(session: Session, user: User) -> dict:
+    """The people without a login this person looks after, in full (SPEC-13 §7.2):
+    those of the household they manage (SPEC-16 §8), and the travellers they made
+    that no household has. Never anyone with an account."""
+    rows = (session.query(TravelerIdentity)
+            .filter(or_(scope.managed_people(session, user),
+                        and_(TravelerIdentity.owner_id == user.id,
+                             TravelerIdentity.household_id.is_(None),
+                             TravelerIdentity.kind != "self",
+                             TravelerIdentity.generic.is_(False), scope.no_account())))
+            .order_by(TravelerIdentity.display_name, TravelerIdentity.id).all())
+    return {"people": [{
+        **_traveller(t), "in_household": t.household_id is not None,
+        "homes": _homes(session, t.id),
+        "discovery": _profile(session, DiscoveryProfile, t.id),
+        "packing": _profile(session, PackingProfile, t.id),
+    } for t in rows]}
+
+
+def _profile(session: Session, model, traveler_id: int | None) -> dict | None:
+    if traveler_id is None:
         return None
-    row = (session.query(model).filter(model.traveler_id == user.traveler_id)
+    row = (session.query(model).filter(model.traveler_id == traveler_id)
            .order_by(model.updated_at.desc()).first())
     if row is None:
         return None
@@ -191,7 +214,7 @@ def _profile(session: Session, model, user: User) -> dict | None:
 
 
 def discovery_section(session: Session, user: User) -> dict:
-    return {"profile": _profile(session, DiscoveryProfile, user)}
+    return {"profile": _profile(session, DiscoveryProfile, user.traveler_id)}
 
 
 def _own(session: Session, model, user: User):
@@ -214,7 +237,7 @@ def packing_section(session: Session, user: User) -> dict:
                      .order_by(PackingTemplateItem.id).all()):
             lines.setdefault(line.template_id, []).append(line)
     return {
-        "profile": _profile(session, PackingProfile, user),
+        "profile": _profile(session, PackingProfile, user.traveler_id),
         "inventory": [{
             "id": i.id, "type_key": _s(i.type_key), "label": i.label,
             "category": i.category, "tags": [str(t) for t in (i.tags or [])],
@@ -520,7 +543,8 @@ def trips_for(session: Session, user: User) -> list[Trip]:
             session.query(TripMember.trip_id).filter(TripMember.user_id == user.id).all()}
     if user.traveler_id is not None:
         mine |= {row[0] for row in session.query(TripTraveler.trip_id)
-                 .filter(TripTraveler.traveler_id == user.traveler_id).all()}
+                 .filter(TripTraveler.traveler_id == user.traveler_id,
+                         scope.open_roster()).all()}
     visible = (session.query(Trip).filter(scope.trip_filter(session, user))
                .order_by(Trip.start_date, Trip.id).all())
     return [t for t in visible
@@ -642,6 +666,8 @@ def readme(user: User, exported_at: str) -> str:
         "profile/traveller.json  Your traveller profile and your homes.",
         "profile/discovery.json  Your Discovery preferences.",
         "profile/packing.json    Your packing preferences, inventory, templates and bags.",
+        "people.json             People without a login whom you look after or made,",
+        "                        with their homes, preferences and packing answers.",
         "trips/<id>.json         One file per trip. A trip you own is there in full.",
         "                        A trip shared with you (\"shared_with_me\": true) holds",
         "                        only what you added to it.",
@@ -651,8 +677,8 @@ def readme(user: User, exported_at: str) -> str:
         "documents/<sha256>.*    The files still stored, named by their checksum.",
         "",
         "Times are UTC and end in Z. Dates are YYYY-MM-DD. Money is a decimal string",
-        "next to its currency. Other people appear only as names, in each trip file's",
-        "\"travellers\" list.",
+        "next to its currency. Everyone else appears only as a name, in each trip",
+        "file's \"travellers\" list.",
         "",
         "What is not in it",
         "-----------------",
@@ -691,6 +717,7 @@ def sections(session: Session, user: User) -> tuple[list[tuple[str, str, dict, i
     """Every JSON file of the archive as (path, section, document, count), and
     the stored files to copy in."""
     packing = packing_section(session, user)
+    people = people_section(session, user)
     places = places_section(session, user)
     journal = journal_section(session, user)
     index, files = documents_section(session, user)
@@ -699,6 +726,7 @@ def sections(session: Session, user: User) -> tuple[list[tuple[str, str, dict, i
         ("profile/traveller.json", "traveller", traveller_section(session, user), 1),
         ("profile/discovery.json", "discovery", discovery_section(session, user), 1),
         ("profile/packing.json", "packing", packing, len(packing["inventory"])),
+        ("people.json", "people", people, len(people["people"])),
     ]
     for trip in trips_for(session, user):
         doc = trip_section(session, user, trip)

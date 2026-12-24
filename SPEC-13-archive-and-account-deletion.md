@@ -80,10 +80,10 @@ rules.
 
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
-| `traveler_identities` | A person on trips: name, aliases, nationality, base currency, time zone | `users.traveler_id` points at it. Server-wide | The person's own row. Companions appear in trip files as names only | Kept as a guest name when a surviving trip still lists it, with every other field cleared. Otherwise deleted (§3.5) |
-| `home_profiles` | Homes and home airports, by date | `traveler_id` | Their own | Deleted |
-| `packing_profiles` | Packing preferences | `traveler_id` | Their own | Deleted |
-| `discovery_profiles` | Discovery preferences | `traveler_id` | Their own | Deleted |
+| `traveler_identities` | A person on trips: name, aliases, nationality, base currency, time zone | `users.traveler_id` points at it; `owner_id` made it (D-265); `household_id` when a household's managers look after them (SPEC-16) | The person's own row, and the people without a login they made or manage, in `people.json`. Companions appear in trip files as names only | Kept as a guest name when a surviving trip still lists it, with every other field cleared. Otherwise deleted (§3.5). A household's people stay with it, as another manager's (SPEC-16 §6) |
+| `home_profiles` | Homes and home airports, by date | `traveler_id` | Their own, and in `people.json` those of the people without a login they made or manage | Deleted |
+| `packing_profiles` | Packing preferences | `traveler_id` | Their own, and in `people.json` those of the people without a login they made or manage | Deleted |
+| `discovery_profiles` | Discovery preferences | `traveler_id` | Their own, and in `people.json` those of the people without a login they made or manage | Deleted |
 
 Rows with a NULL `traveler_id` are the server's defaults. They are never
 exported and never deleted with an account.
@@ -118,7 +118,7 @@ hands on. "With the trip" below means the row follows its trip either way.
 | `trips` | The trip | `owner_id` | Owned: in full. Shared: a header only | Owned: deleted or handed over (§3.4). Others': untouched |
 | `trip_members` | View-only shares | `user_id` (who it's shared with) | No | The person's own shares deleted. Shares of a deleted trip go with the trip |
 | `trip_share_requests` | Requests to share a trip, waiting up to 30 days (D-285) | `requested_by`, `user_id` (the account it matched) | No | The person's own requests deleted. One sent to them loses its `user_id` but stays until it expires, with the username or email its sender typed: removing it would tell the sender there was an account |
-| `trip_travelers` | The roster | `traveler_id` | As names. Owned: the whole roster. Shared: only the people their exported rows name | With the trip. On a surviving trip the row stays, now a guest |
+| `trip_travelers` | The roster | `traveler_id` | As names. Owned: the whole roster. Shared: only the people their exported rows name | With the trip. On a surviving trip the row stays, now a guest, and no longer waits for the trip's owner (`awaiting_owner`, SPEC-16 §6) |
 | `trip_activities` | Timeline items | Its trip. No author column | Owned: all. Shared: only items logged from the person's own captures | With the trip |
 | `trip_activity_travelers` | Who an item is for | `traveler_id` | As names | With the trip |
 | `trip_expenses` | Expenses and settle-ups | Its trip; `owner_id` is who entered it; `payer_id` is a traveller | Owned: the ones they can see (D-183). Shared: the ones they entered | With the trip. On a surviving trip the row stays and `owner_id` is cleared |
@@ -268,7 +268,7 @@ documents/<sha256>.<pdf|ics|eml>
 - The importer (§7, proposed) reads the current version and every older one, through
   an upgrade step per version (D-275).
 - **The schemas are the contract.** Each JSON file has a JSON Schema in
-  `schemas/archive/v1/` (`manifest`, `account`, `traveller`, `discovery`,
+  `schemas/archive/v1/` (`manifest`, `account`, `traveller`, `people`, `discovery`,
   `packing`, `trip`, `places`, `journal`, `documents`). They are strict
   (`additionalProperties: false`), so adding a field means editing a schema in
   the same PR, where a reviewer sees it.
@@ -302,6 +302,12 @@ airports with their dates.
 
 **`profile/packing.json`**: the packing profile's values, the inventory, the
 packing templates with their lines, and the bags.
+
+**`people.json`** (missing before 5.3): the people without a login whom the person
+looks after as a household's manager, or made themself and no household has (D-265,
+SPEC-16 §8). For each: what `traveller.json` holds, whether they are in the household, and
+the values of their Discovery and packing profiles. Nobody with an account is in it, nor a
+trip's placeholder guests, and a member who isn't a manager gets none of the household's.
 
 **`trips/<id>.json`**, for a trip the person **owns** (`trips.owner_id`):
 
@@ -575,8 +581,9 @@ for admins. It is driven by the registry of §1.1, and these rules hold:
   general orphan sweep (`purge_orphans`), which would touch other people's
   rows.
 - **Order.** Trips first (§3.4), each through the existing `purge_trip`. Then
-  per-person trip data, own-only content, the capture pipeline, the profiles
-  and traveller, the household (SPEC-16 §6), the sign-in rows, the unlinking of §1.2 and §1.8, and the
+  per-person trip data, own-only content, the capture pipeline, the household
+  (SPEC-16 §6, so its people without a login pass to another manager first), the profiles
+  and traveller, the sign-in rows, the unlinking of §1.2 and §1.8, and the
   `users` row last.
 - **No reliance on cascades.** A few tables have database foreign keys
   (`refresh_tokens`, `password_reset_tokens`, `item_keys`, `commit_attempts`,
@@ -855,7 +862,7 @@ Each is an addition, so `format_version` stays 1 (§2.3). The first two rows are
 |---|---|---|
 | `cancelled_at`, the reason, and who cancelled as "me" or "someone else", on trips and items (D-268, D-269) | A cancelled trip comes back as live | To `trips/<id>.json` |
 | `server_id` (D-284) | The importer can't tell a second import from a new archive | To `manifest.json` |
-| People without a login that this person set up: homes, preferences, packing profile | A parent loses what they entered for their children | `people.json`, only for travellers the person owns or manages (D-265, SPEC-16) and that no account is linked to |
+| People without a login that this person set up: homes, preferences, packing profile | A parent loses what they entered for their children | `people.json`, only for travellers the person owns or manages (D-265, SPEC-16) and that no account is linked to. Built with SPEC-16 |
 | Captures waiting in review | They are lost, as §2.6 says | `captures.json` |
 | How many costs on their own trips they can't see (D-183) | The totals drop with no explanation | A count per trip, with no amounts or names |
 

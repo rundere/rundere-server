@@ -21,11 +21,16 @@ from sqlalchemy.orm import Session
 from app.models import TripActivityTraveler, TripTraveler
 
 
-def with_login(session: Session, traveler_ids: Iterable[int]) -> set[int]:
+def with_login(session: Session, traveler_ids: Iterable[int],
+               trip_id: str | None = None) -> set[int]:
     """Which of these people can sign in: a Run·dere account is linked to them
-    (User.traveler_id, D-112). The rest are guests."""
+    (User.traveler_id, D-112). The rest are guests. For people on a trip, pass it:
+    someone whose account its owner hasn't agreed to is a guest there (SPEC-16 §6)."""
     from app.models import User
     ids = {int(t) for t in traveler_ids}
+    if ids and trip_id is not None:
+        ids -= {t for (t,) in session.query(TripTraveler.traveler_id).filter(
+            TripTraveler.trip_id == trip_id, TripTraveler.awaiting_owner.is_(True))}
     if not ids:
         return set()
     return {row[0] for row in session.query(User.traveler_id)
@@ -132,9 +137,36 @@ def add_to_roster(session: Session, trip_id: str, ident) -> bool:
     already on it."""
     if session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id}) is not None:
         return False
-    session.add(TripTraveler(trip_id=trip_id, traveler_id=ident.id, role=roster_role(ident)))
+    session.add(TripTraveler(trip_id=trip_id, traveler_id=ident.id, role=roster_role(ident),
+                             awaiting_owner=_only_a_name(session, trip_id, ident.id)))
     session.flush()
     return True
+
+
+def _only_a_name(session: Session, trip_id: str, traveler_id: int) -> bool:
+    """Does the owner of this trip still know the person only as a name (SPEC-16
+    §6)? True when the person waits for them on every trip of theirs they are on:
+    a booking that names the person, or picking them again, isn't agreeing to
+    their account."""
+    from app.models import Trip
+    owner = session.query(Trip.owner_id).filter(Trip.id == trip_id).scalar()
+    waits = [w for (w,) in session.query(TripTraveler.awaiting_owner)
+             .join(Trip, Trip.id == TripTraveler.trip_id)
+             .filter(Trip.owner_id == owner, TripTraveler.traveler_id == traveler_id)]
+    return bool(waits) and all(waits)
+
+
+def let_in(session: Session, trip_id: str, traveler_id: int, user_id: str) -> bool:
+    """The trip's owner agrees to this account (the caller has checked that they
+    are). False when it isn't the one linked, or nothing waits."""
+    from app.models import User
+    if session.query(User.id).filter(User.id == user_id,
+                                     User.traveler_id == traveler_id).first() is None:
+        return False
+    return bool(session.query(TripTraveler).filter(
+        TripTraveler.trip_id == trip_id, TripTraveler.traveler_id == traveler_id,
+        TripTraveler.awaiting_owner.is_(True)).update(
+        {"awaiting_owner": False}, synchronize_session="fetch"))
 
 
 def quick_add_guest(session: Session, trip_id: str, name: str, user=None):

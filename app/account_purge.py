@@ -37,7 +37,7 @@ from pathlib import Path
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app import ownership
+from app import ownership, scope
 from app.models import (AccountDeletion, AccountEvent, AiCall, AlertState, ApiKey,
                         ArchiveExport, Artifact, Bag, CommitAttempt, DiscoveryExclusion,
                         DiscoveryFinding, DiscoveryItem, DiscoveryProfile, DiscoveryRun,
@@ -143,9 +143,10 @@ def accounts_on(session: Session, trip: Trip, *, leaver_id: str) -> list[User]:
     longest-standing account first. An account that can't use the trip today
     (deactivated, or itself waiting to be deleted) comes after every account
     that can, so a trip isn't handed to someone on their way out while
-    somebody else is there. A guest with no login isn't an account."""
+    somebody else is there. A guest with no login isn't an account, and nor, here,
+    is someone whose account the trip's owner hasn't agreed to (SPEC-16 §6)."""
     roster = [t for (t,) in session.query(TripTraveler.traveler_id)
-              .filter(TripTraveler.trip_id == trip.id)]
+              .filter(TripTraveler.trip_id == trip.id, scope.open_roster())]
     travellers = (session.query(User).filter(User.traveler_id.in_(roster)).all()
                   if roster else [])
     member_ids = [u for (u,) in session.query(TripMember.user_id)
@@ -215,9 +216,11 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
     _per_person(session, uid, res)
     _own(session, uid, res)
     _captures(session, uid, res)
+    # Before the travellers: the people without a login whom the leaver added stay
+    # with the household, as another manager's (SPEC-16 §6).
+    _household(session, uid, res)
     _traveller(session, tid, doomed_guests, res)
     _owned_travellers(session, uid, res)
-    _household(session, uid, res)
     _sign_in(session, uid, res)
     _unlink(session, uid, res, by_admin)
 
@@ -419,6 +422,8 @@ def _traveller(session: Session, tid: int | None, doomed_guests: set[int],
             row.aliases = []
             row.airtrail_user_id = None
             row.nationality = row.base_currency = row.timezone = row.notes = None
+            session.query(TripTraveler).filter(TripTraveler.traveler_id == tid).update(
+                {"awaiting_owner": False}, synchronize_session=False)   # no account to wait
             res.traveller = "guest"
         elif row is not None:
             session.delete(row)
@@ -428,7 +433,7 @@ def _traveller(session: Session, tid: int | None, doomed_guests: set[int],
     # and are linked to no account. The ids come from the leaver's own trips.
     for gid in sorted(doomed_guests):
         row = session.get(TravelerIdentity, gid)
-        if row is None or row.generic or row.kind == "self":
+        if row is None or row.generic or row.kind == "self" or row.household_id is not None:
             continue
         if session.query(User).filter(User.traveler_id == gid).count():
             continue

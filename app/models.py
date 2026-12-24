@@ -527,6 +527,11 @@ class TravelerIdentity(Base):
     generic: Mapped[bool] = mapped_column(Boolean, default=False,
                                           server_default="0")
     notes: Mapped[str | None] = mapped_column(String(512))
+    # SPEC-16 (D-280): the household this person without a login belongs to (a
+    # soft link). Its managers look after them (scope.can_act_for); `owner_id` is
+    # the manager who added them, who gets them back when it closes. NULL once an
+    # account is linked: from then on they are nobody's to manage.
+    household_id: Mapped[str | None] = mapped_column(String(36), index=True)
 
 
 class Trip(Base):
@@ -631,6 +636,11 @@ class TripTraveler(Base):
         String(36), ForeignKey("trips.id", ondelete="CASCADE"), primary_key=True)
     traveler_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     role: Mapped[str] = mapped_column(String(16), default="companion")  # self|companion
+    # SPEC-16 §6: a household manager linked this person's new account, and the
+    # trip belongs to someone outside the household. Until its owner agrees, the
+    # account gets nothing from this row (scope.open_roster): they stay a name.
+    awaiting_owner: Mapped[bool] = mapped_column(Boolean, default=False,
+                                                 server_default="0")
 
 
 class TripActivity(Base):

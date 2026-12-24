@@ -402,7 +402,8 @@ def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
     members = (session.query(User).join(TripMember, TripMember.user_id == User.id)
                .filter(TripMember.trip_id == trip.id).order_by(User.username).all())
     # Travellers on this trip who are users → implicit full access.
-    roster = session.query(TripTraveler.traveler_id).filter(TripTraveler.trip_id == trip.id)
+    roster = session.query(TripTraveler.traveler_id).filter(TripTraveler.trip_id == trip.id,
+                                                            scope.open_roster())
     traveller_users = session.query(User).filter(User.traveler_id.in_(roster)).all()
     owner = session.get(User, trip.owner_id) if trip.owner_id else None
     # Not on a demo server (D-198, YONDER-261): the share would be refused.
@@ -752,6 +753,19 @@ def _link_creator(session: Session, trip_id: str, user) -> None:
         who.add_to_roster(session, trip_id, ident)
 
 
+def _waiting_for_owner(session: Session, trip_id: str, user, waiting: set[int]) -> list[dict]:
+    """The accounts that wait for whoever decides who sees this trip (SPEC-16 §6).
+    Nobody else learns that the person has one."""
+    from app.models import User
+    if not waiting or not scope.can_share_trip(user, session.get(Trip, trip_id)):
+        return []
+    return [{"id": t.id, "name": t.display_name, "user_id": u.id, "username": u.username}
+            for u, t in session.query(User, TravelerIdentity)
+            .join(TravelerIdentity, TravelerIdentity.id == User.traveler_id)
+            .filter(TravelerIdentity.id.in_(waiting), scope.usable_account())
+            .order_by(TravelerIdentity.display_name).all()]
+
+
 def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
     rows = (session.query(TripTraveler)
             .filter(TripTraveler.trip_id == trip_id).all())
@@ -760,9 +774,10 @@ def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
                .filter(TravelerIdentity.id.in_(roles)).all()} if roles else {})
     # self first, then companions alphabetically. Orphan rows (identity deleted)
     # are skipped silently.
-    from app.models import User
-    with_login = ({row[0] for row in session.query(User.traveler_id)
-                   .filter(User.traveler_id.in_(roles)).all()} if roles else set())
+    # Someone whose account the trip's owner hasn't agreed to is still a name to
+    # everyone else on it (SPEC-16 §6); the owner is asked.
+    waiting = {r.traveler_id for r in rows if r.awaiting_owner}
+    with_login = who.with_login(session, roles, trip_id)
     travelers = [_traveler_view(idents[tid], role, tid in with_login)
                  for tid, role in roles.items() if tid in idents]
     travelers.sort(key=lambda v: (v["role"] != "self", v["name"].lower()))
@@ -774,6 +789,7 @@ def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
     return {
         "trip_id": trip_id,
         "travelers": travelers,
+        "travelers_waiting": _waiting_for_owner(session, trip_id, user, waiting),
         "travelers_available": [{"id": t.id, "name": t.display_name}
                                 for t in available],
         "travelers_manage_url": "/admin/traveler-identity/list",
@@ -2610,8 +2626,8 @@ def edit_travel_profile(request: Request, session: Session = Depends(get_session
     (for visa research), base currency (for discovery currency conversion),
     name-on-ticket aliases, notes. Whose seat an AirTrail flight is comes from
     the AirTrail connection, not from here (YONDER-322). Not in the admin tables —
-    travel is personal. An admin may edit it FOR a traveller with no account or
-    one whose user shares with admins (4.1, app/acting.py)."""
+    travel is personal. Someone may edit it FOR a traveller with no account: an
+    admin, or for a household's person its managers (app/acting.py)."""
     from app.acting import acting_for
     acting = acting_for(session, request)
     trav = acting.traveler
@@ -2629,15 +2645,14 @@ def save_travel_profile(request: Request, nationality: str = Form(""),
                         notes: str = Form(""), session: Session = Depends(get_session)):
     from sqlalchemy.orm.attributes import flag_modified
     from babel.numbers import list_currencies
-    from app.acting import acting_for, audit_if_other
-    acting = acting_for(session, request)
+    from app.acting import acting_for
+    acting = acting_for(session, request, write=True)
     trav = acting.traveler
     if trav is None:
         return templates.TemplateResponse(request, "travel_profile.html",
             {"request": request, "trav": None, "no_traveller": True, "acting": acting,
              "currencies": _currency_options(), "zones": _zones(),
          "countries": _country_options(), "saved": False})
-    audit_if_other(session, request, acting, "travel profile")
     nat = (nationality or "").strip().upper()
     # A real ISO-2 country only (YONDER-320); a code saved before the picker
     # existed is kept rather than silently cleared.
@@ -2666,6 +2681,16 @@ def _rename_traveler(session: Session, trav: TravelerIdentity, name: str) -> str
     A blank name keeps the current one. Returns an error message or ""."""
     name = (name or "").strip()[:128]
     if not name or name == trav.display_name:
+        return ""
+    if trav.household_id is not None:
+        # SPEC-16: a manager renames someone they look after. Only their own
+        # owner's names count (D-265): nobody else's can be tried out here.
+        if (session.query(TravelerIdentity.id)
+                .filter(func.lower(TravelerIdentity.display_name) == name.lower(),
+                        TravelerIdentity.owner_id == trav.owner_id,
+                        TravelerIdentity.id != trav.id).first()) is not None:
+            return f"The name {name} is in use, so it wasn't changed."
+        trav.display_name = name
         return ""
     taken = (session.query(TravelerIdentity)
              .filter(func.lower(TravelerIdentity.display_name) == name.lower(),
@@ -2777,7 +2802,7 @@ def discovery_profile_public(session: Session, traveler: TravelerIdentity | None
 def _discovery_form_ctx(request: Request, session: Session,
                         saved: bool = False) -> dict:
     from app.acting import acting_for
-    acting = acting_for(session, request)           # self, or an admin acting for someone
+    acting = acting_for(session, request)           # self, or someone they look after
     trav, owner = acting.traveler, acting.owner_mode
     row = _discovery_profile_row(session, trav, owner)
     d = _discovery_default()
@@ -2854,13 +2879,12 @@ async def save_discovery_profile(request: Request,
         dislikes=[k for k, v in prefs.items() if v == "dislike"],
         drinks=drink_interests, activities=activity_interests,
         mobility=mobility, notes=notes)
-    from app.acting import acting_for, audit_if_other
-    acting = acting_for(session, request)
+    from app.acting import acting_for
+    acting = acting_for(session, request, write=True)
     trav, owner = acting.traveler, acting.owner_mode
     if trav is None and not owner:   # signed in, no traveller: nowhere to keep it
         return templates.TemplateResponse(request, "discovery_profile.html",
                                           _discovery_form_ctx(request, session))
-    audit_if_other(session, request, acting, "discovery profile")
     save_discovery_values(session, trav, values, owner=owner)
     session.commit()
     return templates.TemplateResponse(request, "discovery_profile.html",
@@ -3172,6 +3196,22 @@ def add_guest(trip_id: str, request: Request, name: str = Form(""),
     if trip is None:
         return HTMLResponse("", status_code=404)
     if who.quick_add_guest(session, trip_id, name, scope.user_of(request)) is not None:
+        session.commit()
+    return _travelers_section(request, session, trip_id)
+
+
+@router.post("/{trip_id}/travelers/{traveler_id}/let-in", response_class=HTMLResponse)
+def let_traveler_in(trip_id: str, traveler_id: int, request: Request, user_id: str = Form(""),
+                    session: Session = Depends(get_session)):
+    """The trip's owner agrees that this traveller's new account sees and edits
+    the trip (SPEC-16 §6, D-199). `user_id` is the account they were shown: if
+    another one is linked by now, nothing opens."""
+    trip = scope.trip_or_none(session, request, trip_id)
+    if trip is None:
+        return HTMLResponse("", status_code=404)
+    if not scope.can_share_trip(scope.user_of(request), trip):
+        raise HTTPException(status_code=403, detail="only the trip's owner can do this")
+    if who.let_in(session, trip_id, traveler_id, user_id):
         session.commit()
     return _travelers_section(request, session, trip_id)
 

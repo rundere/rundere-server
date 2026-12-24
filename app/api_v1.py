@@ -17,6 +17,7 @@ from typing import Annotated, Any
 
 from fastapi import (APIRouter, Depends, File, Form, HTTPException, Query, Request, Response,
                      UploadFile)
+from fastapi import Path as PathParam
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -714,7 +715,7 @@ def _roster_travelers(session: Session, trip_id: str) -> list[TravelerOut]:
     endpoints return them."""
     from app.trips import who
     roster = session.query(TripTraveler).filter_by(trip_id=trip_id).all()
-    with_login = _traveler_ids_with_accounts(session, [tt.traveler_id for tt in roster])
+    with_login = who.with_login(session, [tt.traveler_id for tt in roster], trip_id)
     out = []
     for tt in roster:
         ident = session.get(TravelerIdentity, tt.traveler_id)
@@ -1844,7 +1845,8 @@ def _shares_out(session: Session, trip, user) -> TripSharesOut:
     from app.models import TripMember, TripTraveler
     members = (session.query(User).join(TripMember, TripMember.user_id == User.id)
                .filter(TripMember.trip_id == trip.id).order_by(User.username).all())
-    roster = session.query(TripTraveler.traveler_id).filter(TripTraveler.trip_id == trip.id)
+    roster = session.query(TripTraveler.traveler_id).filter(TripTraveler.trip_id == trip.id,
+                                                            scope.open_roster())
     travellers = session.query(User).filter(User.traveler_id.in_(roster)).all()
     owner = session.get(User, trip.owner_id) if trip.owner_id else None
     can_share = scope.can_share_trip(user, trip) and not demo.read_only()
@@ -2741,18 +2743,12 @@ def my_discovery_profile(session: Session, user) -> dict:
     return discovery_profile_public(session, trav, user_id=user.id)
 
 
-@router.get("/me/discovery-profile")
-def api_my_discovery_profile(user=Depends(authn.current_user),
-                             session: Session = Depends(get_session)):
-    """Your discovery profile — what Discover (and your agents) research with."""
-    return my_discovery_profile(session, user)
-
-
 # --------------------------------------------------------------------------- your preferences (5.1)
 # YONDER-408: some people never sign in to the web, so the apps view and change
-# their own discovery and packing profiles. Always the caller's own: there is no
-# acting for someone over the API (D-211), so `?for=` is never read here. The
-# web and these routes build what's stored with the same functions
+# their own discovery and packing profiles, or with `?for=` those of a person
+# without a login whom they may act for: the web's rule (`scope.can_act_for`,
+# SPEC-16 §4), so never someone with an account (D-211). The MCP tools are always
+# the caller's own. The web and these routes build what's stored with the same functions
 # (`discovery_values`, `questionnaire_answers`), so they save the same way; the
 # API is stricter only in refusing (422) a choice it doesn't know, which an app
 # built from the `options` never sends.
@@ -2798,6 +2794,39 @@ def _own_traveller(session: Session, user) -> TravelerIdentity:
     return trav
 
 
+ForPerson = Annotated[int | None, Query(alias="for", ge=1, le=2**31 - 1, description=(
+    "The traveller id of a person without a login whom you look after (SPEC-16). "
+    "Leave out for your own."))]
+
+
+def _profile_of(session: Session, user, for_id: int | None, *,
+                write: bool = False) -> TravelerIdentity:
+    """Whose profile a request is about. 404 for someone the caller can't act for,
+    never their own instead; before a write, the answer is held (`acting.hold`)."""
+    from app import acting
+    if for_id is None or for_id == user.traveler_id:
+        return _own_traveller(session, user)
+    if write:
+        trav = acting.hold(session, user, for_id)
+    else:
+        trav = (session.get(TravelerIdentity, for_id)
+                if scope.can_act_for(session, user, for_id) else None)
+    if trav is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return trav
+
+
+@router.get("/me/discovery-profile")
+def api_my_discovery_profile(for_id: ForPerson = None, user=Depends(authn.current_user),
+                             session: Session = Depends(get_session)):
+    """Your discovery profile — what Discover (and your agents) research with."""
+    if for_id is None or for_id == user.traveler_id:
+        return my_discovery_profile(session, user)
+    from app.trips.routes import discovery_profile_public
+    # No user_id: what's hidden as "not my thing" is an account's, not theirs.
+    return discovery_profile_public(session, _profile_of(session, user, for_id))
+
+
 def _unknown(field: str, given, known) -> None:
     bad = [x for x in given or () if x not in known]
     if bad:
@@ -2805,11 +2834,12 @@ def _unknown(field: str, given, known) -> None:
                             detail=f"{field}: not a known choice: {', '.join(map(str, bad))}")
 
 
-def _discovery_save(session: Session, user, body: DiscoveryProfileIn, *, merge: bool) -> dict:
+def _discovery_save(session: Session, user, body: DiscoveryProfileIn, for_id: int | None, *,
+                    merge: bool) -> dict:
     from discover import cuisines
     from app.trips.routes import (DISCOVERY_DRINKS, DISCOVERY_MOBILITY, _ACTIVITY_KEYS,
                                   discovery_editor, discovery_values, save_discovery_values)
-    trav = _own_traveller(session, user)
+    trav = _profile_of(session, user, for_id, write=True)
     # PATCH starts from what's stored, so an app that doesn't know a newer field
     # never clears it; PUT starts from a blank profile.
     base = discovery_editor(session, trav)["values"] if merge else {
@@ -2843,7 +2873,7 @@ def _discovery_save(session: Session, user, body: DiscoveryProfileIn, *, merge: 
 
 
 @router.get("/me/discovery-profile/editor")
-def api_my_discovery_editor(user=Depends(authn.current_user),
+def api_my_discovery_editor(for_id: ForPerson = None, user=Depends(authn.current_user),
                             session: Session = Depends(get_session)):
     """Your discovery profile to edit (YONDER-408): the stored keys, which you
     can send back unchanged, and every choice the form offers (`options`).
@@ -2851,24 +2881,26 @@ def api_my_discovery_editor(user=Depends(authn.current_user),
     activity ticked, as on the web. Read GET /me/discovery-profile for the
     labelled form agents use."""
     from app.trips.routes import discovery_editor
-    return discovery_editor(session, _own_traveller(session, user))
+    return discovery_editor(session, _profile_of(session, user, for_id))
 
 
 @router.patch("/me/discovery-profile")
-def api_patch_my_discovery_profile(body: DiscoveryProfileIn, user=Depends(authn.current_user),
+def api_patch_my_discovery_profile(body: DiscoveryProfileIn, for_id: ForPerson = None,
+                                   user=Depends(authn.current_user),
                                    session: Session = Depends(get_session)):
     """Change part of your discovery profile (YONDER-408). Only the fields you
     send change; everything else keeps its saved value. This is the write the
     apps should use. Returns the profile as …/editor does."""
-    return _discovery_save(session, user, body, merge=True)
+    return _discovery_save(session, user, body, for_id, merge=True)
 
 
 @router.put("/me/discovery-profile")
-def api_put_my_discovery_profile(body: DiscoveryProfileIn, user=Depends(authn.current_user),
+def api_put_my_discovery_profile(body: DiscoveryProfileIn, for_id: ForPerson = None,
+                                 user=Depends(authn.current_user),
                                  session: Session = Depends(get_session)):
     """Replace your whole discovery profile (YONDER-408). A field you leave out
     is cleared to its blank value, so send every field (prefer PATCH)."""
-    return _discovery_save(session, user, body, merge=False)
+    return _discovery_save(session, user, body, for_id, merge=False)
 
 
 class PackingQuestionnaireIn(BaseModel):
@@ -2904,26 +2936,30 @@ def _check_preferences(sent: dict) -> None:
 
 
 @router.get("/me/packing-profile")
-def api_my_packing_profile(user=Depends(authn.current_user),
+def api_my_packing_profile(for_id: ForPerson = None, user=Depends(authn.current_user),
                            session: Session = Depends(get_session)):
     """Your packing profile (YONDER-408): the questionnaire's answers and the
     packing preferences as keys, every choice the form offers (`options`), and
     how many inventory items, templates and bags you have. `answered` is false
     until the questionnaire is first saved."""
     from app.trips.packing_settings import packing_editor
-    return packing_editor(session, _own_traveller(session, user).id, user)
+    trav = _profile_of(session, user, for_id)
+    return packing_editor(session, trav.id, user, own=trav.id == user.traveler_id)
 
 
 @router.put("/me/packing-profile")
-def api_put_my_packing_profile(body: PackingProfileIn, user=Depends(authn.current_user),
+def api_put_my_packing_profile(body: PackingProfileIn, for_id: ForPerson = None,
+                               user=Depends(authn.current_user),
                                session: Session = Depends(get_session)):
     """Save the questionnaire, as the web's Save does (YONDER-408, SPEC-5 §6.3):
     it replaces your answers, and adds to your inventory and bags from them
     (add-only, so saving again is safe). A preference you leave out keeps its
-    saved value. Returns the profile plus `inventory_added` and `bags_added`."""
+    saved value. Returns the profile plus `inventory_added` and `bags_added`.
+    With `for`, nothing is added: the inventory is an account's (§6.6)."""
     from app.trips import packing_settings as ps
     from planning import catalog
-    trav = _own_traveller(session, user)
+    trav = _profile_of(session, user, for_id, write=True)
+    own = trav.id == user.traveler_id
     q, choices = body.questionnaire, catalog.QUESTIONNAIRE
     for key in ("clothing", "care", "tech", "gear"):
         _unknown(f"questionnaire.{key}", getattr(q, key), choices[key])
@@ -2938,24 +2974,136 @@ def api_put_my_packing_profile(body: PackingProfileIn, user=Depends(authn.curren
     stored = ps.packing_editor(session, trav.id, user)["preferences"]
     prefs = ps.preference_values({**stored, **{k: v for k, v in sent.items() if v is not None}})
     added, bags_added = ps.save_questionnaire(session, trav.id, answers, prefs,
-                                              seed=True, user_id=user.id)
+                                              seed=own, user_id=user.id)
     session.commit()
-    return {**ps.packing_editor(session, trav.id, user),
+    return {**ps.packing_editor(session, trav.id, user, own=own),
             "inventory_added": added, "bags_added": bags_added}
 
 
 @router.patch("/me/packing-profile")
-def api_patch_my_packing_profile(body: PackingPreferencesIn, user=Depends(authn.current_user),
+def api_patch_my_packing_profile(body: PackingPreferencesIn, for_id: ForPerson = None,
+                                 user=Depends(authn.current_user),
                                  session: Session = Depends(get_session)):
     """Change your packing preferences only (YONDER-408). The questionnaire and
     your inventory are left as they are; send the questionnaire with PUT."""
     from app.trips import packing_settings as ps
-    trav = _own_traveller(session, user)
+    trav = _profile_of(session, user, for_id, write=True)
     sent = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
     _check_preferences(sent)
     ps.save_preferences(session, trav.id, sent)
     session.commit()
-    return ps.packing_editor(session, trav.id, user)
+    return ps.packing_editor(session, trav.id, user, own=trav.id == user.traveler_id)
+
+
+# --------------------------------------------- people without a login in your household (5.3)
+# SPEC-16 §9. The rules and refusals are app/households.py's, as on the web. A
+# child getting a login is answered on the web (the manager reads who asks first).
+class HouseholdPersonOut(BaseModel):
+    id: int = Field(description="A traveller id: the `for` of the profile endpoints.")
+    name: str
+
+
+class HouseholdPeopleOut(BaseModel):
+    can_manage: bool = Field(description="You are a manager: you can add, change and "
+                                         "remove them, and open their profiles with `for`.")
+    people: list[HouseholdPersonOut]
+    can_bring: list[HouseholdPersonOut] = Field(
+        description="Travellers without a login that you made, whom you can bring in. "
+                    "Empty unless you are a manager.")
+
+
+class HouseholdPersonIn(BaseModel):
+    """Either a new person by `name`, or one of `can_bring` by `traveler_id`."""
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(None, max_length=200)
+    traveler_id: int | None = Field(None, ge=1, le=2**31 - 1)
+
+
+class HouseholdPersonPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(max_length=200)
+
+
+PersonId = Annotated[int, PathParam(ge=1, le=2**31 - 1)]
+
+
+def _household_do(what, *args):
+    from app import households
+    try:
+        return what(*args)
+    except households.NotFound:
+        raise HTTPException(status_code=404, detail="not found") from None
+    except households.NotManager:
+        raise HTTPException(status_code=403,
+                            detail="only a manager of the household can do this") from None
+    except households.Refused as why:
+        raise HTTPException(status_code=409, detail=str(why)) from None
+
+
+def _household_people(session: Session, user) -> HouseholdPeopleOut:
+    from app import households
+    me = scope.household_of(session, user)
+    if me is None:
+        raise HTTPException(status_code=404, detail="not found")
+    manager = scope.is_household_manager(session, user)
+
+    def out(rows):
+        return [HouseholdPersonOut(id=t.id, name=t.display_name) for t in rows]
+    return HouseholdPeopleOut(
+        can_manage=manager, people=out(households.people(session, me.household_id)),
+        can_bring=out(households.can_bring(session, user)) if manager else [])
+
+
+@router.get("/me/household/people", response_model=HouseholdPeopleOut)
+def api_household_people(user=Depends(authn.current_user),
+                         session: Session = Depends(get_session)):
+    """The people without a login in your household, by name (SPEC-16). 404 when
+    you aren't in one."""
+    return _household_people(session, user)
+
+
+@router.post("/me/household/people", response_model=HouseholdPeopleOut)
+def api_add_household_person(body: HouseholdPersonIn, user=Depends(authn.current_user),
+                             session: Session = Depends(get_session)):
+    """Add someone without a login (managers only): a new person by name, or a
+    traveller you made."""
+    from app import households
+    if (body.name is None) == (body.traveler_id is None):
+        raise HTTPException(status_code=422, detail="Send either name or traveler_id.")
+    if body.traveler_id is None:
+        _household_do(households.add_person, session, user, body.name)
+    else:
+        _household_do(households.bring_in, session, user, body.traveler_id)
+    return _household_people(session, user)
+
+
+@router.patch("/me/household/people/{person_id}", response_model=HouseholdPeopleOut)
+def api_rename_household_person(person_id: PersonId, body: HouseholdPersonPatch,
+                                user=Depends(authn.current_user),
+                                session: Session = Depends(get_session)):
+    from app import households
+    _household_do(households.rename_person, session, user, person_id, body.name)
+    return _household_people(session, user)
+
+
+@router.delete("/me/household/people/{person_id}", response_model=HouseholdPeopleOut)
+def api_remove_household_person(person_id: PersonId, user=Depends(authn.current_user),
+                                session: Session = Depends(get_session)):
+    """Delete them, with their homes, travel details, packing and preferences. A
+    trip they are on keeps their name. It can't be undone."""
+    from app import households
+    _household_do(households.remove_person, session, user, person_id)
+    return _household_people(session, user)
+
+
+@router.post("/me/household/people/{person_id}/hand-back", response_model=HouseholdPeopleOut)
+def api_hand_back_household_person(person_id: PersonId, user=Depends(authn.current_user),
+                                   session: Session = Depends(get_session)):
+    """Take them out of the household with everything entered for them. They go
+    back to the manager who added them."""
+    from app import households
+    _household_do(households.hand_back, session, user, person_id)
+    return _household_people(session, user)
 
 
 # ----------------------------------------------------------- your inventory, bags, templates (5.1)
