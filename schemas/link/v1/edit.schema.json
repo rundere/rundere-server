@@ -1,0 +1,462 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /link/v1/trip/edits",
+  "description": "One change to one timeline item, version 1 (SPEC-14 §9). Strict both ways: a host refuses a field it doesn't know, so a guest's server sends new ones only to a host that said it takes them.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "action"
+  ],
+  "properties": {
+    "id": {
+      "description": "The guest's server makes it. The same one again is the same change.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{16,64}$"
+    },
+    "action": {
+      "enum": [
+        "add",
+        "change",
+        "lock",
+        "unlock",
+        "withdraw"
+      ]
+    },
+    "ref": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "version": {
+      "description": "The item's `version` as the guest has it.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "item": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What to change; what isn't named stays. For `add`, the new item.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{1,24}$"
+        },
+        "values": {
+          "description": "The fields that change, or null to clear one. Which a type has is app/trip_outgoing.py's list.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "when": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2})?$"
+            },
+            "endWhen": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2})?$"
+            },
+            "airline": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "flightNumber": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "from": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "to": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "confirmation": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "mapLink": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "sourceLink": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "notes": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 20000
+            },
+            "operator": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "trainNumber": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "route": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "distance": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "company": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "pickupLocation": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "dropoffLocation": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "type": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "address": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "duration": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "provider": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "location": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "venue": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "seat": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "partySize": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "vessel": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "departurePort": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "arrivalPort": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "cabin": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 20000
+            }
+          }
+        },
+        "for": {
+          "description": "Refs of the people it is for. Empty = everyone.",
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          }
+        },
+        "proposed": {
+          "description": "Propose a time (D-253). Without `end` the item keeps its length.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "start"
+          ],
+          "properties": {
+            "start": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2})?$"
+            },
+            "end": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2})?$"
+            }
+          }
+        },
+        "cancelled": {
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "With `cancelled: true`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 300
+        },
+        "points": {
+          "description": "Where the text that changed is, as the guest's server found it. Positions only: the host asks nobody about them.",
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "role",
+              "label",
+              "lat",
+              "lon",
+              "source"
+            ],
+            "properties": {
+              "role": {
+                "enum": [
+                  "from",
+                  "to",
+                  "via",
+                  "place"
+                ]
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 1000
+              },
+              "lat": {
+                "type": "number",
+                "minimum": -90,
+                "maximum": 90
+              },
+              "lon": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180
+              },
+              "source": {
+                "description": "Found from a map link, or from the item's text. A pin from a link goes only where the link goes.",
+                "enum": [
+                  "link",
+                  "text"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "unlock": {
+      "description": "With `withdraw`: a firm item is unlocked first (D-253).",
+      "type": "boolean"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "add"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "item"
+        ],
+        "properties": {
+          "ref": false,
+          "version": false,
+          "unlock": false,
+          "item": {
+            "required": [
+              "type",
+              "values"
+            ],
+            "properties": {
+              "cancelled": false,
+              "reason": false
+            }
+          }
+        }
+      },
+      "else": {
+        "required": [
+          "ref",
+          "version"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "change"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "item"
+        ],
+        "properties": {
+          "unlock": false,
+          "item": {
+            "minProperties": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "enum": [
+              "lock",
+              "unlock",
+              "withdraw"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "item": false
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "enum": [
+              "lock",
+              "unlock"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "unlock": false
+        }
+      }
+    }
+  ]
+}

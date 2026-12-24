@@ -3,6 +3,18 @@
   <div class="dialog blueprint bp-dialog-tall">
     <div class="dialog-title">{{ title }}</div>
     <form class="dialog-body" hx-post="{{ action }}" hx-target="#modal-root" hx-swap="innerHTML">
+      {% if edit_id %}
+      {# SPEC-14 §9: on another server's trip, which version this is about and which save. #}
+      <input type="hidden" name="edit_id" value="{{ edit_id }}">
+      {% if version %}<input type="hidden" name="version" value="{{ version }}">{% endif %}
+      {% endif %}
+      {% if save_error %}<p class="yn-any-text" role="alert" style="margin-top:0;color:var(--rd-danger)">{{ save_error }}</p>{% endif %}
+      {% if now %}
+      <div class="field">
+        <label>How it is now</label>
+        {% for row in now %}<div class="bp-who-hint yn-any-text">{{ row.label }}: {{ row.value }}</div>{% endfor %}
+      </div>
+      {% endif %}
       {% if discovery_item_id %}
       {# Added from a Discover item (4.5): link the two once saved. #}
       <input type="hidden" name="discovery_item_id" value="{{ discovery_item_id }}">

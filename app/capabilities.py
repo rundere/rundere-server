@@ -57,5 +57,5 @@ def current() -> list[str]:
     if trip_links.hosting():
         names.append("trip_invites")       # /trips/{id}/links: invite people on other servers (SPEC-14 §8)
     if linked_trips.joining():
-        names.append("linked_trips")       # people here join trips on other servers; hosted_on and refreshed_at on TripSummary (SPEC-14 §8)
+        names.append("linked_trips")       # people here join trips on other servers; hosted_on, refreshed_at and can_edit_items on TripSummary (SPEC-14 §8, §9)
     return names

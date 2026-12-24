@@ -5,6 +5,7 @@
 - **POST /link/v1/preview**   a code in, what the invitation is for out.
 - **POST /link/v1/join**      a code traded for a credential.
 - **GET /link/v1/trip**       the trip (app/link_payload.py), with an ETag.
+- **POST /link/v1/trip/edits**  a traveller changes one item (app/link_edits.py).
 - **DELETE /link/v1/trip**    the guest leaves.
 
 Nothing here looks at who is signed in: these routes take a code or a link's own
@@ -34,7 +35,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app import link_payload, server_identity, trip_links
+from app import link_edits, link_payload, server_identity, trip_links
 from app.auth import RateLimiter, client_ip
 from app.db import get_session
 from app.models import Trip
@@ -53,6 +54,8 @@ bad_code_limiter = RateLimiter(30, 10 * 60)
 bad_credential_limiter = RateLimiter(30, 10 * 60)
 # Everything a known link asks, by link. A refresh is due every 5 minutes at most.
 link_limiter = RateLimiter(120, 60 * 60)
+# Changes have their own, so that a busy evening of planning doesn't stop the refreshes.
+edit_limiter = RateLimiter(240, 60 * 60)
 
 
 async def guard(request: Request, call_next):
@@ -103,17 +106,22 @@ def _no_invitation(request: Request) -> HTTPException:
     return _fail(404, "this invitation can't be used")
 
 
-async def _body(request: Request) -> dict:
-    """The JSON object sent, or a 400 that repeats none of it."""
+async def _raw(request: Request, limit: int) -> bytes:
     raw = b""
     try:
         async with asyncio.timeout(BODY_SECONDS):
             async for chunk in request.stream():
                 raw += chunk
-                if len(raw) > MAX_BODY:
+                if len(raw) > limit:
                     raise _fail(413, "request too large")
     except TimeoutError:
         raise _fail(408, "the request took too long to arrive") from None
+    return raw
+
+
+async def _body(request: Request) -> dict:
+    """The JSON object sent, or a 400 that repeats none of it."""
+    raw = await _raw(request, MAX_BODY)
     try:
         body = json.loads(raw)
     except (ValueError, RecursionError):
@@ -189,7 +197,7 @@ def join(request: Request, body: dict = Depends(_body), session: Session = Depen
 
 
 # --------------------------------------------------------------------------- credentials
-def _link(request: Request, session: Session = Depends(get_session)):
+def _known(request: Request, session: Session, limiter: RateLimiter):
     """The link whose credential this is. 401 for one never seen, 410 for one that
     ended, which is said to nobody else."""
     scheme, _, credential = request.headers.get("authorization", "").partition(" ")
@@ -201,11 +209,27 @@ def _link(request: Request, session: Session = Depends(get_session)):
             raise _slow_down()
         bad_credential_limiter.record(address)
         raise _fail(401, "unknown link", **{"WWW-Authenticate": "Bearer"})
-    if not link_limiter.allow(link.id):
+    if not limiter.allow(link.id):
         raise _slow_down()
     if link.ended_at is not None:
         raise _gone()
     return link
+
+
+def _link(request: Request, session: Session = Depends(get_session)):
+    return _known(request, session, link_limiter)
+
+
+def _editor(request: Request, session: Session = Depends(get_session)) -> str:
+    """The link's id, with the database let go again: the body is still to come, as
+    slowly as its sender likes."""
+    link_id = _known(request, session, edit_limiter).id
+    session.rollback()
+    return link_id
+
+
+async def _change(request: Request) -> bytes:
+    return await _raw(request, link_edits.MAX_BODY)
 
 
 def _same(header: str, etag: str) -> bool:
@@ -223,8 +247,11 @@ def trip(request: Request, link=Depends(_link), session: Session = Depends(get_s
         # The owner is away (deactivated, or waiting to be deleted). It may come
         # back, so not a 410, which would delete the copy (§5.4).
         raise HTTPException(404)
+    # Said by a guest's server that can edit (§9). One that can't gets what it always got.
+    asked = link_payload.EDITING in request.headers.get(link_payload.ACCEPTS, "").split(",")
     try:
-        doc = link_payload.document(session, link, found)
+        doc = link_payload.document(session, link, found, editing=asked
+                                    and link_edits.may_edit(session, link, found))
         data, etag = link_payload.encode(doc)
         fresh = _same(request.headers.get("if-none-match", ""), etag)
         if not fresh:
@@ -239,6 +266,45 @@ def trip(request: Request, link=Depends(_link), session: Session = Depends(get_s
     if fresh:
         return Response(status_code=304, headers=headers)
     return Response(data, media_type="application/json", headers=headers)
+
+
+def _answer(status: int, data: bytes | None = None, etag: str | None = None,
+            **said) -> Response:
+    """`said`, with the trip as it is now beside it when there is one."""
+    start = json.dumps({"version": link_payload.VERSION, **said}).encode()
+    if data is None:
+        return Response(start, status, media_type="application/json")
+    return Response(start[:-1] + b',"trip":' + data + b"}", status, {"ETag": etag},
+                    media_type="application/json")
+
+
+# The credential is looked up before the body is read: `link_id` stays in front.
+@router.post("/link/v1/trip/edits")
+def edit(link_id: str = Depends(_editor), raw: bytes = Depends(_change),
+         session: Session = Depends(get_session)):
+    try:
+        ref, data, etag = link_edits.apply(session, link_id, link_edits.read(raw))
+    except link_edits.Refused as why:
+        session.rollback()
+        return _answer(link_edits.STATUS[why.code], why.current, why.etag, code=why.code)
+    except link_edits.Ended:
+        raise _gone() from None
+    except link_edits.Paused:
+        raise HTTPException(404) from None
+    except link_edits.TooMany:
+        raise _slow_down() from None
+    except link_payload.TooLarge:
+        raise _fail(413, "this trip is too large to share with another server") from None
+    except link_payload.Refused:
+        session.rollback()
+        log.error("a trip could not be written for another server after a change")
+        raise _fail(500, "this trip can't be read right now") from None
+    except SQLAlchemyError as ex:
+        # Not the error itself: a database's message holds the values it was given.
+        session.rollback()
+        log.error("a change from another server could not be saved (%s)", type(ex).__name__)
+        raise _fail(503, "try again shortly", **{"Retry-After": "5"}) from None
+    return _answer(200, data, etag, ref=ref)
 
 
 @router.delete("/link/v1/trip")

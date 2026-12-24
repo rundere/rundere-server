@@ -63,7 +63,8 @@ HAND, DELETE = "hand", "delete"
 _STEPS: dict[str, str] = {
     # trips (§3.4)
     "trips": "trips", "trip_travelers": "trips", "trip_activities": "trips",
-    "trip_activity_travelers": "trips", "trip_expense_shares": "trips",
+    "trip_activity_travelers": "trips", "trip_link_edits": "trips",
+    "trip_expense_shares": "trips",
     "trip_budget_travelers": "trips",
     "trip_members": "surviving_trips", "trip_links": "surviving_trips",
     "trip_share_requests": "surviving_trips",

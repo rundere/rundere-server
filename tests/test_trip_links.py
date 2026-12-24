@@ -872,7 +872,7 @@ def test_a_trip_too_large_or_wrong_is_not_sent(w, monkeypatch):
         monkeypatch.setattr(settings, k, v)
     real = link_payload.document
     monkeypatch.setattr(link_payload, "document",
-                        lambda *a: {**real(*a), "notes": f"{SECRET} new column"})
+                        lambda *a, **kw: {**real(*a, **kw), "notes": f"{SECRET} new column"})
     r = g.trip()
     assert r.status_code == 500 and SECRET not in r.text
 

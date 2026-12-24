@@ -37,24 +37,52 @@ ALLOWED = {
 }
 ALLOWED_TOOLS = {"create_journal_entry", "attach_journal_entry", "update_journal_entry",
                  "duplicate_journal_entry"}
+# SPEC-14 §9: on a copy whose host takes a traveller's changes, these ask the host. Here it
+# can't be reached, so they may answer what they like, and still change nothing.
+_ITEM, _API = "/trips/{trip_id}/activity", "/api/v1/trips/{trip_id}/activities"
+THROUGH_HOST = {
+    ("post", _ITEM), *(("post", f"{_ITEM}/{{activity_id}}{x}") for x in (
+        "", "/cancel", "/restore", "/move", "/lock", "/unlock", "/proposal/withdraw")),
+    ("post", _API), ("patch", f"{_API}/{{activity_id}}"),
+    ("put", f"{_API}/{{activity_id}}/proposal"), ("delete", f"{_API}/{{activity_id}}/proposal"),
+    ("post", f"{_API}/{{activity_id}}/lock"), ("post", f"{_API}/{{activity_id}}/unlock")}
 MAY_POINT_AT_IT = {"journal_entries"}
 
 
-@pytest.fixture()
-def linked(world):   # noqa: F811
-    """Ana, with the ids of the trip she joined where her own trip's were."""
+@pytest.fixture(params=["viewer", "traveller"])
+def linked(world, request, monkeypatch):   # noqa: F811
+    """Ana, with the ids of the trip she joined where her own trip's were. Once as a viewer,
+    and once as a traveller whose changes the host takes (§9)."""
     people, client, engine = world
     ana = people["ana"]
     with db.SessionLocal() as s:
         # Someone else who manages her household sees no more than a stranger (SPEC-16).
         s.query(m.HouseholdMember).filter_by(user_id=ana.ids["member_id"]).update(
             {"role": "manager"})
+        if request.param == "traveller":
+            _takes_changes(s, ana, monkeypatch)
         s.commit()
         manager = SimpleNamespace(user=s.get(m.User, ana.ids["member_id"]))
     asked_about = SimpleNamespace(**{**vars(ana), "ids": {**ana.ids, **ana.joined}})
-    return SimpleNamespace(ana=ana, about=asked_about, client=client, engine=engine,
+    return SimpleNamespace(editable=request.param == "traveller", ana=ana, about=asked_about, client=client, engine=engine,
                            others={"stranger": people["ben"], "admin": people["root"],
                                    "household manager": manager})
+
+
+def _takes_changes(s, ana, monkeypatch):
+    """The host is at an address that never answers."""
+    from app import linked_trips, secretbox
+    for name, value in (("links_join", True), ("secrets_key", "ab" * 32), ("secrets_keys", ""),
+                        ("secrets_key_file", ""), ("integration_allowed_hosts", "127.0.0.1:9")):
+        monkeypatch.setattr(settings, name, value)
+    link = s.query(m.LinkedTrip).filter_by(trip_id=ana.joined["trip_id"]).one()
+    link.role, link.editing, link.state = "traveller", True, linked_trips.OK
+    link.host_url = "http://127.0.0.1:9"
+    link.credential_ct = secretbox.encrypt("example", linked_trips._aad(link))
+    s.query(m.Origin).filter_by(local_id=ana.joined["activity_id"]).delete()
+    s.add(m.Origin(user_id=link.user_id, via=linked_trips.VIA, server_id=link.host_server_id,
+                   kind="activity", origin_id="ref-one", version="0" * 32,
+                   local_id=ana.joined["activity_id"]))
 
 
 def _copy(engine, joined):
@@ -62,6 +90,7 @@ def _copy(engine, joined):
     ids = {joined["trip_id"], joined["activity_id"]}
     return {key: json.dumps(row, default=str, sort_keys=True)
             for key, row in _rows(engine).items() if key[0] not in MAY_POINT_AT_IT
+            and key[0] != "linked_trips"         # when it was last asked, and what it said
             and (ids & {str(v) for v in row.values()}
                  or key[0] == "traveler_identities" and row["link_id"])}
 
@@ -77,7 +106,7 @@ def _names_a_trip(path, op, about):
 
 
 def test_no_route_changes_a_linked_trip(linked):
-    before, bad, asked = _copy(linked.engine, linked.about.joined), [], 0
+    before, bad, asked, sent = _copy(linked.engine, linked.about.joined), [], 0, set()
     assert before
     for method, path, op in _operations():
         if method == "get" or path.startswith(("/users", "/account", "/logout")):
@@ -94,18 +123,21 @@ def test_no_route_changes_a_linked_trip(linked):
             bad.append(f"{method} {path} ({r.status_code}) changed the copy: "
                        f"{sorted(k[0] for k in now.keys() ^ before.keys()) or 'in place'}")
             before = now
-        if "{trip_id}" in path and r.status_code not in (403, 404):
+        if linked.editable and (method, path) in THROUGH_HOST:
+            sent.add((method, path)) if r.status_code != 403 else None
+        elif "{trip_id}" in path and r.status_code not in (403, 404):
             bad.append(f"{method} {path} answered {r.status_code}: refuse it, or list it in "
                        "ALLOWED with the reason")
         elif _names_a_trip(path, op, linked.about) and not said_yes and r.status_code >= 500:
             bad.append(f"{method} {path}: {r.status_code} {r.text[:200]}")
     assert asked > 100
+    assert sent == (THROUGH_HOST if linked.editable else set())
     assert not bad, "\n".join(bad)
 
 
 def test_the_list_of_exceptions_is_current():
     there = {(method, path) for method, path, _ in _operations()}
-    assert not set(ALLOWED) - there
+    assert not (set(ALLOWED) | THROUGH_HOST) - there
 
 
 @pytest.mark.parametrize("who", ["stranger", "admin", "household manager"])
@@ -195,8 +227,17 @@ def test_every_answer_to_an_agent_says_whose_words_they_are(linked):
                 bad.append(name)
     assert held >= {"list_trips", "get_trip", "list_trip_travelers"}
     assert not bad, bad
-    # Their own trip isn't labelled.
+    # On their own trip, what somebody changed from another server is; without that, nothing.
     own = rpc("tools/call", {"name": "get_trip", "arguments": {"trip_id": linked.ana.trip_id}})
+    assert "Somebody on another server" in json.dumps(own)
+    with db.SessionLocal() as s:
+        edit = s.query(m.TripLinkEdit).filter_by(trip_id=linked.ana.trip_id).one()
+        edit.activity_id, item = "none", edit.activity_id
+        s.commit()
+    own = rpc("tools/call", {"name": "get_trip", "arguments": {"trip_id": linked.ana.trip_id}})
+    with db.SessionLocal() as s:
+        s.query(m.TripLinkEdit).filter_by(trip_id=linked.ana.trip_id).update({"activity_id": item})
+        s.commit()
     assert "from_another_server" not in json.dumps(own)
 
 

@@ -346,6 +346,8 @@ def tidy(session: Session) -> None:
         {"code_hash": None, "code_expires_at": None}, synchronize_session=False)
     session.query(TripLink).filter(
         TripLink.ended_at <= now - timedelta(days=REMEMBER_DAYS)).delete(synchronize_session=False)
+    from app import link_edits
+    link_edits.tidy(session)
     session.commit()
 
 

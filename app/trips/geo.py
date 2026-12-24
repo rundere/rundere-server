@@ -10,7 +10,8 @@ whenever the location-relevant values change, and never edited by hand.
 Shape (JSON):
     {"points": [{"role": "from"|"to"|"via"|"place", "label": str,
                  "lat": float, "lon": float,
-                 "source": "link"|"capture"|"airport"|"photon"}],
+                 "source": "link"|"capture"|"airport"|"photon"|
+                           "guest" (found on another server, SPEC-14 §9)}],
      "route":  {"polyline": str (polyline6), "distance_km": float,
                 "duration_minutes": int,
                 "provider": "valhalla"|"ors"|"osrm"|"capture"},   # road trips only

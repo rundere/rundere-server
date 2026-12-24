@@ -117,6 +117,34 @@ def remove_from_trip(session: Session, trip_id: str, traveler_id: int) -> None:
         ).delete(synchronize_session=False)
 
 
+# --------------------------------------------------------------------------- who did it
+def author(traveler_id: int | None) -> str:
+    """How `proposed_by` and `cancelled_by` name someone without an account here: a
+    person on another server who changed a trip here, or one there on a linked trip's
+    copy (SPEC-14 §9). Not a user id, so it matches no account. None: somebody, and it
+    isn't known who, which isn't the same as the server's own suggestion."""
+    return f"t:{'' if traveler_id is None else traveler_id}"
+
+
+def author_names(session: Session, acts) -> dict[str, str]:
+    """{`proposed_by`: the name a card shows}: a person's name as a traveller, else their
+    username. Someone without an account is named only while they are on the trip."""
+    from app.models import TravelerIdentity, User
+    acts = [a for a in acts if a.proposed_by]
+    if not acts:
+        return {}
+    ids = {a.proposed_by for a in acts}
+    out = {u.id: name or u.username for u, name in session.query(
+        User, TravelerIdentity.display_name).outerjoin(
+        TravelerIdentity, TravelerIdentity.id == User.traveler_id).filter(User.id.in_(ids))}
+    if any(i.startswith("t:") for i in ids):
+        out.update((author(tid), name) for tid, name in session.query(
+            TravelerIdentity.id, TravelerIdentity.display_name).join(
+            TripTraveler, TripTraveler.traveler_id == TravelerIdentity.id).filter(
+            TripTraveler.trip_id.in_({a.trip_id for a in acts})))
+    return out
+
+
 # --------------------------------------------------------------------------- the trip roster
 # Who's on the trip (TripTraveler), shared by the web's Who's-traveling section
 # and /api/v1 (YONDER-404) so both add, quick-add and remove the same way.

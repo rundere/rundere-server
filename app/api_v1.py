@@ -64,8 +64,14 @@ class TripSummary(BaseModel):
     can_edit: bool = False
     # D-199 (YONDER-185): the caller's tier on the trip — owner | traveller |
     # admin (edit through admin sharing) | viewer (a view-only share). `can_edit`
-    # stays for older app builds; it is true exactly when my_role isn't viewer.
+    # stays for older app builds; it is true exactly when my_role isn't viewer,
+    # except on a linked trip (`hosted_on`), where it is always false.
     my_role: str = "viewer"
+    # Whether the caller may add, change, move and cancel timeline items: with
+    # `can_edit`, and also on a trip on another server that takes their changes
+    # (SPEC-14 §9). There nothing else can be changed, an item can't be deleted, and
+    # a change can fail because that server is down (503) or the item is newer (409).
+    can_edit_items: bool = False
     # D-259 Match my next trip: the trip's own theme (an editor's override, None =
     # use the proposal) and the theme the local model proposed from its
     # destinations and months (None until made, or with AI off).
@@ -78,7 +84,8 @@ class TripSummary(BaseModel):
     cancel_reason: str | None = None
     # SPEC-14 §8 (capability linked_trips): set on a copy of a trip on another
     # server: that server's address, and when the copy was last like it. The copy
-    # is always `my_role: viewer`, and its `owner_id` is null: the owner is over there.
+    # is `my_role: viewer`, or `traveller` when that server takes the caller's changes
+    # (see `can_edit_items`), and its `owner_id` is null: the owner is over there.
     hosted_on: str | None = None
     refreshed_at: Instant = None
 
@@ -700,7 +707,7 @@ def _trip_summary(session: Session, t: Trip, user, acts=None, loaded=None,
                   link=None) -> TripSummary:
     """`acts`, `loaded` (scope.Loaded) and `link` (the LinkedTrip of a copy): what a
     list has already read."""
-    from app import link_client, linked_trips
+    from app import link_client, linked_edits, linked_trips
     from app.trips import proposals
     from app.trips.routes import trip_route_codes
     # D-252: counted from what this person sees, so a viewer's count doesn't
@@ -710,10 +717,13 @@ def _trip_summary(session: Session, t: Trip, user, acts=None, loaded=None,
     flights = [a for a in acts if a.type == "flight"]
     linked = scope.is_linked(t)
     link = link or linked_trips.of(session, t)
+    can_edit = scope.can_edit_trip(session, user, t, loaded)
     return TripSummary(id=t.id, name=t.name, start_date=t.start_date,
                        end_date=t.end_date, source=t.source, owner_id=None if linked else t.owner_id,
                        activity_count=n, airports=trip_route_codes(flights, limit=None),
-                       notes=t.notes, can_edit=scope.can_edit_trip(session, user, t, loaded),
+                       notes=t.notes, can_edit=can_edit,
+                       can_edit_items=can_edit or linked_edits.open_now(session, user, t, link,
+                                                                        loaded),
                        my_role=scope.trip_role(session, user, t, loaded) or "viewer",
                        theme=t.theme, theme_suggestion=t.theme_suggestion,
                        cancelled=t.cancelled_at is not None, cancelled_at=t.cancelled_at,
@@ -780,7 +790,8 @@ def _activity_out(a: TripActivity, traveler_ids: list[int] | None = None, *,
 
 
 def _proposer_names(session: Session, acts) -> dict[str, str]:
-    return _user_names(session, [a.proposed_by for a in acts if a.proposed_by])
+    from app.trips import who
+    return who.author_names(session, acts)
 
 
 def _editor_out(session: Session, a: TripActivity, tagged: list[int]) -> ActivityOut:
@@ -839,7 +850,8 @@ def _snapshot(session: Session, trip: Trip, user, include_cancelled: bool = Fals
         acts = proposals.active(acts)
     # D-199: a viewer gets the timeline and map only. Discover, packing, the
     # discovery profile and linked captures belong to the people travelling.
-    viewer = scope.trip_role(session, user, trip) == "viewer"
+    # On a linked trip there is none of it, whoever they are there (SPEC-14 §6.2).
+    viewer = scope.is_linked(trip) or scope.trip_role(session, user, trip) == "viewer"
     from app.trips import who
     tags = who.activity_map(session, [a.id for a in acts])
     sees = scope.sees_proposals(session, user, trip)
@@ -2230,9 +2242,43 @@ def _propose_or_400(a: TripActivity, start: str, end: str | None, user) -> None:
         raise HTTPException(400, str(err)) from None
 
 
+def _through_host(session: Session, user, trip_id: str) -> bool:
+    """SPEC-14 §9: a traveller's change to a trip on another server goes to that server
+    (app/linked_edits.py). Each route here that changes an item asks this first; one that
+    doesn't refuses, because can_edit_trip is False for a copy."""
+    return scope.edits_through_host(session, user, session.get(Trip, trip_id))
+
+
+def _on_the_host(session: Session, user, trip_id: str, activity_id: str | None = None,
+                 **change) -> TripActivity:
+    """The item as the copy has it once the host made the change."""
+    from app import linked_edits
+    try:
+        done = linked_edits.send(session, user, trip_id, linked_edits.Change(**change),
+                                 activity_id)
+    except linked_edits.NotSaved as why:
+        raise HTTPException(why.status, str(why)) from None
+    return session.get(TripActivity, done, populate_existing=True)
+
+
+def _linked_out(session: Session, a: TripActivity) -> ActivityOut:
+    from app.trips import who
+    return _editor_out(session, a, who.activity_map(session, [a.id]).get(a.id, []))
+
+
 @router.post("/trips/{trip_id}/activities", response_model=ActivityOut, status_code=201)
 def api_add_activity(trip_id: str, body: ActivityIn,
                      user=Depends(authn.current_user), session: Session = Depends(get_session)):
+    if _through_host(session, user, trip_id):
+        t, raw, proposed = _activity_type_or_400(body.type), dict(body.values or {}), None
+        if body.propose:
+            start, end = _take_times(t.key, raw, body.starts_at)
+            proposed = (start, end) if start else None
+        elif body.starts_at and not raw.get("when"):
+            raw["when"] = body.starts_at
+        return _linked_out(session, _on_the_host(
+            session, user, trip_id, action="add", kind=t.key, values=raw, proposed=proposed,
+            travelers=body.traveler_ids))
     trip = scope.require_trip(session, user, trip_id, edit=True)
     t = _activity_type_or_400(body.type)
     from app.trips.enrich import prepare_activity
@@ -2409,6 +2455,8 @@ def api_item_to_timeline(trip_id: str, item_id: str, body: ItemToTimelineIn,
 @router.patch("/trips/{trip_id}/activities/{activity_id}", response_model=ActivityOut)
 def api_update_activity(trip_id: str, activity_id: str, body: ActivityPatch,
                         user=Depends(authn.current_user), session: Session = Depends(get_session)):
+    if _through_host(session, user, trip_id):
+        return _linked_out(session, _change_on_the_host(session, user, trip_id, activity_id, body))
     scope.require_trip(session, user, trip_id, edit=True)
     a = session.get(TripActivity, activity_id)
     if a is None or a.trip_id != trip_id:
@@ -2455,6 +2503,25 @@ def api_update_activity(trip_id: str, activity_id: str, body: ActivityPatch,
     session.commit()
     session.refresh(a)
     return _editor_out(session, a, tagged)
+
+
+def _change_on_the_host(session: Session, user, trip_id: str, activity_id: str,
+                        body: ActivityPatch) -> TripActivity:
+    a = session.get(TripActivity, activity_id)
+    if a is None or a.trip_id != trip_id:
+        raise HTTPException(404, "activity not found")
+    kind = _activity_type_or_400(body.type).key if body.type is not None else a.type
+    values, proposed = dict(body.values) if body.values is not None else None, None
+    if body.propose:
+        start, end = _take_times(kind, values if values is not None else {}, body.starts_at)
+        proposed = (start, end) if start else None
+        if values is not None:
+            values |= {k: v for k in ("when", "endWhen") if (v := (a.values or {}).get(k))}
+    elif body.starts_at is not None:
+        values = {**(values if values is not None else a.values or {}), "when": body.starts_at}
+    return _on_the_host(session, user, trip_id, activity_id, kind=kind, values=values,
+                        proposed=proposed, travelers=body.traveler_ids,
+                        cancelled=body.cancelled, reason=body.cancel_reason)
 
 
 @router.delete("/trips/{trip_id}/activities/{activity_id}", status_code=204)
@@ -2514,7 +2581,7 @@ class LockAllOut(BaseModel):
 
 
 def _proposal_target(session: Session, user, trip_id: str, activity_id: str):
-    scope.require_trip(session, user, trip_id, edit=True)
+    scope.require_trip(session, user, trip_id, edit=not _through_host(session, user, trip_id))
     a = session.get(TripActivity, activity_id)
     if a is None or a.trip_id != trip_id:
         raise HTTPException(404, "activity not found")
@@ -2573,6 +2640,9 @@ def api_propose(trip_id: str, activity_id: str, body: ProposalIn,
         raise HTTPException(400, "give start, or day (with after_id or before_id)")
     if body.same_day:
         _step_or_409(lambda: proposals.keep_day(a, start))
+    if _through_host(session, user, trip_id):
+        return _proposal_out(_on_the_host(session, user, trip_id, activity_id,
+                                          proposed=(start, end)))
     _step_or_409(lambda: proposals.propose(a, start, end, by=getattr(user, "id", None)))
     session.commit()
     return _proposal_out(a)
@@ -2587,6 +2657,9 @@ def api_withdraw_proposal(trip_id: str, activity_id: str, unlock: bool = False,
     unschedules it, in one transaction (§16.3). It never deletes the item."""
     from app.trips import proposals
     a = _proposal_target(session, user, trip_id, activity_id)
+    if _through_host(session, user, trip_id):
+        a = _on_the_host(session, user, trip_id, activity_id, action="withdraw", unlock=unlock)
+        return _proposal_out(a, "discarded" if a.starts_at else "unscheduled")
     outcome = _step_or_409(lambda: proposals.withdraw(a, unlock_first=unlock,
                                                       by=getattr(user, "id", None)))
     session.commit()
@@ -2600,6 +2673,8 @@ def api_unlock(trip_id: str, activity_id: str, user=Depends(authn.current_user),
     planning but stays on its day. 409 if it's already a proposal or a Note."""
     from app.trips import proposals
     a = _proposal_target(session, user, trip_id, activity_id)
+    if _through_host(session, user, trip_id):
+        return _proposal_out(_on_the_host(session, user, trip_id, activity_id, action="unlock"))
     _step_or_409(lambda: proposals.unlock(a, by=getattr(user, "id", None)))
     session.commit()
     return _proposal_out(a)
@@ -2611,6 +2686,8 @@ def api_lock(trip_id: str, activity_id: str, user=Depends(authn.current_user),
     """Lock it in: the proposed times become the firm ones. 409 with nothing proposed."""
     from app.trips import proposals
     a = _proposal_target(session, user, trip_id, activity_id)
+    if _through_host(session, user, trip_id):
+        return _proposal_out(_on_the_host(session, user, trip_id, activity_id, action="lock"))
     _step_or_409(lambda: proposals.lock(a))
     session.commit()
     return _proposal_out(a)

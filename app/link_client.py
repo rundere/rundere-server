@@ -56,6 +56,9 @@ NEWER = "newer"                          # a protocol version this server doesn'
 UNKNOWN = "unknown"                      # 401
 ENDED = "ended"                          # 410
 CROWDED = "crowded"                      # too many exchanges in progress here
+# What a host says of a change it didn't make (§9, app/link_edits.py).
+REFUSALS = {403: {"not_allowed"}, 409: {"stale", "missing", "reused"},
+            422: {"invalid", "not_now", "full"}}
 
 
 class HostError(Exception):
@@ -156,12 +159,13 @@ def _retry_after(headers) -> int | None:
 
 def _ask(method: str, host_url: str, path: str, *, body: dict | None = None,
          credential: str | None = None, etag: str | None = None,
-         limit: int = MAX_SMALL) -> Answer:
+         limit: int = MAX_SMALL, refusals=()) -> Answer:
+    """`refusals`: statuses whose body is an answer too."""
     headers = {"Accept": "application/json", "Accept-Encoding": "identity",
-               "User-Agent": "Rundere-link/1"}
+               "User-Agent": "Rundere-link/1", link_payload.ACCEPTS: link_payload.EDITING}
     data = None
     if body is not None:
-        data = json.dumps(body).encode()
+        data = json.dumps(body, ensure_ascii=False).encode()
         headers["Content-Type"] = "application/json"
     if credential is not None:
         headers["Authorization"] = f"Bearer {credential}"
@@ -172,17 +176,26 @@ def _ask(method: str, host_url: str, path: str, *, body: dict | None = None,
             req = urllib.request.Request(host_url + path, data=data, headers=headers,
                                          method=method)
             with netpolicy.guarded_opener(end).open(req, timeout=READ_TIMEOUT) as resp:
-                got = Answer(resp.status, _read(resp, limit), _etag(resp.headers))
-                if end.passed:                   # cut off, which can look like the end
-                    raise HostError(TIMEOUT)
-                return got
+                return _whole(resp, resp.status, limit, end)
         except urllib.error.HTTPError as ex:
             with ex:
-                raise _status(ex) from None
+                if ex.code not in refusals:
+                    raise _status(ex) from None
+                try:
+                    return _whole(ex, ex.code, limit, end)
+                except (OSError, http.client.HTTPException, ValueError) as broke:
+                    raise HostError(_reason(broke, end)) from None
         except urllib.error.URLError as ex:
             raise HostError(_reason(ex.reason, end)) from None
         except (OSError, http.client.HTTPException, ValueError) as ex:
             raise HostError(_reason(ex, end)) from None
+
+
+def _whole(resp, status: int, limit: int, end) -> Answer:
+    got = Answer(status, _read(resp, limit), _etag(resp.headers))
+    if end.passed:                               # cut off, which can look like the end
+        raise HostError(TIMEOUT)
+    return got
 
 
 def _reason(why, end) -> str:
@@ -212,7 +225,7 @@ def _status(ex) -> HostError:
 
 # A trip of 2,000 items that fills the 5 MB has fewer values than this, and what is
 # parsed stays a few dozen times smaller than what brackets alone could ask for.
-_JSON = archive_read.Limits(max_json=link_payload.MAX_BYTES, max_values=600_000)
+_JSON = archive_read.Limits(max_json=link_payload.MAX_BYTES + 1024, max_values=600_000)
 
 
 def _object(data: bytes) -> dict:
@@ -264,6 +277,35 @@ def fetch(host_url: str, credential: str, etag: str | None = None) -> tuple[dict
     if got.status != 200:
         raise HostError(BAD_ANSWER)
     return clean(_object(got.data)), got.etag
+
+
+@dataclass(frozen=True)
+class Edited:
+    """What the host made of a change: the item's reference when it took it, or else the
+    code of its refusal. `trip` is the trip as it is now, when the host sent it."""
+    ref: str | None
+    refused: str | None
+    trip: dict | None
+    etag: str | None
+
+
+def edit(host_url: str, credential: str, change: dict) -> Edited:
+    """Ask the host to change one item (§9). `change` fits schemas/link/v1/edit."""
+    got = _ask("POST", host_url, "/link/v1/trip/edits", body=change, credential=credential,
+               limit=link_payload.MAX_BYTES + 1024, refusals=REFUSALS)
+    if got.status != 200 and got.status not in REFUSALS:
+        raise HostError(BAD_ANSWER)
+    doc = _object(got.data)
+    _version(doc)
+    trip = clean(_dict(doc["trip"])) if "trip" in doc else None
+    if got.status == 200:
+        if trip is None:
+            raise HostError(BAD_ANSWER)
+        return Edited(_match(_REF, doc.get("ref")), None, trip, got.etag)
+    code = doc.get("code")
+    if not isinstance(code, str) or code not in REFUSALS[got.status]:
+        raise HostError(BAD_ANSWER)
+    return Edited(None, code, trip, got.etag)
 
 
 def leave(host_url: str, credential: str) -> None:
@@ -414,6 +456,27 @@ class _Pins:
                 "provider": _word(sent.get("provider"))}
 
 
+def _proposed(sent, people: set[str]) -> dict | None:
+    """A proposed time as the timeline stores one: a date, or a local time to the minute."""
+    if not isinstance(sent, dict):
+        return None
+
+    def at(value) -> str | None:
+        value = moment(value) if isinstance(value, str) else None
+        return value if value and len(value) in (10, 16) and year_ok(value) else None
+    start, by = at(sent.get("start")), sent.get("by")
+    return {"start": start, "end": at(sent.get("end")),
+            "by": by if isinstance(by, str) and by in people else None,
+            "suggested": sent.get("suggested") is True} if start else None
+
+
+def _for_editing(item: dict, people: set[str]) -> dict:
+    out, version = {"proposed": _proposed(item.get("proposed"), people)}, item.get("version")
+    if isinstance(version, str) and re.fullmatch(_PERSON, version):
+        out["version"] = version                 # without one it can be seen, not changed
+    return out
+
+
 def clean(sent: dict) -> dict:
     """The document of schemas/link/v1 that is in what a host sent, or HostError.
 
@@ -428,6 +491,11 @@ def clean(sent: dict) -> dict:
            "trip": {"ref": _match(_REF, trip.get("ref")), **_trip(trip),
                     "cancelled": trip.get("cancelled") is True},
            "people": [], "timeline": []}
+    editing = sent.get("editing") is True and out["role"] == "traveller"
+    if editing:                                  # §4's third column, for §9
+        out["editing"] = True
+        out["trip"]["notes"] = _text(trip.get("notes"), TEXT_MAX, lines=True)
+        out["trip"]["cancel_reason"] = _name(trip.get("cancel_reason"), 300)
     people: set[str] = set()
     you = False
     for p in _list(sent.get("people"), link_payload.MAX_PEOPLE):
@@ -451,7 +519,8 @@ def clean(sent: dict) -> dict:
             "ref": ref, "type": kind, "cancelled": item.get("cancelled") is True,
             "cancel_reason": _name(item.get("cancel_reason"), 300),
             "values": _values(kind, _dict(item.get("values"))), "geo": pins.geo(item.get("geo")),
-            "for": sorted(set(tagged))})
+            "for": sorted(set(tagged)),
+            **(_for_editing(item, people) if editing else {})})
     try:
         link_payload.check(out)
     except link_payload.Refused:
