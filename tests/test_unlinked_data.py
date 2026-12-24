@@ -47,13 +47,21 @@ HERS = {"homes": {"kind": "home_airport", "label": "zz-her-house", "iata": "LHR"
         "preferences": {"allergies": "zz-her-nut"}}
 
 
+def _nothing_left_over(s, new_ids):
+    """SQLite gives a deleted traveller's id out again, and other tests leave rows that
+    name one, on trips that are gone. Someone just made is on no trip."""
+    for column in (m.TripTraveler.traveler_id, m.TripActivityTraveler.traveler_id,
+                   m.TripExpense.payer_id, m.TripExpenseShare.traveler_id,
+                   m.TripBudgetTraveler.traveler_id):
+        s.query(column.class_).filter(column.in_(list(new_ids))).delete(
+            synchronize_session=False)
+
+
 @pytest.fixture
 def w(_consent_world):
     world = _consent_world
-    with SessionLocal() as s:       # SQLite reuses ids: another test's roster rows, left over
-        s.query(m.TripTraveler).filter(
-            m.TripTraveler.traveler_id.in_(world.tid.values()),
-            m.TripTraveler.trip_id.notin_(s.query(m.Trip.id))).delete(synchronize_session=False)
+    with SessionLocal() as s:
+        _nothing_left_over(s, world.tid.values())
         s.commit()
     for part in PAGES:
         save(world, "ben", part, BEN[part])
@@ -495,6 +503,7 @@ class _History:
             s.add(t)
             s.flush()
             self.tid = w.tid["history"] = t.id
+            _nothing_left_over(s, [t.id])
             if trip:
                 s.add(m.TripTraveler(trip_id=trip, traveler_id=t.id))
             self.uid = {}
