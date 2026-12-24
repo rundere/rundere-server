@@ -624,6 +624,41 @@ class TripShareRequest(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
+class TripLink(Base):
+    """SPEC-14 §5.1 (D-272): one person on another server who was invited to a
+    trip. Not an account: it can't sign in and is in no list of users. Only
+    app/trip_links.py reads or writes this table.
+
+    Three states. **Invited**: `code_hash` is set and `credential_hash` isn't.
+    **Joined**: both are, the code's so that a lost answer to Join can be asked
+    for again. **Ended**: `ended_at`, `credential_hash` and nothing else, not even
+    the trip, so that the guest's server is told once more that it ended (410)
+    and deletes its copy. Codes and credentials themselves are never stored."""
+    __tablename__ = "trip_links"
+    # One link per traveller of a trip. A viewer's `traveler_id` is NULL, which
+    # doesn't count as equal to another.
+    __table_args__ = (UniqueConstraint("trip_id", "traveler_id", name="uq_trip_link_traveler"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    trip_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    role: Mapped[str | None] = mapped_column(String(16))             # viewer | traveller
+    details: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    name: Mapped[str | None] = mapped_column(String(128))            # what the owner calls them
+    traveler_id: Mapped[int | None] = mapped_column(Integer)
+    code_hash: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
+    code_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    credential_hash: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
+    # Said by the guest's server. Shown to the owner, believed and fetched by nobody.
+    guest_name: Mapped[str | None] = mapped_column(String(128))
+    guest_server_id: Mapped[str | None] = mapped_column(String(64))
+    guest_server: Mapped[str | None] = mapped_column(String(255))
+    created_by: Mapped[str | None] = mapped_column(String(36))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class TripTraveler(Base):
     """Yonder 3.2 (D-94) — who is on a trip. A structured association replacing
     the old free-text `traveling_with` hint: each row links a trip to a

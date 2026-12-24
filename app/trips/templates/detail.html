@@ -62,7 +62,7 @@
             <label><input type="checkbox" name="notes" value="1"> Notes and cancellation reasons</label>
             <label><input type="checkbox" name="booking" value="1"> Booking references (codes, seats, sources)</label>
           </fieldset>
-          <p class="yn-pdf-hint">Once you've sent it you can't take it back or change it. Notes can hold codes too.</p>
+          <p class="yn-pdf-hint">Once you've sent it you can't take it back or change it. Notes can hold codes too. Names, addresses, and a drive's stops and distance always go, even if Run·dere filled them in from a link in Source.</p>
           <button class="btn btn-primary bp-sm" type="submit">Download trip file</button>
         </form>
       </details>
@@ -324,6 +324,7 @@
   </ul>
   {% endif %}
   {% endif %}
+  {% if sharing.links %}{% include "_links_section.html" %}{% endif %}
 </section>
 </div>
 {% endif %}

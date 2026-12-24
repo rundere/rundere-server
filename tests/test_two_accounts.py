@@ -96,6 +96,10 @@ class Person:
         asked = add(m.TripShareRequest, trip_id=tid, requested_by=uid, user_id=friend.id,
                     typed=f"{k}@example.test", expires_at=NOW + timedelta(days=9))
 
+        away = add(m.TripLink, trip_id=tid, role="viewer", name=f"{k} faraway", created_by=uid,
+                   traveler_id=guest.id, credential_hash=f"{k}-credential", joined_at=NOW,
+                   guest_server=f"{name}-friend.example.test")
+
         act = add(m.TripActivity, trip_id=tid, type="note", starts_at="2031-03-04T09:00",
                   values={"title": f"{k} walk", "when": "2031-03-04T09:00"},
                   proposed_start="2031-03-04T10:00", proposed_by=uid, proposed_at=NOW)
@@ -190,7 +194,7 @@ class Person:
             "payer_id": guest.id, "from_traveler_id": guest.id, "to_traveler_id": t.id,
             "user_id": uid, "grant_id": grant.id, "token_id": token.id, "export_id": export.id,
             "job_id": run.id, "integration_id": link.id, "request_id": asked.id,
-            "member_id": friend.id, "invite_id": invited.id}
+            "link_id": away.id, "member_id": friend.id, "invite_id": invited.id}
 
     def _pipeline(self, s, batch_id):
         """Their bookings, through every stage as their own buttons run it."""
