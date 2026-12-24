@@ -1272,6 +1272,28 @@ def test_a_step_set_up_with_only_a_password_does_not_count_once_required(smtp, m
     assert r.status_code == 303 and _inside(c)
 
 
+@pytest.mark.parametrize("smtp", [False, True], ids=["no email", "changed address"])
+def test_removing_an_unproven_step_proves_nothing_either(smtp, mail, monkeypatch):
+    uid = _user("st-ana")
+    if not smtp:
+        monkeypatch.setattr(settings, "smtp_host", "")
+    thief = _signed_in(uid, mfa=False)
+    if smtp:
+        _change_email(thief, "thief@evil.example")
+    key = _own_set_up(thief, mail)
+    _renew(uid)
+    thief.post("/account/confirm", data={"next": "/account/second-step", "password": PW,
+                                         "code": _code(key)})
+    assert "removed" in thief.post("/account/second-step/remove").headers["location"]
+    assert _inside(thief)
+    if smtp:
+        _change_email(thief, "thief2@evil.example")
+    else:
+        _own_set_up(thief, mail)
+    with SessionLocal() as s:
+        assert second_step.doubt(s, s.get(User, uid)) == ("email" if smtp else "step")
+
+
 def test_replacing_a_step_does_not_prove_it(monkeypatch, mail):
     monkeypatch.setattr(settings, "smtp_host", "")
     uid = _user("st-ana")
@@ -1499,11 +1521,12 @@ def test_a_first_sso_link_with_no_step_waits_for_the_emailed_link(monkeypatch, m
 @pytest.mark.parametrize("host", ["trips.example.test", "TRIPS.example.test.",
                                   "trips.example.test..", "trips.example.test:443",
                                   "Trips.Example.Test.:443"])
-def test_an_address_that_requires_sso_does_however_it_is_spelled(host, monkeypatch):
+@pytest.mark.parametrize("setting", ["trips.example.test", "Trips.example.test."])
+def test_an_address_that_requires_sso_does_however_it_is_spelled(setting, host, monkeypatch):
     for name, value in {"oidc_enabled": True, "oidc_issuer": "https://idp.test",
                         "oidc_client_id": "st", "oidc_force_api_login": True,
                         "oidc_hosts": "trips.example.test",
-                        "oidc_force_hosts": "Trips.example.test."}.items():
+                        "oidc_force_hosts": setting}.items():
         monkeypatch.setattr(settings, name, value)
     _user("st-ana")
     c = _browser()

@@ -154,7 +154,7 @@
             {% else %}no email reaches them, and an admin may know their password. Ask them to change
               it under Account {{ "on the web" if not step_required else "" }} first; otherwise only the server's command line can help.{% endif %}
             {% if w.why != "password" and w.user.id != me.id %}
-            <form method="post" action="/users/{{ w.user.id }}/second-step/confirm" style="display:inline">
+            <form method="post" action="/users/{{ w.user.id }}/second-step/confirm" style="margin-top:6px">
               <button class="act tiny" type="submit">This is them</button></form>{% endif %}</li>
         {% endfor %}
         </ul>{% endif %}

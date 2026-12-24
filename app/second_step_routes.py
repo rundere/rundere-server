@@ -454,9 +454,12 @@ def own_remove(request: Request, user: User = Depends(confirm.web_user),
     if second_step.required(session):
         return _own_page(request, session, person, status=400, error=(
             "This server requires a second step. You can replace yours, not remove it."))
+    # Asked before it goes: without its row, a session that had only passed an
+    # unproven one would look like one a provider vouched for (§3.1).
+    proven = second_step.proven_session(session, person, user.passed_second_step)
     second_step.clear(session, person, actor=person)
     resp = RedirectResponse(f"/account?msg={quote_plus('Second step removed')}", status_code=303)
-    authn.set_session_cookie(resp, authn.issue_web_token(person, mfa=user.passed_second_step))
+    authn.set_session_cookie(resp, authn.issue_web_token(person, mfa=proven))
     confirm.clear(resp)
     return resp
 

@@ -101,6 +101,11 @@ def upgrade() -> None:
             sa.UniqueConstraint("user_id", "code_hash", name="uq_mfa_recovery_code"),
         )
         op.create_index("ix_mfa_recovery_codes_user_id", "mfa_recovery_codes", ["user_id"])
+    have = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("user_mfa")}
+    for column in ("proven", "link_proven"):         # a database from an earlier build of this
+        if column not in have:
+            op.add_column("user_mfa", sa.Column(column, sa.Boolean(), nullable=False,
+                                                server_default=sa.false()))
 
 
 def downgrade() -> None:

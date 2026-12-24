@@ -70,7 +70,7 @@ in afterwards. So:
   passed a second step. **A second step is unproven** unless it was set up with a link emailed
   to an address that isn't doubted, with a link an admin handed over, while the account was
   being created, or from a session that had passed a proven one. A step never proves itself:
-  a change made after passing an unproven one is as doubtful as before. An address the
+  a change made after passing an unproven one, or removing it, is as doubtful as before. An address the
   operator, the provider or whoever created the account set isn't doubted.
 - **While a second step is required**, a doubted address is sent no setup link, a link sent
   there earlier stops working, and an unproven step opens nothing: no sign-in, and no
