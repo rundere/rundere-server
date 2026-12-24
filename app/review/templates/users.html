@@ -214,7 +214,7 @@
             {% if r.new %}account made {{ r.user.created_at.strftime("%-d %b %Y") }}{% if r.by %} by {{ r.by }}{% endif %}{% endif %}{% if r.new and r.admin_at %}, {% endif %}{% if r.admin_at %}made an admin {{ r.admin_at.strftime("%-d %b %Y") }}{% if r.admin_by %} by {{ r.admin_by }}{% endif %}{% endif %}</li>
         {% endfor %}
         </ul>{% endif %}
-        <form method="post" action="/users/security/require">
+        <form method="post" action="/users/security/require" style="margin-top:10px">
           <input type="hidden" name="seen" value="{{ step_seen_recent }}">
           {% if step_counts.tokens %}
           <label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0"><input type="checkbox" name="end_tokens" value="1" checked style="width:auto">
