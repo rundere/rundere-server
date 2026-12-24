@@ -5,6 +5,5 @@
 <p class="yn-traveler-hint" role="note" style="overflow-wrap:anywhere">
   {%- if prefs_left_out %}<strong>Not included: {{ prefs_left_out | join(", ") }}.</strong>
   Discovery and planning don't know their preferences. {% endif -%}
-  People on a trip may have saved nothing, and a guest added only by name never has. Don't assume
-  anyone has no allergies or other needs: ask everyone.</p>
+  {{ prefs_note }}</p>
 {% endif %}

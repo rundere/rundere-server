@@ -768,7 +768,8 @@ def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
         "trip_id": trip_id,
         # D-289: names for the trip's editors, and the viewer's own answer.
         "prefs_left_out": trip_preferences.left_out_names(session, trip, user),
-        "prefs_note": scope.can_edit_trip(session, user, trip),
+        "prefs_note": (trip_preferences.ASK_EVERYONE_LINE
+                       if scope.can_edit_trip(session, user, trip) else None),
         "my_prefs": who.my_answer(session, trip_id, _traveler_of(session, user)),
         "travelers": travelers,
         "travelers_available": [{"id": t.id, "name": t.display_name}
@@ -1600,7 +1601,8 @@ def start_discovery(session: Session, trip: Trip, user, *, topic: str | None = N
     uid = user.id if user else None
     if dj.running_run(session, trip.id, uid) is None:
         ident = _traveler_of(session, user)
-        profile = _discovery_profile_row(session, ident, uid is None)
+        profile = _discovery_profile_row(session, ident, uid is None,
+                                         account=uid or who.ANYONE)
         dj.launch(trip.id, resolve_airport=_airport_resolver(), geocoder=_photon(),
                   det_resolvers=_resolvers(), llm_resolvers=_llm_resolvers(uid),
                   home_profiles=load_homes_for_user(session, uid),
@@ -2678,7 +2680,19 @@ def _rename_traveler(session: Session, trav: TravelerIdentity, name: str) -> str
 # ---- Discovery Profile editor (3.2, SPEC-3.2 §11.1) ------------------------
 
 def _discovery_profile_row(session: Session, traveler: TravelerIdentity | None,
-                           owner: bool = False) -> DiscoveryProfile | None:
+                           owner: bool = False, *, account) -> DiscoveryProfile | None:
+    """What `account` may see of one person's discovery profile: the row, or None
+    when it is another account's (D-289, who.profile_hidden). `account` is the
+    signed-in person's id for their own traveller, None for someone looking
+    after the traveller, who.ANYONE with auth off. Every reader comes through
+    here; only the merge for a trip and a save use the stored row itself."""
+    if who.profile_hidden(traveler, account):
+        return None
+    return _stored_discovery_row(session, traveler, owner)
+
+
+def _stored_discovery_row(session: Session, traveler: TravelerIdentity | None,
+                          owner: bool = False) -> DiscoveryProfile | None:
     """ONE person's discovery profile (4.1, D-95: exactly one per person). The
     row on their traveller; for the `self` traveller, a pre-4.1 unassigned row
     counts too (it was the owner's). Nobody else ever sees another person's
@@ -2711,7 +2725,8 @@ def discovery_profile_public(session: Session, traveler: TravelerIdentity | None
     ever the caller's own."""
     from discover import cuisines
     from discover.items import dislikes as hidden_dislikes
-    row = _discovery_profile_row(session, traveler, owner)
+    account = who.ANYONE if owner else user_id
+    row = _discovery_profile_row(session, traveler, owner, account=account)
     d = _discovery_default()
     v = {**d, **((row.values if row else None) or {})}
     food = {**d["food"], **(v.get("food") or {})}
@@ -2748,6 +2763,8 @@ def discovery_profile_public(session: Session, traveler: TravelerIdentity | None
                    "base_currency": traveler.base_currency if traveler else None},
         "notes": (v.get("notes") or "").strip(),
         "not_my_thing": hidden_dislikes(session, user_id),
+        # D-289: why it is empty, when another account kept the saved one.
+        "notice": who.PROFILE_IS_ANOTHERS if who.profile_hidden(traveler, account) else None,
     }
     out["blank"] = row is None or not any([
         food.get("dietary_restrictions"), food.get("cuisine_dislikes"),
@@ -2772,16 +2789,23 @@ def discovery_profile_public(session: Session, traveler: TravelerIdentity | None
     return out
 
 
+def _profile_account(request, acting):
+    """Whose eyes and hands the discovery profile page is in (D-289)."""
+    if acting.owner_mode:
+        return who.ANYONE
+    user = scope.user_of(request)
+    return None if acting.is_other or user is None else user.id
+
+
 def _discovery_form_ctx(request: Request, session: Session,
                         saved: bool = False) -> dict:
     from app.acting import acting_for
     acting = acting_for(session, request)           # self, or an admin acting for someone
     trav, owner = acting.traveler, acting.owner_mode
-    # D-289: the person who used it has no login any more. What they entered is
-    # theirs, so whoever looks after the traveller starts from an empty form.
-    was_by_login = bool(acting.is_other and trav.profile_by_login
-                        and not who.with_login(session, [trav.id]))
-    row = None if was_by_login else _discovery_profile_row(session, trav, owner)
+    # D-289: another account's own words are shown to nobody else, so whoever
+    # looks after the traveller, or is linked to them now, starts from an empty form.
+    account = _profile_account(request, acting)
+    row = _discovery_profile_row(session, trav, owner, account=account)
     d = _discovery_default()
     v = {**d, **((row.values if row else None) or {})}
     food = {**d["food"], **(v.get("food") or {})}
@@ -2804,7 +2828,7 @@ def _discovery_form_ctx(request: Request, session: Session,
     return {
         "request": request, "saved": saved, "acting": acting,
         "no_traveller": trav is None and not owner,
-        "was_by_login": was_by_login,
+        "anothers": who.PROFILE_IS_ANOTHERS if who.profile_hidden(trav, account) else None,
         "dietary": [{"value": k, "label": t, "checked": k in diet}
                     for k, t in DISCOVERY_DIETARY],
         "cuisine_groups": cuisine_groups,
@@ -2864,7 +2888,9 @@ async def save_discovery_profile(request: Request,
         return templates.TemplateResponse(request, "discovery_profile.html",
                                           _discovery_form_ctx(request, session))
     audit_if_other(session, request, acting, "discovery profile")
-    save_discovery_values(session, trav, values, owner=owner)
+    account = _profile_account(request, acting)
+    save_discovery_values(session, trav, values, owner=owner,
+                          account=None if account is who.ANYONE else account)
     session.commit()
     return templates.TemplateResponse(request, "discovery_profile.html",
                                       _discovery_form_ctx(request, session, saved=True))
@@ -2907,37 +2933,47 @@ def discovery_values(*, dietary=(), allergies="", prefer_local=False, budget=0,
 
 
 def save_discovery_values(session: Session, traveler: TravelerIdentity | None,
-                          values: dict, *, owner: bool = False) -> DiscoveryProfile:
+                          values: dict, *, account: str | None,
+                          owner: bool = False) -> DiscoveryProfile:
     """Write ONE person's discovery profile (D-95). The caller has already
     decided whose it is: the web from `acting_for`, the API from the signed-in
-    user's own traveller only (D-211). `owner` (auth off) is the web's alone.
-    Doesn't commit."""
+    user's own traveller only (D-211). `account` is whose words these are: the
+    signed-in person's id for their own, None for anyone entering it for someone
+    else (D-289). `owner` (auth off) is the web's alone. Doesn't commit."""
     tid = traveler.id if traveler else None
-    row = _discovery_profile_row(session, traveler, owner)
+    row = _stored_discovery_row(session, traveler, owner)
+    if row is not None and who.profile_hidden(traveler, account):
+        session.delete(row)          # another account's: replaced, dates and all
+        session.flush()
+        row = None
     if row is None:
         row = DiscoveryProfile(traveler_id=tid, values=values)
         session.add(row)
     else:
         row.traveler_id = tid        # claims a pre-4.1 unassigned row for self
         row.values = values
-    who.profile_saved(session, tid)          # D-289: whose words these are now
+    who.profile_saved(session, tid, account)          # D-289: whose words these are now
     return row
 
 
-def discovery_editor(session: Session, traveler: TravelerIdentity | None) -> dict:
+def discovery_editor(session: Session, traveler: TravelerIdentity | None,
+                     account: str) -> dict:
     """ONE person's discovery profile as an editor sees it (YONDER-408): the
     stored keys, unlabelled and lossless, so an app can show the form and send
     the same values back, plus every choice it can offer. The labelled
     `discovery_profile_public` is for agents and isn't safe to round-trip
-    (cuisines come back as labels; "every activity" reads as none)."""
+    (cuisines come back as labels; "every activity" reads as none). `account` is
+    the signed-in person's id: another account's profile isn't shown (D-289),
+    and `notice` says so."""
     from discover import cuisines
-    row = _discovery_profile_row(session, traveler)
+    row = _discovery_profile_row(session, traveler, account=account)
     d = _discovery_default()
     v = {**d, **((row.values if row else None) or {})}
     food = {**d["food"], **(v.get("food") or {})}
     activity = {**d["activity"], **(v.get("activity") or {})}
     return {
         "exists": row is not None,
+        "notice": who.PROFILE_IS_ANOTHERS if who.profile_hidden(traveler, account) else None,
         "values": {
             "food": {
                 "dietary_restrictions": list(food.get("dietary_restrictions") or []),
@@ -3207,7 +3243,7 @@ def answer_my_preferences(trip_id: str, request: Request, include: str = Form(""
         return HTMLResponse("", status_code=403)
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None or include not in ("yes", "no") or not who.answer(
-            session, trip_id, _viewer_traveler(session, request), include == "yes"):
+            session, trip_id, scope.user_of(request), include == "yes"):
         return HTMLResponse("", status_code=404)
     session.commit()
     return RedirectResponse("/" if next == "/" else f"/trips/{trip.id}#travellers",

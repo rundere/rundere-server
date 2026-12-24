@@ -331,12 +331,15 @@ def _briefing(session: Session, trip: Trip, user,
     per topic they kept ticked, rejected findings left out."""
     wanted = [t for k, ts in _BRIEFING_GROUPS if topics is None or k in topics for t in ts]
     found = _findings(session, trip.id, user, wanted)
+    from app.trips.trip_preferences import ASK_EVERYONE_LINE
     out = []
     for topic in wanted:
         fs = sorted((f for f in found if f.topic == topic and (f.body_md or "").strip()),
                     key=lambda f: f.place_key or "")
         if fs:
             out.append({"label": trip_routes.TOPIC_LABELS.get(topic, topic),
+                        # D-289: as on the page, naming nobody.
+                        "note": ASK_EVERYONE_LINE if topic == "food" else None,
                         "findings": [{"place": _place(f.place_key), "multi": len(fs) > 1,
                                       "body": trip_routes._render_md(f.body_md)}
                                      for f in fs]})

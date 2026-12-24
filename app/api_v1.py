@@ -1832,9 +1832,9 @@ def api_answer_my_trip_preferences(trip_id: str, body: MyTripPreferencesIn,
     There is no way to answer for someone else, and no MCP tool for it: 403 for
     a connected app's token or an API token. Only the person says yes."""
     from app.trips import who
-    from app.trips.routes import _traveler_of
     trip = scope.require_trip(session, user, trip_id)
-    who.answer(session, trip.id, _traveler_of(session, user), body.include)
+    if not who.answer(session, trip.id, user, body.include):
+        raise HTTPException(404, "you aren't travelling on this trip")
     session.commit()
     return _my_answer(session, user, trip.id)
 
@@ -2866,7 +2866,7 @@ def _discovery_save(session: Session, user, body: DiscoveryProfileIn, *, merge: 
     trav = _own_traveller(session, user)
     # PATCH starts from what's stored, so an app that doesn't know a newer field
     # never clears it; PUT starts from a blank profile.
-    base = discovery_editor(session, trav)["values"] if merge else {
+    base = discovery_editor(session, trav, user.id)["values"] if merge else {
         "food": {}, "drink": {}, "activity": {}, "practical": {}, "notes": ""}
     sent = body.model_dump(exclude_unset=True)
     for section in ("food", "drink", "activity", "practical"):
@@ -2891,9 +2891,9 @@ def _discovery_save(session: Session, user, body: DiscoveryProfileIn, *, merge: 
         drinks=base["drink"].get("interests") or (),
         activities=base["activity"].get("interests") or (),
         mobility=practical.get("mobility") or "no_limits", notes=base.get("notes") or "")
-    save_discovery_values(session, trav, values)
+    save_discovery_values(session, trav, values, account=user.id)
     session.commit()
-    return discovery_editor(session, trav)
+    return discovery_editor(session, trav, user.id)
 
 
 @router.get("/me/discovery-profile/editor")
@@ -2902,10 +2902,11 @@ def api_my_discovery_editor(user=Depends(authn.current_user),
     """Your discovery profile to edit (YONDER-408): the stored keys, which you
     can send back unchanged, and every choice the form offers (`options`).
     `exists` is false until it's first saved; a new profile starts with every
-    activity ticked, as on the web. Read GET /me/discovery-profile for the
+    activity ticked, as on the web. `notice` says why it is empty when another
+    account kept the saved one: saving replaces that. Read GET /me/discovery-profile for the
     labelled form agents use."""
     from app.trips.routes import discovery_editor
-    return discovery_editor(session, _own_traveller(session, user))
+    return discovery_editor(session, _own_traveller(session, user), user.id)
 
 
 @router.patch("/me/discovery-profile")

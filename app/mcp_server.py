@@ -1030,7 +1030,8 @@ def get_discovery_profile() -> dict[str, Any]:
     likes, dislikes and past favourites in their own words), `not_my_thing`
     (places/events they hid as not their thing, across trips) and `how_to_use`.
     Read it before researching food, drink or things to do and follow it; if
-    `blank` is true, ask them what they like first. (get_trip includes it too.)"""
+    `blank` is true, ask them what they like first. `notice`, when set, says why
+    it is empty. (get_trip includes it too.)"""
     return _run(lambda session, user: api_v1.my_discovery_profile(session, user))
 
 

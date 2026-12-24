@@ -540,7 +540,7 @@ def _travellers(session: Session, user) -> dict:
         out[key] = t.id
     user.traveler_id = out["jane"]
     from app.trips import who
-    who.relinked(session, None, out["jane"])        # D-289
+    who.relinked(session, user.id, None, out["jane"])        # D-289
     # The home profile the demo shows off: Jane lives within 10 km of central
     # London and flies from Heathrow. So Discover never researches London, and
     # flights home (Heathrow, or Stansted through London's metro group) aren't
@@ -876,7 +876,7 @@ def _seed_profiles(session, people):
     from app.trips.routes import discovery_values, save_discovery_values
     for key, spec in DISCOVERY_PROFILES.items():
         save_discovery_values(session, session.get(TravelerIdentity, people[key]),
-                              discovery_values(**spec))
+                              discovery_values(**spec), account=None)
     session.commit()
 
 

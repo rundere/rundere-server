@@ -80,7 +80,7 @@ rules.
 
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
-| `traveler_identities` | A person on trips: name, aliases, nationality, base currency, time zone | `users.traveler_id` points at it. Server-wide | The person's own row. Companions appear in trip files as names only | Kept as a guest name when a surviving trip still lists it, with every other field cleared. Otherwise deleted (§3.5) |
+| `traveler_identities` | A person on trips: name, aliases, nationality, base currency, time zone | `users.traveler_id` points at it. `profile_user_id`: the account whose own discovery profile it holds (D-289). Server-wide | The person's own row. Companions appear in trip files as names only | Kept as a guest name when a surviving trip still lists it, with every other field cleared. Otherwise deleted (§3.5) |
 | `home_profiles` | Homes and home airports, by date | `traveler_id` | Their own | Deleted |
 | `packing_profiles` | Packing preferences | `traveler_id` | Their own | Deleted |
 | `discovery_profiles` | Discovery preferences | `traveler_id` | Their own | Deleted |
@@ -626,6 +626,8 @@ for admins. It is driven by the registry of §1.1, and these rules hold:
     earliest such trip, or to nobody (admins only). One that nothing lists and
     no other account is goes, with its profiles. A guest nobody owns and nobody
     put on a trip is left alone.
+  - A discovery profile the leaver kept on a traveller they are no longer linked to
+    is deleted too, and `profile_user_id` is cleared (D-289, SPEC-3.2).
   - A kept guest name stays unique for its owner (D-265). If the same person
     comes back, they pick a new traveller name, or an admin links the new
     account to the old name, which is audited as it is today.

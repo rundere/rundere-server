@@ -527,11 +527,12 @@ class TravelerIdentity(Base):
     generic: Mapped[bool] = mapped_column(Boolean, default=False,
                                           server_default="0")
     notes: Mapped[str | None] = mapped_column(String(512))
-    # D-289: someone with a login has used this discovery profile as their own.
-    # Once their account is unlinked it counts only on trips where they had said
-    # yes, until whoever looks after the traveller replaces it (never seeing it).
-    profile_by_login: Mapped[bool] = mapped_column(Boolean, default=False,
-                                                   server_default="0")
+    # D-289: the account whose own words this traveller's discovery profile is
+    # (users.id, a soft link). Only that account ever sees the values. NULL:
+    # whoever looks after the traveller entered them. Once the account is
+    # unlinked they count only on trips where it had said yes, until someone
+    # else saves over them. Rules: app/trips/who.py.
+    profile_user_id: Mapped[str | None] = mapped_column(String(36))
 
 
 class Trip(Base):

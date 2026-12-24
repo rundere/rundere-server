@@ -398,11 +398,12 @@ def test_two_answers_at_once_leave_one_of_them(w):
     # Both read the unanswered row before either writes.
     with SessionLocal() as one, SessionLocal() as two:
         ben = [s.get(m.TravelerIdentity, w.tid["ben"]) for s in (one, two)]
+        user = [s.get(m.User, w.uid["ben"]) for s in (one, two)]
         assert all(s.get(m.TripTraveler, key) is not None for s in (one, two))
         one.commit(), two.commit()
-        assert who.answer(one, trip, ben[0], True)
+        assert who.answer(one, trip, user[0], True)
         one.commit()
-        assert who.answer(two, trip, ben[1], False)
+        assert who.answer(two, trip, user[1], False)
         two.commit()
         assert who.my_answer(two, trip, ben[1])["answer"] == "no"
     assert w.answer("ben", trip) == NO
@@ -411,9 +412,10 @@ def test_two_answers_at_once_leave_one_of_them(w):
         with SessionLocal() as s:
             ident = s.get(m.TravelerIdentity, w.tid["ben"])
             who.my_answer(s, trip, ident)
+            user = s.get(m.User, w.uid["ben"])
             s.commit()
             start.wait()
-            assert who.answer(s, trip, ident, include)
+            assert who.answer(s, trip, user, include)
             s.commit()
     with ThreadPoolExecutor(2) as pool:
         for _ in range(25):
@@ -438,7 +440,7 @@ def test_answering_after_being_taken_off_finds_nothing(w):
         with SessionLocal() as other:
             who.remove_from_roster(other, trip, ident.id)
             other.commit()
-        assert held is not None and who.answer(s, trip, ident, True) is False
+        assert held is not None and who.answer(s, trip, s.get(m.User, w.uid["ben"]), True) is False
 
 
 def test_a_row_holding_both_answers_is_a_no_everywhere(w):
@@ -588,11 +590,11 @@ def test_unlinking_a_login_never_opens_the_profile_it_left(w):
 
     # Whoever looks after the traveller is told, saves it, and it is their entry.
     page = f"/trips/settings/discovery-profile?for={w.tid['ben']}"
-    assert "Someone with a login kept this profile" in w.client.get(
+    assert "Another account kept the preferences" in w.client.get(
         page, headers=w.web["ada"]).text
     assert not _counts(w, new)                                  # looking isn't saving
     r = w.client.post(page, headers=w.web["ada"], data={"allergies": SECRET})
-    assert r.status_code == 200 and "Someone with a login" not in r.text
+    assert r.status_code == 200 and "Another account" not in r.text
     assert SECRET in r.text                                     # her own entry now
     assert all(_counts(w, t) for t in (said_yes, unanswered, new, w.new_trip("ben")))
     assert not _counts(w, said_no)                              # his no outlives her save
@@ -617,7 +619,7 @@ def test_whoever_looks_after_a_traveller_never_sees_what_the_person_entered(w):
     before = stored()
     _link(w, "ben", "none")
     seen = w.client.get(page, headers=w.web["ada"]).text
-    assert SECRET not in seen and "Saving replaces what they" in seen
+    assert SECRET not in seen and "Saving replaces it" in seen
     assert re.search(r'<option value="no_limits" selected', seen)     # his says "limited"
     # Linking first keeps it, for him alone.
     _link(w, "ben", w.tid["ben"])
@@ -687,7 +689,7 @@ def test_with_sign_in_off_nobody_is_asked_or_missing(w, monkeypatch):
         assert who.preference_split(s, no) == ([], [])          # a no still holds
         assert who.my_answer(s, trip, ident) is None
         assert who.unanswered_trips(s, ident) == set()
-        assert who.answer(s, trip, ident, True) is False
+        assert who.answer(s, trip, s.get(m.User, w.uid["ben"]), True) is False
     page = w.client.get(f"/trips/{trip}").text
     assert "Not included" not in page and "my-preferences" not in page
 
@@ -698,10 +700,154 @@ def test_two_people_linked_one_after_the_other(w):
     _link(w, "ben", "none")
     _link(w, "cam", w.tid["ben"])                               # Ben's yes isn't Cam's
     assert not _counts(w, bens) and not _counts(w, cams)
+    # Cam's yes shares what is Cam's: nothing yet, and never what Ben entered.
     w.say("cam", "yes", cams)
-    assert not _counts(w, bens) and _counts(w, cams)
+    prefs = w.snapshot(trip=cams)["trip_preferences"]
+    assert prefs["not_included"] == [] and prefs["food"]["allergies"] == []
+    _link(w, "cam", "none")
+    assert not any(_counts(w, t) for t in (bens, cams, w.new_trip("ben")))
+    # With a profile saved it is Cam's, and Cam's yes holds after them.
+    _link(w, "cam", w.tid["ben"])
+    w.client.patch("/api/v1/me/discovery-profile", headers=w.api["cam"],
+                   json={"food": {"allergies": SECRET}})
+    w.say("cam", "yes", cams)
     _link(w, "cam", "none")
     assert [_counts(w, t) for t in (bens, cams, w.new_trip("ben"))] == [False, True, False]
+
+
+def test_only_the_account_whose_profile_it_is_sees_it(w, tool, monkeypatch):
+    """An admin can link their own account to someone's old traveller."""
+    from app.trips import discovery_jobs
+    runs = []
+    monkeypatch.setattr(discovery_jobs, "launch", lambda trip_id, **kw: runs.append(kw) or "r")
+    trip = w.new_trip("ben", owner="ada")
+    me = "/api/v1/me/discovery-profile"
+
+    def seen(n):
+        runs.clear()
+        w.client.post(f"/trips/{trip}/discover", headers=w.web[n])
+        return {k: SECRET in v for k, v in {
+            "page": w.client.get("/trips/settings/discovery-profile", headers=w.web[n]).text,
+            "api": w.client.get(me, headers=w.api[n]).text,
+            "editor": w.client.get(f"{me}/editor", headers=w.api[n]).text,
+            "mcp": json.dumps(tool(n, mcp_server.get_discovery_profile)),
+            "trip": json.dumps(w.snapshot(n, trip)),
+            "run": json.dumps([r["discovery_profile"] for r in runs]),
+            "archive": json.dumps(w.as_user(n, archive.discovery_section))}.items()}
+    assert all(seen("ben").values()), "the test reads every place Ben sees it"
+    _link(w, "ben", "none")
+    _link(w, "ada", "none")
+    _link(w, "ada", w.tid["ben"])
+    w.say("ada", "yes", trip)
+    assert not any(seen("ada").values())
+    assert "Saving replaces it" in w.client.get("/trips/settings/discovery-profile",
+                                               headers=w.web["ada"]).text
+    for url in (me, f"{me}/editor"):
+        assert "Another account" in w.client.get(url, headers=w.api["ada"]).json()["notice"]
+    # Only Ben gets it back, untouched.
+    _link(w, "ada", "none")
+    _link(w, "ben", w.tid["ben"])
+    assert all(seen("ben").values())
+    assert w.client.get(me, headers=w.api["ben"]).json()["notice"] is None
+    # A PATCH by another account changes a blank profile, not Ben's, and replaces it.
+    _link(w, "ben", "none")
+    _link(w, "ada", w.tid["ben"])
+    r = w.client.patch(me, headers=w.api["ada"], json={"notes": "zz-hers"}).json()
+    assert r["notice"] is None and r["values"]["food"]["allergies"] == ""
+    assert r["values"]["practical"]["mobility"] == "no_limits"
+    _link(w, "ada", "none")
+    _link(w, "ben", w.tid["ben"])
+    r = w.client.get(me, headers=w.api["ben"])
+    assert "zz-hers" not in r.text and SECRET not in r.text and r.json()["notice"]
+
+
+@pytest.mark.parametrize("linked_since", [False, True])
+def test_deleting_an_account_takes_the_profile_it_left_behind(w, linked_since):
+    trip = w.new_trip("ana", "ben")
+    w.say("ben", "yes", trip)
+    _link(w, "ben", "none")
+    if linked_since:
+        _link(w, "cam", w.tid["ben"])
+    with SessionLocal() as s:
+        account_purge.purge(s, w.uid["ben"])
+        s.commit()
+        assert not s.query(m.DiscoveryProfile).filter_by(traveler_id=w.tid["ben"]).count()
+        mark = s.get(m.TravelerIdentity, w.tid["ben"]).profile_user_id
+    assert mark == (w.uid["cam"] if linked_since else None)
+    assert w.answer("ben", trip) == UNASKED
+
+
+def test_a_late_answer_doesnt_stand_for_whoever_is_linked_since(w):
+    trip = w.new_trip("ben")
+    with SessionLocal() as s:                                   # Ben's request, under way
+        ben, ident = s.get(m.User, w.uid["ben"]), s.get(m.TravelerIdentity, w.tid["ben"])
+        s.commit()
+        _link(w, "ben", "none")
+        _link(w, "cam", w.tid["ben"])
+        assert who.answer(s, trip, ben, True) is False
+        s.commit()
+        assert w.answer("ben", trip) == UNASKED
+        other = w.new_trip()                                    # nor by adding himself late
+        who.add_to_roster(s, other, ident, by=ben)
+        s.commit()
+        assert w.answer("ben", other) == UNASKED
+
+
+def test_an_answer_and_a_relink_at_once(w):
+    """Whichever comes first, Ben's yes is never on Cam's traveller."""
+    _link(w, "cam", "none")
+    for _ in range(15):
+        trip, start = w.new_trip("ben"), Barrier(2)
+
+        def move():
+            start.wait()
+            _link(w, "ben", "none")
+            _link(w, "cam", w.tid["ben"])
+
+        def say():
+            start.wait()
+            for _ in range(6):
+                w.say("ben", "yes", trip)
+        with ThreadPoolExecutor(2) as pool:
+            for f in [pool.submit(move), pool.submit(say)]:
+                f.result()
+        assert w.answer("ben", trip) == UNASKED
+        _link(w, "cam", "none")
+        _link(w, "ben", w.tid["ben"])
+
+
+def test_two_links_at_once_leave_one_account(w):
+    def fresh(i):
+        with SessionLocal() as s:
+            t = m.TravelerIdentity(display_name=f"{w.name('both')} {i}", kind="guest")
+            s.add(t)
+            s.commit()
+            w.tid[f"both{i}"] = t.id
+            return t.id
+
+    def link(n, tid):
+        with SessionLocal() as s:
+            user = s.get(m.User, w.uid[n])
+            s.commit()
+            start.wait()
+            authn.link_traveller(s, user, tid)
+            s.commit()
+
+    def create(i, tid):
+        with SessionLocal() as s:
+            start.wait()
+            w.uid[f"new{i}"] = authn.create_user(s, f"pc-new{i}-{w.tag}", "pw-invented",
+                                                 traveler_id=tid).id
+    for i in range(12):
+        tid, start = fresh(i), Barrier(3)
+        with ThreadPoolExecutor(3) as pool:
+            refused = [f.exception() for f in (
+                pool.submit(link, "ben", tid), pool.submit(link, "cam", tid),
+                pool.submit(create, i, tid))]
+        assert sorted(type(e).__name__ for e in refused) == [
+            "NoneType", "TravellerTaken", "TravellerTaken"]
+        with SessionLocal() as s:
+            assert s.query(m.User).filter_by(traveler_id=tid).count() == 1
 
 
 def test_every_way_to_link_marks_the_profile(w):
@@ -709,7 +855,7 @@ def test_every_way_to_link_marks_the_profile(w):
 
     def marked(tid):
         with SessionLocal() as s:
-            return s.get(m.TravelerIdentity, tid).profile_by_login
+            return s.get(m.TravelerIdentity, tid).profile_user_id is not None
     assert not marked(w.tid["gran"])
     with SessionLocal() as s:
         authn.create_user(s, f"pc-gran-{w.tag}", "pw-invented", traveler_id=w.tid["gran"])
@@ -787,9 +933,11 @@ def test_the_upgrade_keeps_people_with_a_login_counted_once(tmp_path):
                                       sa.inspect(c).get_columns("trip_travelers")}
         c.execute(sa.text("INSERT INTO users (id, username, auth_source, is_admin, is_active, "
                           "traveler_id, created_at) VALUES "
-                          "('u', 'pc-up', 'local', 0, 1, 1, '2031-01-01')"))
+                          "('u', 'pc-up', 'local', 0, 1, 1, '2031-01-01'), "
+                          "('v', 'pc-v', 'local', 0, 1, 3, '2031-01-01'), "
+                          "('x', 'pc-x', 'local', 0, 1, 3, '2031-01-01')"))
         c.execute(sa.text("INSERT INTO traveler_identities (id, display_name, kind) VALUES "
-                          "(1, 'Pc linked', 'guest'), (2, 'Pc guest', 'guest')"))
+                          "(1, 'Pc linked', 'guest'), (2, 'Pc guest', 'guest'), (3, 'Pc pair', 'guest')"))
         c.execute(sa.text("INSERT INTO trip_travelers (trip_id, traveler_id, role) "
                           "VALUES ('t', 1, 'companion'), ('t', 2, 'companion')"))
 
@@ -799,11 +947,11 @@ def test_the_upgrade_keeps_people_with_a_login_counted_once(tmp_path):
                 "SELECT traveler_id, prefs_yes_at, prefs_no_at FROM trip_travelers"))}
     def marks():
         with db.begin() as c:
-            return {i: bool(v) for i, v in c.execute(sa.text(
-                "SELECT id, profile_by_login FROM traveler_identities"))}
+            return {i: v for i, v in c.execute(sa.text(
+                "SELECT id, profile_user_id FROM traveler_identities"))}
     alembic("upgrade", "head")
     assert answers() == {1: (True, False), 2: (False, False)}
-    assert marks() == {1: True, 2: False}
+    assert marks() == {1: "u", 2: None, 3: None}              # two accounts share the third
     # Run again after a "no": it stays a no.
     with db.begin() as c:
         c.execute(sa.text("UPDATE trip_travelers SET prefs_yes_at = NULL, "

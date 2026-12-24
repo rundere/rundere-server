@@ -35,6 +35,10 @@ ASK_EVERYONE_NOTE = (
     "Others on the trip may have saved nothing, and a guest added only by name never "
     "has. A need that isn't listed here is unknown, not absent: ask everyone about "
     "allergies, diet, mobility and other needs.")
+# The same for people, on the trip page and in the PDF's food section.
+ASK_EVERYONE_LINE = (
+    "People on a trip may have saved nothing, and a guest added only by name never has. "
+    "Don't assume anyone has no allergies or other needs: ask everyone.")
 NOT_INCLUDED_NOTE = (
     "The people in `not_included` haven't agreed to share their preferences on this "
     "trip. Don't assume they have no allergies, dietary needs, mobility needs or "
@@ -43,11 +47,11 @@ NOT_INCLUDED_NOTE = (
 
 def _profiles(session: Session, trip_id: str) -> list[dict]:
     """Each counted traveller's profile values (the `self` fallback included,
-    via `_discovery_profile_row`). Travellers with no profile add nothing."""
-    from app.trips.routes import _discovery_profile_row, discovery_travelers
+    via `_stored_discovery_row`). Travellers with no profile add nothing."""
+    from app.trips.routes import _stored_discovery_row, discovery_travelers
     out = []
-    for t in discovery_travelers(session, trip_id):
-        row = _discovery_profile_row(session, t)
+    for t in who.profiles_that_count(session, discovery_travelers(session, trip_id)):
+        row = _stored_discovery_row(session, t)
         if row is not None and row.values:
             out.append(row.values)
     return out

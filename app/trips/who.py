@@ -139,10 +139,14 @@ def add_to_roster(session: Session, trip_id: str, ident, *, by=None) -> bool:
     that doesn't know who is acting leaves `by` out, so the person is asked."""
     if session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id}) is not None:
         return False
-    themself = by is not None and by.traveler_id is not None and by.traveler_id == ident.id
-    session.add(TripTraveler(trip_id=trip_id, traveler_id=ident.id, role=roster_role(ident),
-                             prefs_yes_at=datetime.now(timezone.utc) if themself else None))
+    row = TripTraveler(trip_id=trip_id, traveler_id=ident.id, role=roster_role(ident))
+    session.add(row)
     session.flush()
+    # Asked after the write, so an account moved off this traveller meanwhile
+    # doesn't leave its yes for whoever is linked next.
+    if by is not None and by.traveler_id == ident.id and _still_linked(session, by.id, ident.id):
+        row.prefs_yes_at = datetime.now(timezone.utc)
+        session.flush()
     return True
 
 
@@ -197,7 +201,7 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
       makes its preferences count.
     - Without a login: counted, because whoever looks after them entered it.
       The exception is a profile that someone with a login used as their own
-      (`profile_by_login`): with the account unlinked, it still counts only
+      (`profile_user_id`): with the account unlinked, it still counts only
       where that person said yes, whichever trips the traveller joins later.
     - A "no" on the row always wins: over a yes beside it, over a profile
       someone else saved since, and with no login left to take it back.
@@ -215,7 +219,7 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
                   .filter(TravelerIdentity.id.in_(rows), TravelerIdentity.generic.is_(False))
                   .order_by(TravelerIdentity.display_name).all()):
         row = rows[ident.id]
-        needs_yes = asking and (ident.id in logins or ident.profile_by_login)
+        needs_yes = asking and (ident.id in logins or ident.profile_user_id is not None)
         counts = row.prefs_no_at is None and (row.prefs_yes_at is not None or not needs_yes)
         (counted if counts else left_out).append(ident)
     return counted, left_out if asking else []
@@ -239,15 +243,28 @@ def my_answer(session: Session, trip_id: str, ident) -> dict | None:
     return {"answer": None if at is None else "no" if row.prefs_no_at else "yes", "at": at}
 
 
-def answer(session: Session, trip_id: str, ident, include: bool) -> bool:
-    """Store this person's own answer. `ident` is the signed-in person's
-    traveller, never one named in a request. False when they aren't on the trip.
-    Caller commits.
+def _still_linked(session: Session, user_id: str, traveler_id: int) -> bool:
+    """Is this account this traveller, as committed now? Postgres holds the
+    account's row until the caller commits, so linking (authn.link_traveller)
+    waits; on SQLite a caller that has written already is the only writer."""
+    from app.models import User
+    return (session.query(User.id).filter(User.id == user_id, User.traveler_id == traveler_id)
+            .with_for_update().first()) is not None
+
+
+def answer(session: Session, trip_id: str, user, include: bool) -> bool:
+    """Store the signed-in `user`'s own answer: never for a traveller named in a
+    request. False when they aren't on the trip, or their account isn't that
+    traveller any more: a late answer must not stand for whoever is linked
+    since. Caller commits.
 
     One UPDATE sets both columns from the row as the database has it, never from
     what this session read: two answers at once can't leave a yes beside a no,
     and the last one stands. The same answer again keeps its time."""
-    if not _can_be_asked(session, ident):
+    from app.models import TravelerIdentity, User
+    ident = (session.get(TravelerIdentity, user.traveler_id)
+             if user is not None and user.traveler_id is not None else None)
+    if not _can_be_asked(session, ident) or not _still_linked(session, user.id, ident.id):
         return False
     said, other = TripTraveler.prefs_yes_at, TripTraveler.prefs_no_at
     if not include:
@@ -255,7 +272,9 @@ def answer(session: Session, trip_id: str, ident, include: bool) -> bool:
     now = sa.literal(datetime.now(timezone.utc), said.type)
     changed = session.execute(
         sa.update(TripTraveler)
-        .where(TripTraveler.trip_id == trip_id, TripTraveler.traveler_id == ident.id)
+        .where(TripTraveler.trip_id == trip_id, TripTraveler.traveler_id == ident.id,
+               # Again in the statement itself: SQLite ignores the lock above.
+               sa.exists().where(User.id == user.id, User.traveler_id == ident.id))
         .values({said: sa.case((sa.and_(said.isnot(None), other.is_(None)), said), else_=now),
                  other: None})
         .execution_options(synchronize_session=False)).rowcount
@@ -280,42 +299,96 @@ def _forget(session: Session, traveler_id: int, *columns: str) -> None:
         dict.fromkeys(columns), synchronize_session="fetch")
 
 
-def _profile_by_login(session: Session, traveler_id: int, value: bool) -> None:
+# --------------------------------------------------------------------------- whose profile it is
+# `TravelerIdentity.profile_user_id` (D-289): the account whose own words the
+# discovery profile is. NULL: whoever looks after the traveller entered it, or
+# two accounts from before 5.3 share the traveller and both see it.
+ANYONE = object()                  # sign-in off: one person, who sees everything
+
+PROFILE_IS_ANOTHERS = (
+    "Another account kept the preferences saved for this traveller. Anything it entered "
+    "is that person's, so it isn't shown here. Saving replaces it, for good.")
+
+
+def profile_hidden(ident, account) -> bool:
+    """Is this traveller's discovery profile another account's than `account`
+    (a user id; None for someone looking after the traveller; ANYONE)? Then its
+    values are shown to nobody but that account."""
+    return (account is not ANYONE and ident is not None
+            and ident.profile_user_id is not None and ident.profile_user_id != account)
+
+
+def profiles_that_count(session: Session, travelers: list) -> list:
+    """Of the people who count on a trip, those whose saved profile may be read
+    for it. Not someone whose traveller holds another account's profile: they
+    said yes to sharing their own preferences, not that person's."""
+    from app.models import User
+    linked: dict[int, set[str]] = {}
+    for tid, uid in (session.query(User.traveler_id, User.id)
+                     .filter(User.traveler_id.in_([t.id for t in travelers])).all()):
+        linked.setdefault(tid, set()).add(uid)
+    return [t for t in travelers if t.profile_user_id is None or t.id not in linked
+            or t.profile_user_id in linked[t.id]]
+
+
+def _accounts(session: Session, traveler_id: int, *, but: str) -> list[str]:
+    from app.models import User
+    return [u for (u,) in session.query(User.id)
+            .filter(User.traveler_id == traveler_id, User.id != but)]
+
+
+def login_added(session: Session, traveler_id: int | None, user_id: str) -> None:
+    """The account `user_id` is linked to this traveller: an earlier yes may not
+    be theirs, so they are asked. The profile is theirs from here, unless it is
+    another account's. A "no" stays until they change it: dropping it would let
+    the next save by someone else turn it into a yes. Caller commits."""
     from app.models import TravelerIdentity
+    if traveler_id is None:
+        return
+    _forget(session, traveler_id, "prefs_yes_at")
+    ident = session.get(TravelerIdentity, traveler_id)
+    if ident is not None and ident.profile_user_id is None:
+        ident.profile_user_id = user_id
+
+
+def profile_saved(session: Session, traveler_id: int | None, account: str | None) -> None:
+    """The discovery profile was saved: it is `account`'s now, or with None
+    whoever looks after the traveller entered it, so it counts as any guest's
+    does, except on a trip where the person said no. Caller commits."""
+    from app.models import TravelerIdentity
+    ident = session.get(TravelerIdentity, traveler_id) if traveler_id is not None else None
+    if ident is None:
+        return
+    if account is not None and _accounts(session, traveler_id, but=account):
+        account = None                        # a pair from before 5.3 shares it
+    ident.profile_user_id = account
+
+
+def account_deleted(session: Session, traveler_id: int, user_id: str) -> None:
+    """The account whose traveller or profile this was is being deleted, and the
+    profile with it. With nobody else linked only a name stays, an ordinary
+    guest, and the answers go too, being theirs. Caller commits."""
+    from app.models import TravelerIdentity
+    others = _accounts(session, traveler_id, but=user_id)
+    if not others:
+        _forget(session, traveler_id, "prefs_yes_at", "prefs_no_at")
     ident = session.get(TravelerIdentity, traveler_id)
     if ident is not None:
-        ident.profile_by_login = value
+        ident.profile_user_id = others[0] if len(others) == 1 else None
 
 
-def login_added(session: Session, traveler_id: int | None) -> None:
-    """An account is linked to this traveller: an earlier yes may not be theirs,
-    so they are asked, and the profile is theirs from here. A "no" stays until
-    they change it: dropping it would let the next save by someone else turn it
-    into a yes. Caller commits."""
-    if traveler_id is not None:
-        _forget(session, traveler_id, "prefs_yes_at")
-        _profile_by_login(session, traveler_id, True)
-
-
-def profile_saved(session: Session, traveler_id: int | None) -> None:
-    """The discovery profile was saved. With no account linked, whoever looks
-    after the traveller has now entered it, so it counts as any guest's does,
-    except on a trip where the person said no. Caller commits."""
+def relinked(session: Session, user_id: str, old: int | None, new: int | None) -> None:
+    """The existing account `user_id` moved from traveller `old` to `new`."""
+    from app.models import TravelerIdentity
+    if old == new:
+        return
     session.flush()                           # sessions run with autoflush off
-    if traveler_id is not None and not with_login(session, [traveler_id]):
-        _profile_by_login(session, traveler_id, False)
-
-
-def account_deleted(session: Session, traveler_id: int) -> None:
-    """The person's account and profile are gone and only their name stays: an
-    ordinary guest. Their answers go too, being theirs. Caller commits."""
-    _forget(session, traveler_id, "prefs_yes_at", "prefs_no_at")
-    _profile_by_login(session, traveler_id, False)
-
-
-def relinked(session: Session, old: int | None, new: int | None) -> None:
-    """An existing account's traveller changed from `old` to `new`."""
-    if old != new:
-        if old is not None:
-            _profile_by_login(session, old, True)      # however it came to be linked
-        login_added(session, new)
+    ident = session.get(TravelerIdentity, old) if old is not None else None
+    if ident is not None and not _accounts(session, old, but=user_id):
+        if ident.profile_user_id is None:
+            ident.profile_user_id = user_id   # however it came to be linked
+        elif ident.profile_user_id != user_id:
+            # They never saved their own over it, so their yes was to nothing:
+            # with them gone it must not start to count the other person's.
+            _forget(session, old, "prefs_yes_at")
+    login_added(session, new, user_id)

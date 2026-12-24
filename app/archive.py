@@ -191,6 +191,10 @@ def _profile(session: Session, model, user: User) -> dict | None:
 
 
 def discovery_section(session: Session, user: User) -> dict:
+    from app.trips import who
+    me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
+    if who.profile_hidden(me, user.id):              # another account's (D-289)
+        return {"profile": None}
     return {"profile": _profile(session, DiscoveryProfile, user)}
 
 
