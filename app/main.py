@@ -57,6 +57,9 @@ app.include_router(household_router)            # SPEC-16
 app.include_router(oidc_router)
 app.include_router(oauth_router)
 app.include_router(server_identity.router)      # D-284: /.well-known/rundere
+from app.link_routes import router as link_router  # noqa: E402
+
+app.include_router(link_router)                 # SPEC-14 §5.2: /join and /link/v1
 
 # SPEC-13 (D-241): Account › Export my data, and the fresh confirmation its
 # download needs. Web only: neither has an /api/v1 or MCP counterpart.
@@ -106,13 +109,15 @@ async def _packing_profile_required(request, exc: PackingProfileRequired):
 # "sign in to make your key" links). The rest used to be open as a prefix, which
 # left every capture route one forgotten check from serving a stranger; the routes
 # still check for themselves.
+# SPEC-14 §5.2: /join and /link/ are for people and servers with no account here. They
+# take an invitation's code or a link's credential, and never look at who is signed in.
 # SPEC-16 §6: /household/join is where a one-time household link lands, before the
 # person has signed in or has an account. It shows no one's data and changes nothing.
 _PUBLIC_EXACT = {"/health", "/login", "/logout", "/favicon.ico",
                  "/setup", "/register", "/forgot", "/mcp", "/about", "/capture/setup",
-                 "/household/join"}
+                 "/join", "/household/join"}
 _PUBLIC_PREFIX = ("/ingest", "/review/static", "/trips/static", "/brand/",
-                  "/api/v1/auth/", "/reset/", "/oidc/", "/oauth/", "/.well-known/")
+                  "/api/v1/auth/", "/reset/", "/oidc/", "/oauth/", "/.well-known/", "/link/")
 _ADMIN_PREFIX = ("/admin", "/users")
 
 
@@ -396,6 +401,11 @@ async def demo_guard(request, call_next):
     return await call_next(request)
 
 
+from app.link_routes import guard as _link_guard  # noqa: E402
+
+app.middleware("http")(_link_guard)             # SPEC-14 §5.2; outermost, so it sees every answer
+
+
 # Review queue (D-18 / OQ-07): server-rendered, reached only via the internal
 # Traefik router — the public router exposes /ingest and nothing else.
 from fastapi.staticfiles import StaticFiles  # noqa: E402
@@ -409,6 +419,7 @@ from app.review.home import router as home_router  # noqa: E402
 from app.review.routes import inbox_router  # noqa: E402
 from app.review.routes import router as review_router  # noqa: E402
 from app.trips.routes import router as trips_router  # noqa: E402
+from app.trips.link_routes import router as trip_links_router  # noqa: E402
 from app.trips.file_routes import router as trip_file_router  # noqa: E402
 from app.trips.packing_settings import router as packing_settings_router  # noqa: E402
 from app.trips.costs import router as costs_router  # noqa: E402
@@ -419,6 +430,7 @@ app.include_router(home_router)
 app.include_router(capture_router)
 # Before trips_router, so /{trip_id}/… patterns never meet the settings paths.
 app.include_router(packing_settings_router)
+app.include_router(trip_links_router)
 app.include_router(trip_file_router)      # /trips/import
 app.include_router(trips_router)
 app.include_router(costs_router)
@@ -519,6 +531,11 @@ def ownerless_counts(session) -> dict[str, int]:
 def _warn_risky_auth_config() -> None:
     """Say so at start-up when the auth settings leave a server exposed
     (YONDER-293). Warnings, not refusals: a LAN-only install may mean it."""
+    from app import trip_links
+    if settings.links_host and not trip_links.hosting():
+        log.warning("TX_LINKS_HOST is on but trips can't be shared with other servers: that "
+                    "needs TX_AUTH_REQUIRED on and TX_PUBLIC_BASE_URL starting with https://, "
+                    "and never works on a demo server.")
     if not settings.auth_required:
         log.warning("TX_AUTH_REQUIRED is off: anyone who can reach this server can use it "
                     "without signing in. Turn it on for any server others can reach.")

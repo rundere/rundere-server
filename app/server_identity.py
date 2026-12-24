@@ -21,9 +21,8 @@ from sqlalchemy.orm import Session
 from app.db import SessionLocal
 
 KEY = "server:id"
-# The /link/v1 versions this server answers (SPEC-14 §5.2). None until the host
-# side is built, so nobody's server is told to call an endpoint that isn't there.
-LINK_VERSIONS: tuple[int, ...] = ()
+# The /link/v1 versions this server answers while hosting is on (SPEC-14 §5.2).
+LINK_VERSIONS: tuple[int, ...] = (1,)
 
 router = APIRouter()
 
@@ -58,5 +57,7 @@ def replace(session: Session) -> str:
 @router.get("/.well-known/rundere")
 def well_known() -> JSONResponse:
     """Public. No app version and no names (SPEC-14 §5.2)."""
-    return JSONResponse({"server_id": server_id(), "link": {"versions": list(LINK_VERSIONS)}},
+    from app import trip_links
+    versions = list(LINK_VERSIONS) if trip_links.hosting() else []
+    return JSONResponse({"server_id": server_id(), "link": {"versions": versions}},
                         headers={"Cache-Control": "no-store"})

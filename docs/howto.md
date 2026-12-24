@@ -166,6 +166,20 @@ its plans. Until they say yes, the trip says "Not included" with their name.
 Others may have saved nothing, so ask everyone about allergies yourself. They can change their answer on the trip
 page, and nobody can answer for them.
 
+### Sharing with someone on another server
+
+If your server allows it (`TX_LINKS_HOST`), the trip's **Sharing** tab can invite
+someone who uses Run·dere on a server of their own. Type their name and choose
+whether they follow along or are travelling. You get a link to send them, shown
+once. It works for one person, for 7 days.
+
+- **Their server keeps a copy** that stays up to date. For now they can only read it.
+- **They get** the dates, who is on the trip, and the timeline with its places. Notes
+  and booking references go too if you tick them, and always to someone travelling.
+  Costs, documents, Discover, packing and journals never do.
+- **Remove** stops it, and their server is told to delete its copy. What already
+  reached their server can't be called back.
+
 ### Discovery — the pre-trip briefing
 
 Click **Run Discovery** on a trip to generate a local research pass over nine

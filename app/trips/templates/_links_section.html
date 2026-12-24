@@ -1,0 +1,88 @@
+{# SPEC-14 §5.3: people on other Run·dere servers. Only for whoever decides who sees
+   the trip. A guest's name and server are text their server sent. #}
+{% set links = sharing.links %}
+<h3 class="bp-h3" style="margin-top:18px">People on another Run·dere server</h3>
+{% if not links.on %}
+<p class="bp-muted">Sharing with other servers is turned off here, so these links aren't working. They start
+  again if it's turned back on, unless you remove them.</p>
+{% endif %}
+{% if links.rows %}
+<ul class="yn-share-list yn-link-list">
+  {% for l in links.rows %}
+  <li>
+    <div class="yn-link-who">
+      <strong>{{ l.name }}</strong> · {{ "travelling" if l.role == "traveller" else "can view" }}
+      <div class="bp-muted">
+        {% if l.joined %}Joined{% if l.guest_name %} as “{{ l.guest_name }}”{% endif %}{% if l.guest_server %} from {{ l.guest_server }}{% endif %}
+        · {% if l.seen %}last seen {{ l.seen }}{% else %}not seen since{% endif %}
+        {% else %}Invited · the link works until {{ l.until }}{% endif %}
+      </div>
+    </div>
+    {% if l.role == "viewer" %}
+    <form method="post" action="/trips/{{ trip.id }}/links/{{ l.id }}/details">
+      {% if not l.details %}<input type="hidden" name="details" value="true">{% endif %}
+      <button class="btn btn-ghost bp-sm" type="submit">{{ "Stop sending notes and booking references" if l.details else "Send notes and booking references" }}</button>
+    </form>
+    {% endif %}
+    {% if not l.joined and links.on %}
+    <form method="post" action="/trips/{{ trip.id }}/links">
+      <input type="hidden" name="role" value="{{ l.role }}">
+      {% if l.traveler_id %}<input type="hidden" name="traveler_id" value="{{ l.traveler_id }}">
+      {% else %}<input type="hidden" name="name" value="{{ l.name }}">{% endif %}
+      {% if l.details %}<input type="hidden" name="details" value="true">{% endif %}
+      <button class="btn btn-ghost bp-sm" type="submit" aria-label="Make a new link for {{ l.name }}; the old one stops working">New link</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/trips/{{ trip.id }}/links/{{ l.id }}/remove"
+          {% if l.joined %}data-confirm="Stop sharing this trip with {{ l.name }}? Their server is told to delete its copy."{% endif %}>
+      <button class="btn btn-ghost bp-sm" type="submit" aria-label="{{ 'Remove' if l.joined else 'Cancel the invitation for' }} {{ l.name }}">{{ "Remove" if l.joined else "Cancel" }}</button>
+    </form>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+{% if links.on %}
+<p class="bp-muted">Invite someone who uses Run·dere on a server of their own. They get a copy of the trip that stays
+  up to date. <strong>What reaches their server can't be called back</strong>, even after you remove them.</p>
+<details class="yn-link-form">
+  <summary>Invite someone to follow along</summary>
+  <form method="post" action="/trips/{{ trip.id }}/links">
+    <input type="hidden" name="role" value="viewer">
+    <div class="field"><label for="link-viewer">Their name</label>
+      <input class="input" id="link-viewer" name="name" maxlength="128" required autocomplete="off"></div>
+    <p class="yn-help">They see the trip's dates, who is on it, and the timeline with its places.</p>
+    <label class="yn-check"><input type="checkbox" name="details" value="true"> Also send notes and booking references</label>
+    <p class="yn-help">Booking references are codes, seats and sources. Names, addresses, and
+      a drive's stops and distance are sent either way, even if Run·dere filled them in from a link in Source.</p>
+    {% if links.can_email %}
+    <div class="field"><label for="link-viewer-email">Email the link to (optional)</label>
+      <input class="input" type="email" id="link-viewer-email" name="email" maxlength="254" autocomplete="off"></div>
+    {% endif %}
+    <button class="btn" type="submit">Make a link</button>
+  </form>
+</details>
+<details class="yn-link-form">
+  <summary>Invite someone who is travelling</summary>
+  <form method="post" action="/trips/{{ trip.id }}/links">
+    <input type="hidden" name="role" value="traveller">
+    {% if links.travellers %}
+    <div class="field"><label for="link-traveller">Who they are on this trip</label>
+      <select class="input" id="link-traveller" name="traveler_id">
+        {% for t in links.travellers %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}
+        <option value="">Someone new</option>
+      </select></div>
+    {% endif %}
+    <div class="field"><label for="link-new">{{ "Name, if they're new" if links.travellers else "Their name" }}</label>
+      <input class="input" id="link-new" name="name" maxlength="128" autocomplete="off" {% if not links.travellers %}required{% endif %}>
+      <p class="yn-help">Someone new is added to the trip's travellers.</p></div>
+    <p class="yn-help">A traveller's copy always includes notes and booking references.
+      Someone with an account here isn't listed: they open the trip by signing in.</p>
+    {% if links.can_email %}
+    <div class="field"><label for="link-traveller-email">Email the link to (optional)</label>
+      <input class="input" type="email" id="link-traveller-email" name="email" maxlength="254" autocomplete="off"></div>
+    {% endif %}
+    <button class="btn" type="submit">Make a link</button>
+  </form>
+</details>
+{% endif %}

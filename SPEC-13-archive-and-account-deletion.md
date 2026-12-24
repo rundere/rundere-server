@@ -14,7 +14,7 @@ removes its credentials and files, but nothing deletes an account.
 
 This spec has three parts, in the order the work depends on them:
 
-1. **The table-ownership map** (§1): what each of the 65 tables holds, how a
+1. **The table-ownership map** (§1): what each of the 66 tables holds, how a
    row is tied to a person, and what export and deletion do with it.
 2. **D-241, the Run·dere archive** (§2): a versioned export of a person's own
    data.
@@ -106,7 +106,7 @@ it), so each one is exported in full and deleted in full.
 | `bags` | Their bags | `user_id` | All | Deleted |
 | `documents` | Uploaded files (PDF, .ics, .eml). Bytes at `<TX_DOCUMENTS_DIR>/<owner_id>/<sha256>` | `owner_id`, and the folder | The files still stored, plus the list of ones already removed by retention | Rows deleted and the person's whole folder removed (D-153, D-196) |
 
-### 1.5 Trips and what hangs off them (13 tables)
+### 1.5 Trips and what hangs off them (14 tables)
 
 A trip belongs to its owner and is shared with its travellers and viewers
 (D-122, D-199). §2.4 says what an archive holds for an owned trip and for a
@@ -118,6 +118,7 @@ hands on. "With the trip" below means the row follows its trip either way.
 | `trips` | The trip | `owner_id` | Owned: in full. Shared: a header only | Owned: deleted or handed over (§3.4). Others': untouched |
 | `trip_members` | View-only shares | `user_id` (who it's shared with) | No | The person's own shares deleted. Shares of a deleted trip go with the trip |
 | `trip_share_requests` | Requests to share a trip, waiting up to 30 days (D-285) | `requested_by`, `user_id` (the account it matched) | No | The person's own requests deleted. One sent to them loses its `user_id` but stays until it expires, with the username or email its sender typed: removing it would tell the sender there was an account |
+| `trip_links` | People on other servers a trip is shared with (SPEC-14 §5.1). Hashes of codes and credentials | `created_by`; `traveler_id` | Never | With a deleted trip: the link ends, and the mark it leaves names neither the trip nor a person. On a trip handed over: a link stays, for the new owner to keep or remove, with `created_by` cleared. Unused invitations are deleted. On any other trip (an admin's, for an ownerless one): the person's unused invitations are deleted, and `created_by` is cleared on the rest |
 | `trip_travelers` | The roster | `traveler_id` | As names. Owned: the whole roster. Shared: only the people their exported rows name. With it, the person's own answer on whether their preferences count (D-289), never anyone else's | With the trip. On a surviving trip the row stays, now a guest; it no longer waits for the trip's owner (`awaiting_owner`, SPEC-16 §6), and their answer is cleared |
 | `roster_waits` | Someone taken off a trip while their new account waited for its owner (SPEC-16 §6), so that adding them again waits too | `owner_id` (the trip's owner), `traveler_id` | No: it says only that someone has an account | Deleted, the owner's and the traveller's. The new owners of the leaver's trips get a copy first |
 | `trip_activities` | Timeline items | Its trip. No author column | Owned: all. Shared: only items logged from the person's own captures | With the trip |
@@ -200,7 +201,8 @@ YONDER-375; owner, 2026-11-13.)
   Shared trips are held to a narrower rule still (§2.4).
 - **Never a credential** (D-151). No password hash, token, token hash, API
   key, integration credential or its hint, forwarding address, SSO subject or
-  OAuth data. Nothing from the eight tables §1.2 marks "Never".
+  OAuth data. Nothing from the eight tables §1.2 marks "Never", or from
+  `trip_links` (§1.5).
 - **Web only, behind a fresh sign-in.** The pages live under Account in the
   browser. There is no `/api/v1` endpoint, no MCP tool, and a personal API
   token or OAuth token can't start or download an export. The apps link to
@@ -939,7 +941,8 @@ because it works when one server is gone.
   booking references. It never holds costs, documents, Discover, packing or comments.
 - The importer sees who made it and becomes the owner of the copy.
 
-How it is built (`app/trip_file.py`):
+How it is built (`app/trip_file.py`; what may leave is decided in `app/trip_outgoing.py`, which
+linked trips use too, SPEC-14 §4):
 
 - **Schemas.** `trip-manifest` and `trip-file` in `schemas/archive/v1/`, strict like the others.
   The trip is a subset of the archive's trip format, not the same schema with holes in it, so
@@ -954,8 +957,11 @@ How it is built (`app/trip_file.py`):
   notes, cancellation reasons and whole **Note** items, titles too. Both are off by default.
 - **A pin, label or address leaves only if the field it came from leaves.** With booking references
   off, a pin found from a link in Source stays behind, and so do all the stops, the road, the distance
-  and the time of a drive that was read from one. So does a copy of that pin on another item that
-  names the same place. A label that isn't in the item's own text is replaced by one that is.
+  and the time of a drive that was read from one. Whatever is ticked, a pin copied from another item
+  goes only if a pin that is in the file anyway is at the same spot, because it doesn't say where it
+  was copied from and that item may be gone or left out (D-292, SPEC-14 §2). A label that isn't in the item's own text is
+  replaced by one that is. A name, an address, or a drive's stops and distance that Run·dere
+  filled in from such a link are the item's own text by then, and go. The page says so.
 - **Proposed times never go** (D-252). An item with no firm time is left out, and so is a proposed
   time on a firm one: the file goes to someone who would be a viewer here, and further away.
 - **A cancelled trip or item stays cancelled.** Who cancelled it isn't in the file.

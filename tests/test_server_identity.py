@@ -37,7 +37,7 @@ def test_anyone_can_read_the_id_and_nothing_else(no_id, monkeypatch, demo):
     assert r.status_code == 200
     body = r.json()
     uuid.UUID(body["server_id"])
-    # Exactly this: no app version, no names, no link version before one exists.
+    # Exactly this: no app version, no names, no link version while hosting is off.
     assert body == {"server_id": server_identity.server_id(), "link": {"versions": []}}
     assert c.get("/.well-known/rundere").json() == body
 

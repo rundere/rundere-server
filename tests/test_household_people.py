@@ -1292,7 +1292,7 @@ def test_going_back_doesnt_open_the_trips_that_wait(tmp_path):
             "VALUES (1, 'Mia', 'guest', 'u', 'h'), (2, 'Mia', 'guest', 'u', NULL)"))
         c.execute(sa.text("INSERT INTO trip_travelers (trip_id, traveler_id, role, awaiting_owner) "
                           "VALUES ('t', 1, 'companion', 1), ('t', 2, 'companion', 0)"))
-    alembic("downgrade", "0070")
+    alembic("downgrade", "0071")
     with db.begin() as c:
         assert c.execute(sa.text("SELECT traveler_id FROM trip_travelers")).fetchall() == [(2,)]
         # Names are unique per owner there.
