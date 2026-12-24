@@ -166,7 +166,7 @@ if DEPS:
         names = {p.name for p in SCHEMAS.glob("*.schema.json")}
         assert names == {f"{n}.schema.json" for n in (
             "manifest", "account", "traveller", "people", "discovery", "packing", "trip", "places",
-            "journal", "documents", "trip-manifest", "trip-file")}
+            "journal", "captures", "documents", "trip-manifest", "trip-file")}
 
         VALUES = "trip-file.schema.json/properties/timeline/items/properties/values"
 
@@ -309,6 +309,149 @@ if DEPS:
         assert docs[sha]["path"] == f"documents/{sha}.pdf" and docs[sha]["remove_on"]
         gone = docs["b" * 64]
         assert gone["path"] is None and gone["removed_at"] == "2030-01-01T00:00:00Z"
+
+    # ------------------------------------------------------------------ what an import needs (§7.2)
+    def test_captures_in_review_leave_without_their_original(env):
+        """SPEC-13 §2.4: what was read, and none of where it was read from."""
+        ana = _user("ana")
+        flight = {"item_type": "flight", "booking_status": "confirmed",
+                  "booking_reference": "ARXREF", "title": "Arx flight",
+                  "flight": {"flight_number": "NZ 1"}, "arx_surprise": "SECRET-extra"}
+
+        def capture(tag, **kw):
+            fields = {
+                "item_type": "flight", "schema_version": "1.5.0", "owner_id": ana.id,
+                "canonical_key": f"SECRET-key-{tag}", "artifact_sha256": None,
+                "source": {"type": "email", "ref": "SECRET-ref", "thread_ref": "SECRET-thread",
+                           "api_key_id": "SECRET-key", "received_at": "2031-01-02T03:04:05+00:00",
+                           "capture_context": {"submitted_by": "SECRET-from",
+                                               "travel_date": "2031-03-04"}},
+                "extraction": {"extractor": "llm", "model": "SECRET-model", "confidence": 0.7,
+                               "payload": {**flight, "notes": tag}},
+                "status": {"resolve": "ok"},
+                "resolution": {"collection_id": "SECRET-collection", "targets": ["airtrail.flight"]},
+                "review": {"required": False, "reasons": ["missing_time", "SECRET sentence"],
+                           "llm_attempts": ["SECRET-quote"], "traveler_ids": [123456789]},
+                "revision": {"field_locks": ["/title"], "prior_item_id": "SECRET-prior"}}
+            return m.TravelItem(**{**fields, **kw})
+        with SessionLocal() as s:
+            batch = m.IngestBatch(api_key_id=_key(s, ana), user_id=ana.id, payload={
+                "raw": "SECRET-email"}, status="extracted")
+            s.add(batch)
+            s.flush()
+            s.add_all([
+                capture("leg one", batch_id=batch.id, segment_index=0, segment_count=2),
+                capture("leg two", batch_id=batch.id, segment_index=1, segment_count=2),
+                capture("approved", review={"action_taken": "approved", "required": False}),
+                capture("ignored", review={"action_taken": "ignored"}),
+                capture("repeat", revision={"action": "no_change"}),
+                capture("logged", commit={"dry_run": False, "results": [
+                    {"target": "airtrail.flight", "ok": True}]}),
+                capture("unread", extraction=None, item_type=None),
+                capture("not hers", owner_id=None)])
+            s.commit()
+        try:
+            zf = _zip_for(ana)
+            _validate(zf)
+            text = zf.read("captures.json").decode()
+            doc = json.loads(text)
+            assert {c["payload"]["notes"] for c in doc["captures"]} == {
+                "leg one", "leg two", "approved"}
+            assert doc["not_read"] == 1
+            assert "SECRET" not in text and "123456789" not in text
+            legs = [c for c in doc["captures"] if c["payload"]["notes"].startswith("leg")]
+            assert legs[0]["group"] == legs[1]["group"] == "c1"
+            assert legs[0]["given"] == {"travel_date": "2031-03-04", "end_date": None}
+            assert legs[0]["reasons"] == ["missing_time"]
+            assert legs[0]["locked_fields"] == ["/title"]
+            assert "approved" not in json.dumps([c["reasons"] for c in doc["captures"]])
+        finally:
+            with SessionLocal() as s:
+                s.query(m.TravelItem).filter(m.TravelItem.canonical_key.like(
+                    "SECRET-key-%")).delete(synchronize_session=False)
+                s.query(m.IngestBatch).filter_by(user_id=ana.id).delete()
+                s.commit()
+
+    def _key(s, user):
+        key = m.ApiKey(user_id=user.id, client_name=f"arx-{user.id}",
+                       key_hash=hashlib.sha256(user.id.encode()).hexdigest())
+        s.add(key)
+        s.flush()
+        return key.id
+
+    def test_costs_the_owner_cant_see_are_only_counted(env):
+        ana, ben = _user("ana"), _user("ben")
+        with SessionLocal() as s:
+            trip = m.Trip(name="Arx Dunes", owner_id=ana.id)
+            s.add(trip)
+            s.flush()
+            s.add_all([m.TripTraveler(trip_id=trip.id, traveler_id=t)
+                       for t in (ana.traveler_id, ben.traveler_id)])
+            for title, by in (("Hers", ana), ("SECRET-his", ben)):
+                s.add(m.TripExpense(trip_id=trip.id, owner_id=by.id, title=title, amount="777.31",
+                                    currency="NZD", payer_id=by.traveler_id))
+                b = m.TripBudgetItem(trip_id=trip.id, owner_id=by.id, title=title,
+                                     amount="777.31", currency="NZD", due_on="2031-04-05")
+                s.add(b)
+                s.flush()
+                s.add(m.TripBudgetTraveler(budget_item_id=b.id, traveler_id=by.traveler_id))
+            s.commit()
+            tid = trip.id
+        doc = _json(_zip_for(ana), f"trips/{tid}.json")
+        assert doc["hidden_costs"] == {"expenses": 1, "planned_costs": 1}
+        assert "SECRET" not in json.dumps(doc) and doc["planned_costs"][0]["due_on"] == "2031-04-05"
+        # Ben's own copy says nothing about hers, not even that there are some.
+        assert _json(_zip_for(ben), f"trips/{tid}.json")["hidden_costs"] is None
+
+    def test_one_person_is_the_same_person_in_every_file(env):
+        ana = _user("ana")
+        with SessionLocal() as s:
+            mum, gone = (m.TravelerIdentity(display_name=n, kind="guest", generic=g, owner_id=ana.id)
+                         for n, g in (("Arx Mum", False), ("Arx Gone", True)))
+            s.add_all([mum, gone])
+            trips = [m.Trip(name=f"Arx {n}", owner_id=ana.id) for n in "XY"]
+            s.add_all(trips)
+            s.flush()
+            for trip in trips:
+                s.add(m.TripTraveler(trip_id=trip.id, traveler_id=mum.id))
+            s.add(m.TripExpense(trip_id=trips[0].id, owner_id=ana.id, title="Taxi", amount="9.00",
+                                currency="NZD", payer_id=gone.id))
+            s.add(m.DiscoveryProfile(traveler_id=mum.id, values={"note": "SECRET-own-words"}))
+            s.commit()
+            mum_id, gone_id, ids = mum.id, gone.id, [t.id for t in trips]
+        try:
+            zf = _zip_for(ana)
+            _validate(zf)
+            (person,) = _json(zf, "people.json")["people"]
+            assert person["name"] == "Arx Mum" and person["discovery"]["values"]
+            first, second = ({t["name"]: t for t in _json(zf, f"trips/{i}.json")["travellers"]}
+                             for i in ids)
+            assert first["Arx Mum"]["person"] == second["Arx Mum"]["person"] == person["person"]
+            assert first["Arx Mum"]["on_trip"] is True and first["Arx Gone"]["on_trip"] is False
+            assert first["Arx Gone"]["person"] != person["person"]
+            # D-289: what she entered herself, with an account she no longer has, is hers.
+            with SessionLocal() as s:
+                s.get(m.TravelerIdentity, mum_id).profile_user_id = "an-account-that-was"
+                s.commit()
+            zf = _zip_for(ana)
+            assert _json(zf, "people.json")["people"][0]["discovery"] is None
+            assert b"SECRET-own-words" not in _all_bytes(zf)
+        finally:
+            with SessionLocal() as s:
+                s.query(m.DiscoveryProfile).filter_by(traveler_id=mum_id).delete()
+                s.query(m.TripTraveler).filter_by(traveler_id=mum_id).delete()
+                s.query(m.TravelerIdentity).filter(
+                    m.TravelerIdentity.id.in_([mum_id, gone_id])).delete()
+                s.commit()
+
+    def test_a_copy_linked_from_another_server_is_in_no_archive(env):
+        ana = _user("ana")
+        with SessionLocal() as s:
+            s.add_all([m.Trip(name="Arx Linked", owner_id=ana.id, source="linked"),
+                       m.Trip(name="Arx Own", owner_id=ana.id)])
+            s.commit()
+        zf = _zip_for(ana)
+        assert b"Arx Linked" not in _all_bytes(zf) and b"Arx Own" in _all_bytes(zf)
 
     # ------------------------------------------------------------------ credentials (§4.1)
     def test_no_credential_is_in_an_archive(env):
@@ -470,7 +613,7 @@ if DEPS:
         own = _json(zf, f"trips/{mine}.json")
         assert {(p["name"], p["is_me"]) for p in own["travellers"]} == {
             ("Arx Ana", True), ("Arx Benedikt", False)}
-        assert set(own["travellers"][0]) == {"ref", "name", "is_me"}
+        assert set(own["travellers"][0]) == {"ref", "name", "is_me", "person", "on_trip"}
 
         # The trip Ana owns, in full as far as she can see it.
         titles = {a["values"]["title"] for a in own["timeline"]}

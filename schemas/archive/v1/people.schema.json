@@ -14,6 +14,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
+          "person",
           "name",
           "aliases",
           "nationality",
@@ -26,6 +27,11 @@
           "packing"
         ],
         "properties": {
+          "person": {
+            "description": "The same for this person in every file of the archive, and nothing outside it. Missing before 5.3.",
+            "type": "string",
+            "pattern": "^p\\d+$"
+          },
           "name": {
             "type": "string"
           },

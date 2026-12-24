@@ -8,9 +8,11 @@ Format 1 (`rundere-archive`, SPEC-13 §2.2):
     profile/traveller.json        the person's traveller and homes
     profile/discovery.json        Discovery preferences
     profile/packing.json          packing preferences, inventory, templates, bags
+    people.json                   people without a login the person looks after
     trips/<trip id>.json          one per trip, owned or shared
     places.json                   saved places, lists, filings
     journal.json                  journal entries
+    captures.json                 what was read from captures still in review
     documents/index.json          every stored file, and the ones retention removed
     documents/<sha256>.<ext>      the files still stored
 
@@ -27,7 +29,9 @@ Rules every writer here keeps (SPEC-13 §2.1, §2.3):
 - **Never a credential (D-151).** Nothing is read from the tables
   app/ownership.py marks `never`.
 - **Other people are names.** Each trip file has its own `travellers` list of
-  `{ref, name, is_me}`; nothing else about another person leaves the server.
+  `{ref, name, is_me}`, with a `person` that is the same one in every file of
+  this archive and means nothing outside it; nothing else about another person
+  leaves the server.
 - **Generated paths.** A file's name inside the zip is its sha256 and detected
   type, never the name it was uploaded with.
 
@@ -64,14 +68,16 @@ NOT_INCLUDED = (
     "Passwords, sign-in tokens, API keys and tokens, connected apps, and the details "
     "of your AirTrail and AdventureLog connections.",
     "Your email-forward address.",
-    "Raw captures (forwarded emails, saved pages) and captures still waiting in "
-    "review. What a logged capture produced is in the trip files.",
+    "Raw captures (forwarded emails, saved pages). What was read from the ones still "
+    "waiting in review is in captures.json, and what a logged one produced is in the "
+    "trip files.",
     "The AI call log and Discovery run history.",
     "Server-wide data: the packing catalogue, the phrasebook, rules and settings.",
     "Who your trips are shared with.",
     "Who else has an account in your household.",
     "Other people's data. On a trip shared with you, only what you added; other "
-    "travellers appear as names.",
+    "travellers appear as names. Costs on your own trips that you can't see are "
+    "counted in the trip's file, and nothing more.",
     "Anything kept in AirTrail or AdventureLog. Those services have their own exports.",
 )
 
@@ -183,10 +189,13 @@ def traveller_section(session: Session, user: User) -> dict:
             "homes": _homes(session, me.id if me is not None else None)}
 
 
-def people_section(session: Session, user: User) -> dict:
+def people_section(session: Session, user: User, persons: _Persons | None = None) -> dict:
     """The people without a login this person looks after, in full (SPEC-13 §7.2):
     those of the household they manage (SPEC-16 §8), and the travellers they made
-    that no household has. Never anyone with an account."""
+    that no household has. Never anyone with an account, nor the preferences
+    someone entered themself while they had one (D-289)."""
+    from app.trips import who
+    persons = persons if persons is not None else _Persons()
     rows = (session.query(TravelerIdentity)
             .filter(or_(scope.managed_people(session, user),
                         and_(TravelerIdentity.owner_id == user.id,
@@ -195,9 +204,10 @@ def people_section(session: Session, user: User) -> dict:
                              TravelerIdentity.generic.is_(False), scope.no_account())))
             .order_by(TravelerIdentity.display_name, TravelerIdentity.id).all())
     return {"people": [{
-        **_traveller(t), "in_household": t.household_id is not None,
+        "person": persons.ref(t.id), **_traveller(t), "in_household": t.household_id is not None,
         "homes": _homes(session, t.id),
-        "discovery": _profile(session, DiscoveryProfile, t.id),
+        "discovery": (None if who.profile_hidden(t, None)
+                      else _profile(session, DiscoveryProfile, t.id)),
         "packing": _profile(session, PackingProfile, t.id),
     } for t in rows]}
 
@@ -266,6 +276,19 @@ def packing_section(session: Session, user: User) -> dict:
 
 
 # --------------------------------------------------------------------------- trips/
+class _Persons:
+    """One ref per traveller for a whole archive, so an import can tell that the
+    Mum on two trips is the Mum in people.json, and that two people who share a
+    name are two. Numbered as they come up: like a trip's own refs, never the
+    server's traveller id."""
+
+    def __init__(self):
+        self._refs: dict[int, str] = {}
+
+    def ref(self, traveler_id: int) -> str:
+        return self._refs.setdefault(traveler_id, f"p{len(self._refs) + 1}")
+
+
 class _People:
     """A trip file's `travellers` list (SPEC-13 §2.2): each traveller id used
     in the file becomes a ref local to that file, with a name and `is_me`.
@@ -293,6 +316,14 @@ class _People:
         return [{"ref": ref, "name": names.get(tid) or "Former traveller",
                  "is_me": tid == self._me}
                 for tid, ref in self._refs.items()]
+
+    def with_persons(self, persons: _Persons, roster: set[int] | None) -> list[dict]:
+        """`listing()` for an archive. `on_trip` is false for someone who left the
+        trip but still has a cost on it; null on a shared trip, whose roster is
+        its owner's to export."""
+        return [{**row, "person": persons.ref(tid),
+                 "on_trip": None if roster is None else tid in roster}
+                for tid, row in zip(self._refs, self.listing())]
 
 
 def _proposal(a: TripActivity, user: User) -> dict | None:
@@ -358,6 +389,7 @@ def _planned(b: TripBudgetItem, for_ids, people: _People, user: User) -> dict:
         "amount": b.amount, "currency": b.currency,
         "rate": _s(b.rate), "rate_source": _s(b.rate_source), "rate_date": _s(b.rate_date),
         "status": b.status, "start_date": _s(b.start_date), "end_date": _s(b.end_date),
+        "due_on": _s(b.due_on),
         "place_key": _s(b.place_key), "activity_id": _s(b.activity_id),
         "notes": _s(b.notes),
         "sources": [{"title": _s((s or {}).get("title")), "url": _s((s or {}).get("url"))}
@@ -473,7 +505,8 @@ def _my_preferences(session: Session, trip_id: str, user: User) -> dict | None:
     return mine and {"answer": mine["answer"], "answered_at": _z(mine["at"])}
 
 
-def trip_section(session: Session, user: User, trip: Trip) -> dict:
+def trip_section(session: Session, user: User, trip: Trip,
+                 persons: _Persons | None = None) -> dict:
     """One trip file. A trip the person owns is written in full, as far as
     they can see it themselves; a trip shared with them carries a header and
     only what they added (SPEC-13 §2.4)."""
@@ -483,14 +516,17 @@ def trip_section(session: Session, user: User, trip: Trip) -> dict:
     owned = trip.owner_id == user.id
     role = "owner" if owned else scope.trip_role(session, user, trip)
     people = _People(session, user)
+    roster: set[int] | None = None
 
     acts_q = session.query(TripActivity).filter(TripActivity.trip_id == trip.id)
     if owned:
         # The roster first, so the owner's file lists everyone on the trip.
+        roster = set()
         for (tid,) in (session.query(TripTraveler.traveler_id)
                        .filter(TripTraveler.trip_id == trip.id)
                        .order_by(TripTraveler.traveler_id).all()):
             people.ref(tid)
+            roster.add(tid)
         activities = acts_q.order_by(TripActivity.starts_at, TripActivity.id).all()
     else:
         keys = _own_capture_keys(session, user, trip.id)
@@ -506,7 +542,8 @@ def trip_section(session: Session, user: User, trip: Trip) -> dict:
     # Costs: only the people on a cost see it (D-183), the trip's owner included.
     seen, share_map = costs.visible_expenses(session, trip, user)
     expenses = seen if owned else [e for e in seen if e.owner_id == user.id]
-    budget = [b for b in costs.budget_of(session, trip.id)
+    planned = costs.budget_of(session, trip.id)
+    budget = [b for b in planned
               if (costs.can_see_budget(session, user, b) if owned else b.owner_id == user.id)]
     budget_for = costs.budget_people(session, [b.id for b in budget])
     rates = []
@@ -535,6 +572,12 @@ def trip_section(session: Session, user: User, trip: Trip) -> dict:
         "expenses": [_expense(e, share_map.get(e.id, []), people, user) for e in expenses],
         "planned_costs": [_planned(b, budget_for.get(b.id, []), people, user)
                           for b in budget],
+        # How many costs D-183 hides from the owner, so totals that differ after a
+        # move have a reason. No amount and no name. On a shared trip even the
+        # number would be about other people, so it isn't there.
+        "hidden_costs": None if not owned else {
+            "expenses": len(costs.expenses_of(session, trip.id)) - len(expenses),
+            "planned_costs": len(planned) - len(budget)},
         # Never who fetched a rate (SPEC-13 §1.5).
         "rates": [{"currency": r.currency, "quote": r.quote, "rate_date": r.rate_date,
                    "rate": r.rate, "as_of": _s(r.as_of), "source": r.source,
@@ -545,7 +588,8 @@ def trip_section(session: Session, user: User, trip: Trip) -> dict:
         "my_preferences": _my_preferences(session, trip.id, user),
     }
     # Last, so it lists exactly the people the file refers to.
-    doc["travellers"] = people.listing()
+    doc["travellers"] = people.with_persons(
+        persons if persons is not None else _Persons(), roster)
     return doc
 
 
@@ -553,7 +597,8 @@ def trips_for(session: Session, user: User) -> list[Trip]:
     """The trips in a person's archive: the ones they own, and the ones shared
     with them as a traveller or by an explicit share. Every one passes the
     app's own trip gate; a trip seen only as an admin (ownerless, or through
-    support access, D-211) is in nobody's archive."""
+    support access, D-211) is in nobody's archive, nor is a copy linked from
+    another server (SPEC-14): its owner there has it."""
     mine = {row[0] for row in
             session.query(TripMember.trip_id).filter(TripMember.user_id == user.id).all()}
     if user.traveler_id is not None:
@@ -562,8 +607,8 @@ def trips_for(session: Session, user: User) -> list[Trip]:
                          scope.open_roster()).all()}
     visible = (session.query(Trip).filter(scope.trip_filter(session, user))
                .order_by(Trip.start_date, Trip.id).all())
-    return [t for t in visible
-            if t.owner_id == user.id or (t.owner_id is not None and t.id in mine)]
+    return [t for t in visible if t.source != "linked"
+            and (t.owner_id == user.id or (t.owner_id is not None and t.id in mine))]
 
 
 # --------------------------------------------------------------------------- places.json
@@ -629,6 +674,66 @@ def journal_section(session: Session, user: User) -> dict:
     } for e in rows]}
 
 
+# --------------------------------------------------------------------------- captures.json
+# The parts of a capture's payload (schemas/travel-item.schema.json) that leave:
+# what the extractor read and the Inbox shows.
+_PAYLOAD = ("item_type", "booking_status", "booking_reference", "provider", "travelers",
+            "cost", "payment", "title", "notes", "flight", "ground_transport", "lodging",
+            "event", "capture_required_fields")
+# Where a capture came in. Anything else reads as "manual".
+_CHANNELS = ("gmail", "gcal", "web", "email", "maps", "file", "manual")
+
+
+def captures_section(session: Session, user: User) -> dict:
+    """The person's own captures that still need a decision (SPEC-13 §7.2): what
+    was read from each, and never the email, page or file it was read from.
+
+    Left behind on purpose: the message and thread ids and the ingest key of the
+    source; the AI's failed attempts, which can quote the email; the resolver's
+    and the committer's results, which are about this server's trips and the
+    person's AirTrail and AdventureLog; and an approval, because approving here
+    says nothing about another server. `reasons` keeps the known codes, since the
+    pipeline also puts sentences there. A capture nothing could be read from has
+    only its raw original, which never leaves, so those are a number."""
+    from app.review.reasons import REASON_TEXT
+    from app.review.routes import _is_logged
+    rows = (session.query(TravelItem)
+            .filter(scope.capture_filter(user), TravelItem.owner_id == user.id)
+            .order_by(TravelItem.created_at, TravelItem.batch_id,
+                      TravelItem.segment_index, TravelItem.id).all())
+    out, unread, groups = [], 0, {}
+    for i in rows:
+        review, revision, source = i.review or {}, i.revision or {}, i.source or {}
+        if (review.get("action_taken") == "ignored" or _is_logged(i)
+                or revision.get("action") == "no_change"):         # already logged
+            continue
+        payload = (i.extraction or {}).get("payload")
+        if not isinstance(payload, dict) or not payload:
+            unread += 1
+            continue
+        together = i.booking_group_id or i.batch_id     # the segments of one document
+        given = source.get("capture_context") or {}
+        out.append({
+            "id": i.id, "trip_id": _s(i.trip_id),
+            "group": together and groups.setdefault(together, f"c{len(groups) + 1}"),
+            "segment_index": i.segment_index, "segment_count": i.segment_count,
+            "source": {"type": (source.get("type") if source.get("type") in _CHANNELS
+                                else "manual"),
+                       "received_at": _s(source.get("received_at")),
+                       "document_timestamp": _s(source.get("document_timestamp"))},
+            # Dates they typed when capturing a map link; the rules look for them.
+            "given": {"travel_date": _s(given.get("travel_date")),
+                      "end_date": _s(given.get("end_date"))},
+            "extractor": _s(i.extraction.get("extractor")),
+            "confidence": i.extraction.get("confidence"),
+            "payload": {k: payload[k] for k in _PAYLOAD if k in payload},
+            "locked_fields": [str(f) for f in revision.get("field_locks") or []],
+            "reasons": [r for r in review.get("reasons") or [] if r in REASON_TEXT],
+            "created_at": _z(i.created_at), "updated_at": _z(i.updated_at),
+        })
+    return {"captures": out, "not_read": unread}
+
+
 # --------------------------------------------------------------------------- documents/
 def _doc_path(doc: Document) -> str:
     """Where a file sits inside the zip: its sha256 and detected type. The
@@ -688,6 +793,7 @@ def readme(user: User, exported_at: str) -> str:
         "                        only what you added to it.",
         "places.json             Your saved places and lists.",
         "journal.json            Your journal.",
+        "captures.json           What was read from your captures still in review.",
         "documents/index.json    Every file you uploaded, including ones already removed.",
         "documents/<sha256>.*    The files still stored, named by their checksum.",
         "",
@@ -732,9 +838,11 @@ def sections(session: Session, user: User) -> tuple[list[tuple[str, str, dict, i
     """Every JSON file of the archive as (path, section, document, count), and
     the stored files to copy in."""
     packing = packing_section(session, user)
-    people = people_section(session, user)
+    persons = _Persons()                 # the same refs in people.json and every trip
+    people = people_section(session, user, persons)
     places = places_section(session, user)
     journal = journal_section(session, user)
+    captures = captures_section(session, user)
     index, files = documents_section(session, user)
     out = [
         ("profile/account.json", "account", account_section(session, user), 1),
@@ -744,12 +852,13 @@ def sections(session: Session, user: User) -> tuple[list[tuple[str, str, dict, i
         ("people.json", "people", people, len(people["people"])),
     ]
     for trip in trips_for(session, user):
-        doc = trip_section(session, user, trip)
+        doc = trip_section(session, user, trip, persons)
         # A trip id is a server-made uuid; the path never comes from user text.
         out.append((f"trips/{trip.id}.json", "trip", doc, len(doc["timeline"])))
     out += [
         ("places.json", "places", places, len(places["places"])),
         ("journal.json", "journal", journal, len(journal["entries"])),
+        ("captures.json", "captures", captures, len(captures["captures"])),
         ("documents/index.json", "documents", index, len(index["documents"])),
     ]
     return out, files

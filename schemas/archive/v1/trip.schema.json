@@ -28,7 +28,8 @@
     "my_preferences",
     "cancelled_at",
     "cancelled_by",
-    "cancel_reason"
+    "cancel_reason",
+    "hidden_costs"
   ],
   "properties": {
     "id": {
@@ -106,7 +107,9 @@
         "required": [
           "ref",
           "name",
-          "is_me"
+          "is_me",
+          "person",
+          "on_trip"
         ],
         "properties": {
           "ref": {
@@ -118,6 +121,18 @@
           },
           "is_me": {
             "type": "boolean"
+          },
+          "person": {
+            "description": "The same for this person in every file of the archive, and nothing outside it. Missing before 5.3.",
+            "type": "string",
+            "pattern": "^p\\d+$"
+          },
+          "on_trip": {
+            "description": "false: they left the trip but have a cost on it. null on a shared trip. Missing before 5.3.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         }
       }
@@ -463,7 +478,8 @@
           "for",
           "entered_by_me",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "due_on"
         ],
         "properties": {
           "id": {
@@ -587,6 +603,13 @@
               "null"
             ],
             "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+          },
+          "due_on": {
+            "description": "When a booking's balance is due (D-263). Missing before 5.3.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
@@ -1135,6 +1158,28 @@
         "string",
         "null"
       ]
+    },
+    "hidden_costs": {
+      "description": "How many costs on my own trip I can't see (D-183), with no amounts or names. null on a shared trip. Missing before 5.3.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "expenses",
+        "planned_costs"
+      ],
+      "properties": {
+        "expenses": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "planned_costs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
     }
   }
 }

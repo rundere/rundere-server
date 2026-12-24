@@ -123,10 +123,10 @@ hands on. "With the trip" below means the row follows its trip either way.
 | `roster_waits` | Someone taken off a trip while their new account waited for its owner (SPEC-16 §6), so that adding them again waits too | `owner_id` (the trip's owner), `traveler_id` | No: it says only that someone has an account | Deleted, the owner's and the traveller's. The new owners of the leaver's trips get a copy first |
 | `trip_activities` | Timeline items | Its trip. No author column | Owned: all. Shared: only items logged from the person's own captures | With the trip |
 | `trip_activity_travelers` | Who an item is for | `traveler_id` | As names | With the trip |
-| `trip_expenses` | Expenses and settle-ups | Its trip; `owner_id` is who entered it; `payer_id` is a traveller | Owned: the ones they can see (D-183). Shared: the ones they entered | With the trip. On a surviving trip the row stays and `owner_id` is cleared |
+| `trip_expenses` | Expenses and settle-ups | Its trip; `owner_id` is who entered it; `payer_id` is a traveller | Owned: the ones they can see (D-183), and how many they can't. Shared: the ones they entered | With the trip. On a surviving trip the row stays and `owner_id` is cleared |
 | `trip_expense_shares` | Each traveller's part of an expense | `traveler_id` | With the expense | With the expense |
 | `trip_expense_comments` | Comments on an expense | `author_id` | Their own comments, as the trip file's `my_comments` | Their comments deleted everywhere |
-| `trip_budget_items` | Planned costs | Its trip; `owner_id` is who entered it | Owned: the ones they can see (D-183). Shared: the ones they entered | With the trip. On a surviving trip: deleted when it was planned only for the leaver, otherwise kept with `owner_id` cleared |
+| `trip_budget_items` | Planned costs | Its trip; `owner_id` is who entered it | Owned: the ones they can see (D-183), and how many they can't. Shared: the ones they entered | With the trip. On a surviving trip: deleted when it was planned only for the leaver, otherwise kept with `owner_id` cleared |
 | `trip_budget_travelers` | Who a planned cost is for | `traveler_id` | As names | With the budget item |
 | `trip_rates` | The trip's exchange-rate table | Its trip; `fetched_by` | Owned: the rates. Never who fetched them | With the trip. On a surviving trip `fetched_by` is cleared |
 
@@ -149,7 +149,7 @@ Discover and packing are per person (D-123, migration 0026): each row has a
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
 | `ingest_batches` | A raw capture: the email, page or file reference, or its tombstone (D-196) | `user_id` | No (owner, 2026-11-13: raw captures are short-lived by design) | Deleted outright, tombstones included (§3.5) |
-| `travel_items` | An extracted capture and its review state | `owner_id` | Not in format 1 (§2.6) | Deleted, including ones filed to other people's trips. The timeline items logged from them stay |
+| `travel_items` | An extracted capture and its review state | `owner_id` | Their own that still wait for a decision, in `captures.json`: what was read, never the original (§2.4) | Deleted, including ones filed to other people's trips. The timeline items logged from them stay |
 | `item_keys` | Identity keys of a capture | Its item (database FK) | No | Deleted with the item, by an explicit delete |
 | `commit_attempts` | The verbatim exchange with AirTrail or AdventureLog for a capture | Its item (database FK) | No | Deleted with the item, by an explicit delete |
 | `artifacts` | A content hash, type and size. No owner; no bytes are written | Referenced by batches and items | No | Deleted when no remaining batch or item points at it |
@@ -223,9 +223,11 @@ profile/account.json
 profile/traveller.json
 profile/discovery.json
 profile/packing.json
+people.json
 trips/<trip id>.json            one per trip
 places.json
 journal.json
+captures.json
 documents/index.json
 documents/<sha256>.<pdf|ics|eml>
 ```
@@ -253,7 +255,11 @@ documents/<sha256>.<pdf|ics|eml>
   filing's `place_id`) resolve within it. An importer issues new ids and
   rewrites those links.
 - **Other people are names.** Each trip file has its own `travellers` list of
-  `{ref, name, is_me}`; expenses, shares and "who it's for" point at a `ref`.
+  `{ref, name, is_me, person, on_trip}`; expenses, shares and "who it's for" point at
+  a `ref`. `person` (`p1`, `p2`…) is the same for one person in every file of the
+  archive, `people.json` included, so an import can tell two people with one name
+  apart. It is numbered per archive and says nothing outside it. `on_trip` is false
+  for someone who left the trip but still has a cost on it. Both are missing before 5.3.
   An archive never holds another person's user id, username, email, traveller
   id, nationality or profile. For an owned trip the list is the whole roster.
   For a shared trip it holds only the people the exported rows refer to: the
@@ -272,7 +278,7 @@ documents/<sha256>.<pdf|ics|eml>
   an upgrade step per version (D-275).
 - **The schemas are the contract.** Each JSON file has a JSON Schema in
   `schemas/archive/v1/` (`manifest`, `account`, `traveller`, `people`, `discovery`,
-  `packing`, `trip`, `places`, `journal`, `documents`). They are strict
+  `packing`, `trip`, `places`, `journal`, `captures`, `documents`). They are strict
   (`additionalProperties: false`), so adding a field means editing a schema in
   the same PR, where a reviewer sees it.
 - **CI holds the line.** A test exports the demo seed's account and validates
@@ -309,7 +315,9 @@ packing templates with their lines, and the bags.
 **`people.json`** (missing before 5.3): the people without a login whom the person
 looks after as a household's manager, or made themself and no household has (D-265,
 SPEC-16 §8). For each: what `traveller.json` holds, whether they are in the household, and
-the values of their Discovery and packing profiles. Nobody with an account is in it, nor a
+the values of their Discovery and packing profiles. Discovery preferences someone entered
+themself while they had an account are left out (D-289), as they are from everyone's
+screen. Nobody with an account is in it, nor a
 trip's placeholder guests, and a member who isn't a manager gets none of the household's.
 
 **`trips/<id>.json`**, for a trip the person **owns** (`trips.owner_id`):
@@ -323,6 +331,9 @@ trip's placeholder guests, and a member who isn't a manager gets none of the hou
 - costs: the expenses and settle-ups this person can see, with their shares,
   and the planned costs they can see (both D-183), the rates used, and their
   own comments;
+- `hidden_costs`: how many expenses and planned costs on the trip they can't see, as two
+  numbers with no amounts or names (missing before 5.3). It is null on a shared trip,
+  where even the number would be about other people;
 - their own Discover findings and items, and excluded places;
 - their own packing plan and its lines;
 - `my_preferences`: their own answer on whether their preferences count on the trip
@@ -367,6 +378,20 @@ which list, and which trips each place was filed to.
 **`journal.json`**: every entry of theirs: the date it's about, when and in
 which zone it was written, the text, values, place, and the trip it's attached
 to. Other people's entries are never included (D-134).
+
+**`captures.json`** (missing before 5.3): what was read from each of their captures that
+still needs a decision, so not the logged, the ignored, or a repeat of a logged one.
+
+| Leaves | Stays |
+|---|---|
+| The booking as read (the payload the Inbox shows), and which fields they corrected | The email, page or file it was read from |
+| Where it came in (email, calendar, web…), when, and the document's own date | Message and thread ids, and the key that sent it |
+| Travel dates they typed when capturing a map link | The rest of what the capturing app sent |
+| Which trip it is filed to, and which captures came from one document | The match with AirTrail and AdventureLog, and any write to them |
+| Why it needs a look, as fixed codes | The AI's failed attempts, which can quote the email |
+
+An approval stays too: approving here says nothing about another server. A capture nothing
+could be read from has only its original, so those are a number, `not_read`.
 
 **`documents/`**: every file of theirs that is still stored, and an index of
 all of them: id, original name, type, size, sha256, trip, upload date, the
@@ -419,15 +444,15 @@ date retention will remove it, and for files already removed, when (D-196).
 ### 2.6 Left out of format 1 on purpose
 
 - **Raw captures** (owner, 2026-11-13) and everything in the capture
-  pipeline: extracted captures, their review state and the verbatim exchanges
-  with AirTrail or AdventureLog. What a logged capture produced is in the trip
-  files as timeline items. Captures still waiting in review are the gap; a
-  `captures.json` section can be added later without a version change (§2.3).
+  pipeline but what was read from the captures still waiting in review (§2.4): not
+  the verbatim exchanges with AirTrail or AdventureLog, nor ignored captures. What
+  a logged capture produced is in the trip files as timeline items.
 - **Credentials and sign-in data** (§2.1).
 - **The AI call log** and Discovery run bookkeeping: no content, short-lived.
 - **Server-wide data**: the catalogue, phrasebook, rules and settings.
 - **Sharing lists**: who a trip is shared with means nothing on another
   server and names other accounts.
+- **Copies linked from another server** (SPEC-14). Their owner's archive has them.
 - **Anything in AirTrail or AdventureLog.** Those services have their own
   exports.
 
@@ -819,7 +844,7 @@ owner accepted all eight as written (2026-11-13).
 1. **Expense comments** by a deleted account are deleted, on surviving trips
    too. The alternative is to keep the words with no author.
 2. **Captures are not in format 1** (§2.6). Captures waiting in review are
-   lost in an export. Adding them later needs no version change.
+   lost in an export. Adding them later needs no version change. *(Added in 5.3, §7.2.)*
 3. **Hand-made items on a shared trip are not exported** (§2.4), because
    there's no author column, and this spec doesn't add one.
 4. **A shared trip its owner marks for deletion is deleted**; the others get
@@ -870,13 +895,14 @@ Exporting is never limited by a plan or a limit. A read-only account can still d
 
 ### 7.2 What the archive must gain first
 
-Each is an addition, so `format_version` stays 1 (§2.3). The first two rows are built.
+Each is an addition, so `format_version` stays 1 (§2.3). All are built, and §2.4 says exactly
+what each holds.
 
 | Missing today | Without it | Add |
 |---|---|---|
 | `cancelled_at`, the reason, and who cancelled as "me" or "someone else", on trips and items (D-268, D-269) | A cancelled trip comes back as live | To `trips/<id>.json` |
 | `server_id` (D-284) | The importer can't tell a second import from a new archive | To `manifest.json` |
-| People without a login that this person set up: homes, preferences, packing profile | A parent loses what they entered for their children | `people.json`, only for travellers the person owns or manages (D-265, SPEC-16) and that no account is linked to. Built with SPEC-16 |
+| People without a login that this person set up: homes, preferences, packing profile | A parent loses what they entered for their children | `people.json`, only for travellers the person owns or manages (D-265, SPEC-16) and that no account is linked to. |
 | Captures waiting in review | They are lost, as §2.6 says | `captures.json` |
 | How many costs on their own trips they can't see (D-183) | The totals drop with no explanation | A count per trip, with no amounts or names |
 

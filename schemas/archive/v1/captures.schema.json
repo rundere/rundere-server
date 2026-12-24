@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "captures.json",
+  "description": "Run·dere archive, format 1 (SPEC-13 §2, D-241). Strict: adding a field means editing this schema in the same change (§2.3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "captures",
+    "not_read"
+  ],
+  "properties": {
+    "captures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "trip_id",
+          "group",
+          "segment_index",
+          "segment_count",
+          "source",
+          "given",
+          "extractor",
+          "confidence",
+          "payload",
+          "locked_fields",
+          "reasons",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "trip_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "Captures with the same one came from one document.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^c\\d+$"
+          },
+          "segment_index": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "segment_count": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "received_at",
+              "document_timestamp"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "gmail",
+                  "gcal",
+                  "web",
+                  "email",
+                  "maps",
+                  "file",
+                  "manual"
+                ]
+              },
+              "received_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "document_timestamp": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "given": {
+            "description": "Dates the person typed when capturing a map link.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "travel_date",
+              "end_date"
+            ],
+            "properties": {
+              "travel_date": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "end_date": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "extractor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "payload": {
+            "description": "What was read, in the form of Payload in schemas/travel-item.schema.json. Never the original.",
+            "type": "object"
+          },
+          "locked_fields": {
+            "description": "JSON pointers into payload the person corrected by hand.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reasons": {
+            "description": "Why it needs a look, as codes.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+          }
+        }
+      }
+    },
+    "not_read": {
+      "description": "How many more waited with nothing read from them. Their originals aren't in an archive.",
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}
