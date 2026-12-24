@@ -488,6 +488,10 @@ def _traveller(session: Session, uid: str, tid: int | None, doomed_guests: set[i
         row = session.get(TravelerIdentity, gid)
         if row is None or row.generic or row.kind == "self" or row.household_id is not None:
             continue
+        # Nor someone holding what another account, unlinked since, will find again
+        # when it is linked (D-294). The leaver's own marks are cleared above.
+        if any(getattr(row, c) is not None for c in who.PARTS.values()):
+            continue
         if session.query(User).filter(or_(User.traveler_id == gid, and_(
                 User.id == row.owner_id, User.id != uid))).count():
             continue
@@ -505,8 +509,9 @@ def _owned_travellers(session: Session, uid: str, res: Result) -> None:
     lists passes to the owner of the earliest such trip (the backfill's rule,
     migration 0062), or to nobody (admins only), as a name: what the leaver
     entered for them, such as a child's homes and allergies, isn't the next
-    owner's to read. One that is another account's traveller passes to that account. One that nothing lists, and no account is, was only the
-    leaver's and goes, with its profiles."""
+    owner's to read. One that is another account's traveller passes to that account.
+    One that nothing lists, and no account is, was only the leaver's and goes, with
+    its profiles."""
     from app import households
     from app.trips import who
     for row in (session.query(TravelerIdentity)

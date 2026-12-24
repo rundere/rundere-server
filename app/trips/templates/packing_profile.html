@@ -19,7 +19,11 @@
 </div>
 {% endif %}
 
-{% include "_kept_by_another.html" %}
+{% if anothers %}
+<div class="card blueprint yn-note-card yn-todo">
+  <p class="bp-trip-notes">{% include "_kept_by_another.html" %}</p>
+</div>
+{% endif %}
 
 {% if error %}
 <div class="card blueprint yn-note-card yn-todo" role="alert">

@@ -2721,8 +2721,7 @@ def save_travel_profile(request: Request, nationality: str = Form(""),
     trav.aliases = [a.strip() for a in (aliases or "").splitlines() if a.strip()]
     flag_modified(trav, "aliases")
     trav.notes = (notes or "").strip()[:512] or None
-    who.profile_saved(session, trav.id, None if acting.account is who.ANYONE
-                      else acting.account, "details")
+    who.profile_saved(session, trav.id, acting.account, "details")
     name_error = _rename_traveler(session, trav, display_name)
     session.commit()
     session.refresh(trav)
@@ -2846,8 +2845,8 @@ def discovery_profile_public(session: Session, traveler: TravelerIdentity | None
         "travel": {"nationality": mine.nationality, "base_currency": mine.base_currency},
         "notes": (v.get("notes") or "").strip(),
         "not_my_thing": hidden_dislikes(session, user_id),
-        # D-294: why it is empty, when another account kept the saved ones.
-        "notice": who.notice(traveler, account, "preferences", "details"),
+        # D-294: why it is empty, when another account kept the saved one.
+        "notice": who.notice(traveler, account, "preferences"),
     }
     out["blank"] = row is None or not any([
         food.get("dietary_restrictions"), food.get("cuisine_dislikes"),

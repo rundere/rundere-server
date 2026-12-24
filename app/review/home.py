@@ -224,9 +224,7 @@ async def save(request: Request, session: Session = Depends(get_session)):
     target.notes = (form.get("notes") or "").strip() or None
     if target.id is None:
         session.add(target)
-    # Not with sign-in off: a home joins the ones there, which stay whose they are.
-    if acting.account is not who.ANYONE:
-        who.profile_saved(session, tid, acting.account, "homes")
+    who.profile_saved(session, tid, acting.account, "homes")
     session.commit()
     # Fragment (#home-app): list refreshed, form reset. NOT the full page — the
     # form targets #home-app with hx-swap="outerHTML", so a full-page response

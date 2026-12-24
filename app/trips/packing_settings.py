@@ -264,8 +264,7 @@ def save_questionnaire(session: Session, traveler_id: int | None, answers: dict,
         own.traveler_id = traveler_id   # claims a pre-4.1 unassigned row for self
         # The 4.x keys are dropped, not migrated: everyone answers again (P4).
         own.values = values
-    who.profile_saved(session, traveler_id, None if account is who.ANYONE else account,
-                      "packing")
+    who.profile_saved(session, traveler_id, account, "packing")
     if not seed:
         return 0, 0
     added = inventory.seed_inventory(session, user_id, answers, catalog.items(session))

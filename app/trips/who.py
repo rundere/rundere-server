@@ -454,13 +454,12 @@ def profile_hidden(ident, account, part: str = "preferences") -> bool:
     return mark is not None and mark != account
 
 
-def notice(ident, account, *parts: str) -> str | None:
+def notice(ident, account, part: str) -> str | None:
     """Why a page or an answer is empty, and what saving does. It says the same
     whether or not that account had saved anything."""
-    gone = [_WORDS[p] for p in parts if profile_hidden(ident, account, p)]
-    if not gone:
+    if not profile_hidden(ident, account, part):
         return None
-    return (f"Another account kept the {' and '.join(gone)} saved for this traveller. "
+    return (f"Another account kept the {_WORDS[part]} saved for this traveller. "
             "Anything it entered is that person's, so it isn't shown here. Saving "
             "replaces it, for good.")
 
@@ -562,12 +561,15 @@ def start_over(session: Session, ident, account, part: str) -> None:
     session.flush()
 
 
-def profile_saved(session: Session, traveler_id: int | None, account: str | None,
+def profile_saved(session: Session, traveler_id: int | None, account,
                   part: str = "preferences") -> None:
     """A part was saved: it is `account`'s now, or with None whoever looks after
     the traveller entered it. Preferences then count as any guest's do, except on a
-    trip where the person said no. Caller commits."""
+    trip where the person said no. With sign-in off (ANYONE) it is whose it was: no
+    one account saved it, and what was there may still be in it. Caller commits."""
     from app.models import TravelerIdentity
+    if account is ANYONE:
+        return
     ident = session.get(TravelerIdentity, traveler_id) if traveler_id is not None else None
     if ident is None:
         return

@@ -1,0 +1,435 @@
+"""D-294: what a person with a login entered about themself is that account's. Once
+an admin unlinks it, whoever looks after the traveller starts with empty pages that
+say why; the same account finds everything again and no other does. And a linked
+account owns its traveller (D-265). All data is invented."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import sqlalchemy as sa
+
+pytest.importorskip("fastapi")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app import account_purge, archive, clock, expenses, households, integrations  # noqa: E402
+from app import models as m  # noqa: E402
+from app.config import settings  # noqa: E402
+from app.db import SessionLocal  # noqa: E402
+from app.resolving import (OWNER_HOMES, load_home_profiles, load_homes_for_user,  # noqa: E402
+                           load_identities)
+from app.trips import who  # noqa: E402
+
+from tests.test_preferences_consent import _link  # noqa: E402
+from tests.test_preferences_consent import w as _consent_world  # noqa: E402
+
+PROFILES = (m.HomeProfile, m.PackingProfile, m.DiscoveryProfile)
+MARKS = tuple(who.PARTS.values())
+PP = "/api/v1/me/packing-profile"
+PAGES = {"homes": "/review/home", "details": "/trips/settings/travel-profile",
+         "packing": "/trips/settings/packing-profile",
+         "preferences": "/trips/settings/discovery-profile"}
+# What Ben enters on each page, and what gives it away.
+BEN = {"homes": {"kind": "home_airport", "label": "zz-ben-house", "iata": "YYZ"},
+       "details": {"nationality": "ca", "base_currency": "CAD", "timezone": "Asia/Tokyo",
+                   "aliases": "Zz Benjamin", "notes": "zz-ben-note"},
+       "packing": {"style": "neutral", "footwear": "varied", "packing_style": "one_bag"},
+       "preferences": {"allergies": "zz-ben-nut"}}
+HERS = {"homes": {"kind": "home_airport", "label": "zz-her-house", "iata": "LHR"},
+        "details": {"nationality": "nz", "base_currency": "NZD", "notes": "zz-her-note"},
+        "packing": {"style": "neutral", "footwear": "minimal"},
+        "preferences": {"allergies": "zz-her-nut"}}
+
+
+@pytest.fixture
+def w(_consent_world):
+    world = _consent_world
+    for part in PAGES:
+        save(world, "ben", part, BEN[part])
+    yield world
+    with SessionLocal() as s:
+        mine = [t for (t,) in s.query(m.TravelerIdentity.id).filter(sa.or_(
+            m.TravelerIdentity.id.in_(world.tid.values()),
+            m.TravelerIdentity.display_name.contains(world.tag)))]
+        for M in PROFILES:
+            s.query(M).filter(M.traveler_id.in_(mine)).delete(synchronize_session=False)
+        s.query(m.TravelerIdentity).filter(m.TravelerIdentity.id.in_(mine)).delete(
+            synchronize_session=False)
+        s.commit()
+
+
+def url(w, part, other=None):
+    return PAGES[part] + (f"?for={w.tid[other]}" if other else "")
+
+
+def save(w, n, part, data, other=None):
+    r = w.client.post(url(w, part, other), headers=w.web[n], data=data)
+    assert r.status_code in (200, 303), r.text
+    return r
+
+
+def page(w, n, part, other=None):
+    r = w.client.get(url(w, part, other), headers=w.web[n])
+    assert r.status_code == 200, r.text
+    return r.text
+
+
+def ident(w, n="ben"):
+    with SessionLocal() as s:
+        t = s.get(m.TravelerIdentity, w.tid[n])
+        if t is not None:
+            s.expunge(t)
+        return t
+
+
+def rows(w, n="ben"):
+    with SessionLocal() as s:
+        return [s.query(M).filter_by(traveler_id=w.tid[n]).count() for M in PROFILES]
+
+
+def entered(w, n, other=None):
+    """Which parts of Ben's words `n` sees: on the pages, and in the app's API."""
+    who_for = f"?for={w.tid[other]}" if other else ""
+    api = w.client.get(PP + who_for, headers=w.api[n]).json()
+    d = page(w, n, "details", other)
+    return {"homes": "zz-ben-house" in page(w, n, "homes", other),
+            "details": any(x in d for x in ("zz-ben-note", "Zz Benjamin", 'value="CA" selected',
+                                            'value="CAD" selected')),
+            "packing": (api["questionnaire"]["footwear"] == "varied"
+                        or api["preferences"]["packing_style"] == "one_bag"),
+            "preferences": "zz-ben-nut" in page(w, n, "preferences", other)}
+
+
+ALL, NONE = dict.fromkeys(PAGES, True), dict.fromkeys(PAGES, False)
+
+
+def test_whoever_looks_after_them_starts_empty_and_only_the_same_account_gets_it_back(w):
+    assert entered(w, "ben") == ALL
+    assert all("Another account" not in page(w, "ben", p) for p in PAGES)
+    _link(w, "ben", "none")
+    assert entered(w, "ada", "ben") == NONE
+    for part in PAGES:
+        text = page(w, "ada", part, "ben")
+        assert "Another account kept the" in text and "Saving replaces it" in text, part
+    assert w.name("ben") in page(w, "ada", "details", "ben")          # the name stays
+    # Another account linked there gets none of it either, and is told.
+    _link(w, "cam", "none")
+    _link(w, "cam", w.tid["ben"])
+    assert entered(w, "cam") == NONE
+    assert all("Another account kept the" in page(w, "cam", p) for p in PAGES)
+    assert "Another account" in w.client.get(PP, headers=w.api["cam"]).json()["notice"]
+    # The same account finds all of it.
+    _link(w, "cam", "none")
+    _link(w, "ben", w.tid["ben"])
+    assert entered(w, "ben") == ALL and rows(w) == [1, 1, 1]
+    assert w.client.get(PP, headers=w.api["ben"]).json()["notice"] is None
+
+
+@pytest.mark.parametrize("part", PAGES)
+def test_saving_one_page_replaces_that_page_and_uncovers_nothing_else(w, part):
+    _link(w, "ben", "none")
+    save(w, "ada", part, HERS[part], "ben")
+    assert entered(w, "ada", "ben") == NONE
+    assert "Another account" not in page(w, "ada", part, "ben")
+    assert all("Another account" in page(w, "ada", p, "ben") for p in PAGES if p != part)
+    t = ident(w)
+    assert [p for p, c in who.PARTS.items() if getattr(t, c) is None] == [part]
+    if part == "details":                                   # nothing of his is left under hers
+        assert (t.nationality, t.notes, t.timezone, t.aliases) == ("NZ", "zz-her-note", None, [])
+    # Linked again he has the other three, and hers is his now, as on any linking.
+    _link(w, "ben", w.tid["ben"])
+    assert entered(w, "ben") == {**ALL, part: False}
+    assert "Another account" not in page(w, "ben", part)
+
+
+def test_a_hidden_home_cant_be_opened_changed_or_deleted_by_its_number(w):
+    with SessionLocal() as s:
+        hid = s.query(m.HomeProfile).filter_by(traveler_id=w.tid["ben"]).one().id
+    _link(w, "ben", "none")
+    h, q = {"headers": w.web["ada"]}, f"for={w.tid['ben']}"
+    assert "zz-ben-house" not in w.client.get(f"/review/home?{q}&edit={hid}", **h).text
+    w.client.post(f"/review/home/delete/{hid}?{q}", **h)
+    # A save that is refused replaces nothing.
+    w.client.post(f"/review/home?{q}", **h, data={"kind": "home_airport", "label": "x", "iata": "?"})
+    assert rows(w)[0] == 1
+    w.client.post(f"/review/home?{q}", **h, data={**HERS["homes"], "edit_id": str(hid)})
+    with SessionLocal() as s:
+        assert [x.label for x in s.query(m.HomeProfile).filter_by(
+            traveler_id=w.tid["ben"])] == ["zz-her-house"]
+
+
+def test_a_hidden_nationality_cant_be_guessed(w):
+    """A code no longer in the list is accepted only when it is the one stored."""
+    with SessionLocal() as s:
+        s.get(m.TravelerIdentity, w.tid["ben"]).nationality = "ZQ"
+        s.commit()
+    _link(w, "ben", "none")
+    save(w, "ada", "details", {"nationality": "ZQ"}, "ben")
+    assert ident(w).nationality is None
+
+
+def test_the_app_changing_one_packing_preference_starts_from_blank(w):
+    _link(w, "ben", "none")
+    q = f"{PP}?for={w.tid['ben']}"
+    r = w.client.patch(q, headers=w.api["ada"], json={"laundry_comfort": "machine"})
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert not got["answered"] and got["notice"] is None
+    assert got["preferences"]["packing_style"] != "one_bag"
+
+
+def test_every_other_reader(w, monkeypatch):
+    """What uses them without a page: homes for research and packing, their clock,
+    currency and AirTrail id, the trip page's nationality, and the archive."""
+    from app.trips import discovery_jobs
+    from planning.runner import load_profile, profile_ready
+    runs = []
+    monkeypatch.setattr(discovery_jobs, "launch", lambda trip_id, **kw: runs.append(kw) or "r")
+    trip = w.new_trip("ben", owner="ada")
+    with SessionLocal() as s:
+        s.get(m.TravelerIdentity, w.tid["ben"]).airtrail_user_id = "zz-ben-airtrail"
+        s.commit()
+
+    def used(n):
+        runs.clear()
+        w.client.post(f"/trips/{trip}/discover", headers=w.web[n])
+        with SessionLocal() as s:
+            u = s.get(m.User, w.uid[n])
+            tid = u.traveler_id
+            kept = json.dumps([archive.traveller_section(s, u), archive.packing_section(s, u),
+                               archive.discovery_section(s, u)], default=str)
+            return {
+                "homes": bool(load_homes_for_user(s, u.id)),
+                "packing": profile_ready(s, tid, owner=False, account=u.id)
+                or load_profile(s, tid, owner=False, account=u.id)["packing_style"] == "one_bag",
+                "clock": str(clock.zone_for(s, u)) == "Asia/Tokyo",
+                "currency": expenses.own_currency(s, u) == "CAD",
+                "airtrail": integrations._traveller_airtrail_id(s, u) is not None,
+                "me": "CAD" in w.client.get("/api/v1/auth/me", headers=w.api[n]).text,
+                "run": any("CA" == r["nationality"] or r["home_profiles"] for r in runs),
+                "archive": any(x in kept for x in ("zz-ben", "Zz Benjamin", "one_bag", "CAD"))}
+    mine = used("ben")
+    assert all(mine.values()), mine                         # the test reads every place
+    nat = 'title="Nationality">CA<'
+    assert nat in w.client.get(f"/trips/{trip}", headers=w.web["ada"]).text     # D-199
+    _link(w, "ben", "none")
+    assert nat not in w.client.get(f"/trips/{trip}", headers=w.web["ada"]).text
+    with SessionLocal() as s:
+        assert load_home_profiles(s, w.tid["ben"]) == []
+        # Bookings in his other name still find him; nobody is shown it.
+        known = next(i for i in load_identities(s) if i.id == str(w.tid["ben"]))
+        assert known.aliases == ("Zz Benjamin",)
+    _link(w, "cam", "none")
+    _link(w, "cam", w.tid["ben"])
+    theirs = used("cam")
+    assert not any(theirs.values()), theirs
+
+
+def test_the_servers_own_traveller(w, monkeypatch):
+    """`self`: rows from before 4.1 name nobody and are read as theirs."""
+    with SessionLocal() as s:
+        others = [x.id for x in s.query(m.TravelerIdentity).filter_by(kind="self")]
+        s.query(m.TravelerIdentity).filter_by(kind="self").update({"kind": "guest"})
+        s.get(m.TravelerIdentity, w.tid["ben"]).kind = "self"
+        old = m.HomeProfile(kind="base", label="zz-ben-old", lat=1.0, lon=1.0, radius_km=50)
+        s.add(old)
+        s.commit()
+        oid = old.id
+    try:
+        def labels(**kw):
+            with SessionLocal() as s:
+                return {h.label for h in load_home_profiles(s, **kw)}
+        both = {"zz-ben-house", "zz-ben-old"}
+        assert both <= labels(who=OWNER_HOMES)
+        _link(w, "ben", "none")
+        assert labels(who=OWNER_HOMES) == labels(who=w.tid["ben"]) == set()
+        with SessionLocal() as s:
+            assert integrations._self_airtrail_id(s) is None
+        monkeypatch.setattr(settings, "auth_required", False)
+        assert both <= labels(who=OWNER_HOMES)              # sign-in off: one person
+        monkeypatch.setattr(settings, "auth_required", True)
+        save(w, "ada", "homes", HERS["homes"], "ben")
+        assert labels(who=OWNER_HOMES) == {"zz-her-house"}
+    finally:
+        with SessionLocal() as s:
+            s.query(m.HomeProfile).filter_by(id=oid).delete()
+            s.get(m.TravelerIdentity, w.tid["ben"]).kind = "guest"
+            s.query(m.TravelerIdentity).filter(m.TravelerIdentity.id.in_(others)).update(
+                {"kind": "self"}, synchronize_session=False)
+            s.commit()
+
+
+def test_a_household_copy_and_the_archive_leave_it_out(w):
+    _link(w, "ben", "none")
+    with SessionLocal() as s:
+        t = s.get(m.TravelerIdentity, w.tid["ben"])
+        t.owner_id = w.uid["ana"]                           # whoever may look after them
+        s.commit()
+        kept = json.dumps(archive.people_section(s, s.get(m.User, w.uid["ana"])), default=str)
+        assert w.name("ben") in kept and "zz-ben" not in kept and "Zz Benjamin" not in kept
+        households._copy(s, t, w.uid["cam"])
+        copy = s.query(m.TravelerIdentity).filter_by(owner_id=w.uid["cam"],
+                                                     display_name=w.name("ben")).one()
+        assert all(getattr(copy, c) is None for c in MARKS)
+        assert not any(getattr(copy, f) for f in who.DETAILS)
+        assert not any(s.query(M).filter_by(traveler_id=copy.id).count() for M in PROFILES)
+        s.rollback()
+
+
+# ------------------------------------------------------------------ whose traveller it is
+def test_a_linked_account_owns_its_traveller_while_it_is_linked(w):
+    """Gran is Ana's guest. Linked she is her own; after that, the admins'."""
+    _link(w, "cam", "none")
+    _link(w, "cam", w.tid["gran"])
+    assert ident(w, "gran").owner_id == w.uid["cam"]
+    _link(w, "cam", "none")
+    assert ident(w, "gran").owner_id is None
+    for n, status in (("ada", 200), ("ana", 404), ("cam", 404)):
+        r = w.client.get(f"{PP}?for={w.tid['gran']}", headers=w.api[n])
+        assert r.status_code == status, n
+
+
+def test_linking_someone_they_already_have_by_name(w):
+    with SessionLocal() as s:
+        s.add(m.TravelerIdentity(display_name=w.name("gran"), kind="guest",
+                                 owner_id=w.uid["cam"]))
+        s.commit()
+    _link(w, "cam", "none")
+    _link(w, "cam", w.tid["gran"])
+    assert ident(w, "gran").display_name == f"{w.name('gran')} (2)"
+
+
+@pytest.mark.parametrize("first", ["ana", "cam"])
+def test_deleting_the_two_accounts_in_either_order(w, first):
+    """Ana made Gran, who is on her trip and on Ada's, and Cam is Gran now. Ana's
+    leaving hands Gran to no trip's owner; Cam's takes what Cam entered."""
+    _link(w, "cam", "none")
+    _link(w, "cam", w.tid["gran"])
+    for part in PAGES:
+        save(w, "cam", part, BEN[part])
+    trip = w.new_trip("gran", owner="ada")
+    w.new_trip("gran")
+
+    def purge(n):
+        with SessionLocal() as s:
+            account_purge.purge(s, w.uid[n])
+            s.commit()
+    purge(first)
+    if first == "ana":
+        assert ident(w, "gran").owner_id == w.uid["cam"]
+        assert entered(w, "cam") == ALL
+        purge("cam")
+    else:
+        purge("ana")
+    gran = ident(w, "gran")
+    assert rows(w, "gran") == [0, 0, 0] and gran.display_name == w.name("gran")
+    assert not any(getattr(gran, f) for f in (*who.DETAILS, *MARKS))
+    assert gran.owner_id not in (w.uid["ana"], w.uid["cam"])
+    with SessionLocal() as s:
+        assert s.get(m.TripTraveler, (trip, w.tid["gran"])) is not None
+
+
+def test_a_traveller_linked_before_the_upgrade_goes_to_its_account(w):
+    """Its owner is still whoever made it, when that account is deleted."""
+    with SessionLocal() as s:
+        s.get(m.TravelerIdentity, w.tid["ben"]).owner_id = w.uid["ana"]
+        s.commit()
+    w.new_trip("ben", owner="ada")
+    with SessionLocal() as s:
+        account_purge.purge(s, w.uid["ana"])
+        s.commit()
+    assert ident(w).owner_id == w.uid["ben"] and entered(w, "ben") == ALL
+
+
+@pytest.mark.parametrize("on_a_trip", [True, False])
+def test_deleting_an_unlinked_account_takes_what_it_left(w, on_a_trip):
+    if on_a_trip:
+        w.new_trip("ben", owner="ada")
+    _link(w, "ben", "none")
+    save(w, "ada", "homes", HERS["homes"], "ben")
+    with SessionLocal() as s:
+        account_purge.purge(s, w.uid["ben"])
+        s.commit()
+    assert rows(w) == [1, 0, 0]                             # what Ada entered since stays
+    t = ident(w)
+    assert not any(getattr(t, f) for f in (*who.DETAILS, *MARKS))
+
+
+def test_nobody_is_left_when_all_of_it_was_the_accounts(w):
+    _link(w, "ben", "none")
+    with SessionLocal() as s:
+        account_purge.purge(s, w.uid["ben"])
+        s.commit()
+    assert ident(w) is None and rows(w) == [0, 0, 0]
+
+
+def test_someone_elses_deletion_doesnt_take_what_waits_for_an_account(w):
+    """Ben, unlinked, was on nothing but Ana's trip, which goes with her account."""
+    w.new_trip("ben")
+    _link(w, "ben", "none")
+    with SessionLocal() as s:
+        account_purge.purge(s, w.uid["ana"])
+        s.commit()
+    _link(w, "ben", w.tid["ben"])
+    assert entered(w, "ben") == ALL
+
+
+def test_deleting_a_traveller_on_the_admin_page_deletes_what_was_entered(w):
+    """SQLite gives the number out again: the next traveller must not have it."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.admin import mount_admin
+    from app.db import engine
+    only_admin = FastAPI()                                  # the app mounts it at startup
+    mount_admin(only_admin, engine)
+    _link(w, "ben", "none")
+    r = TestClient(only_admin, follow_redirects=False).delete(
+        f"/admin/traveler-identity/delete?pks={w.tid['ben']}")
+    assert r.status_code == 200, r.text
+    assert ident(w) is None and rows(w) == [0, 0, 0]
+
+
+# ------------------------------------------------------------------ the upgrade
+def test_the_upgrade_marks_what_it_can_tell(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'up.db'}"
+
+    def alembic(*args):
+        r = subprocess.run([sys.executable, "-m", "alembic", *args], cwd=ROOT, text=True,
+                           env={**os.environ, "TX_DATABASE_URL": db_url}, capture_output=True)
+        assert r.returncode == 0, r.stderr[-2000:]
+    alembic("upgrade", "0075")
+    alembic("downgrade", "0068")
+    db = sa.create_engine(db_url)
+
+    def run(sql):
+        with db.begin() as c:
+            got = c.execute(sa.text(sql))
+            return [tuple(r) for r in got] if got.returns_rows else None
+    run("INSERT INTO users (id, username, auth_source, is_admin, is_active, traveler_id, "
+        "created_at) VALUES ('u', 'ud-u', 'local', 0, 1, 1, '2031-01-01'), "
+        "('v', 'ud-v', 'local', 0, 1, 3, '2031-01-01'), ('x', 'ud-x', 'local', 0, 1, 3, "
+        "'2031-01-01')")
+    run("INSERT INTO traveler_identities (id, display_name, kind, owner_id, profile_user_id) "
+        "VALUES (1, 'Ud Linked', 'guest', 'v', 'u'), (2, 'Ud Before', 'guest', NULL, NULL), "
+        "(3, 'Ud Pair', 'guest', 'v', NULL), (4, 'Ud Left', 'guest', NULL, 'u'), "
+        "(5, 'Ud Linked', 'guest', 'u', NULL)")
+    state = ("SELECT id, display_name, owner_id, details_user_id, homes_user_id, "
+             "packing_user_id FROM traveler_identities ORDER BY id")
+    after = [(1, "Ud Linked (2)", "u", "u", "u", "u"),
+             (2, "Ud Before", None, None, None, None),      # nothing recorded whose it was
+             (3, "Ud Pair", "v", None, None, None),
+             (4, "Ud Left", None, "u", "u", "u"),
+             (5, "Ud Linked", "u", None, None, None)]
+    alembic("upgrade", "0075")
+    assert run(state) == after
+    # Again, after someone saved over the homes that were left.
+    run("UPDATE traveler_identities SET homes_user_id = NULL WHERE id = 4")
+    alembic("stamp", "0068")
+    alembic("upgrade", "0075")
+    after[3] = (4, "Ud Left", None, "u", None, "u")
+    assert run(state) == after
+    db.dispose()

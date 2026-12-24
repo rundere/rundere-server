@@ -1,6 +1,4 @@
 {# D-294: why a home, travel or packing page is empty (`anothers`, who.notice), said
-   before the form that would replace what is there. #}
-{% if anothers %}
-<div class="violations" role="status">{{ anothers }}{% if acting and acting.is_other %}
-  If they are getting their login back, link it first: that keeps what they saved.{% endif %}</div>
-{% endif %}
+   before the form that would replace what is there. The page supplies the box. #}
+{{ anothers }}{% if acting and acting.is_other %}
+If they are getting their login back, link it first: that keeps what they saved.{% endif %}
