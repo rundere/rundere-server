@@ -545,6 +545,19 @@ def test_the_second_step_never_leads_off_the_site(off_site):
     assert r.headers["location"] == "/" and _inside(c)
 
 
+@pytest.mark.parametrize("off_site", ["https://evil.example/x", "//evil.example",
+                                      "/\\evil.example", "/ok\r\nX: 1"])
+def test_choosing_a_password_never_leads_off_the_site(off_site, mail):
+    _created(_boss())
+    c = _browser()
+    first = _password(c, "st-ana", FIRST, nxt=off_site).headers["location"]
+    assert first == "/second-step/password?next=%2F"
+    assert "evil" not in c.get("/second-step/password", params={"next": off_site}).text
+    r = c.post("/second-step/password", data={"password": "only mine 1", "confirm": "only mine 1",
+                                              "next": off_site})
+    assert r.headers["location"] == "/" and _inside(c)
+
+
 @pytest.mark.parametrize("kind", ["code", "recovery"])
 def test_two_requests_with_one_code_let_one_in(kind, monkeypatch):
     uid = _user("st-ana")
