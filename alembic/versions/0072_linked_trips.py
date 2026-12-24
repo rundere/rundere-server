@@ -69,6 +69,8 @@ def downgrade() -> None:
     # What only a link explains goes with it: a copy nobody can refresh would look
     # like a trip of the person's own.
     copies = "(SELECT id FROM trips WHERE source = 'linked')"
+    op.execute("DELETE FROM trip_activity_travelers WHERE activity_id IN "
+               f"(SELECT id FROM trip_activities WHERE trip_id IN {copies})")
     op.execute(f"DELETE FROM trip_activities WHERE trip_id IN {copies}")
     op.execute(f"DELETE FROM trip_travelers WHERE trip_id IN {copies}")
     op.execute(f"UPDATE journal_entries SET trip_id = NULL WHERE trip_id IN {copies}")

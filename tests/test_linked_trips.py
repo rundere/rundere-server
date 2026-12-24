@@ -328,6 +328,23 @@ def test_accepted_but_the_trip_did_not_arrive(me, host):
     assert _links(me)[0].trip_id
 
 
+def test_over_before_it_arrived(me, host):
+    """The owner stopped sharing between the Join and the trip: nothing is on its way, and
+    no copy was deleted."""
+    host.answers["GET", "/link/v1/trip"] = 410
+    r = me.post("/trips/join", invitation=host.invitation())
+    assert r.status_code == 400 and "stopped sharing" in r.text and "arrived yet" not in r.text
+    _nothing_left(me)
+    # The same, found out by the background round.
+    host.answers["GET", "/link/v1/trip"] = 503
+    me.post("/trips/join", invitation=host.invitation("n" * 43))
+    host.answers["GET", "/link/v1/trip"] = 410
+    assert linked_trips.refresh(SessionLocal, _links(me)[0].id) == "ended"
+    page = me.get("/trips").text
+    assert "no longer shared with you" in page and "arrived here yet" in page
+    assert "copy here was deleted" not in page
+
+
 def test_a_double_click_makes_one_copy(me, host):
     got, gate = [], threading.Barrier(4)
 
@@ -1148,6 +1165,15 @@ def test_only_known_fields_and_plain_text_are_kept(me, host):
         assert b"javascript:alert" not in r.content
 
 
+def test_unseen_characters_go_and_the_ones_writing_needs_stay():
+    gone = [0x61C, 0x200B, 0x200E, 0x200F, 0x202E, 0x2061, 0x2062, 0x2063, 0x2064, 0x2066,
+            0x206F, 0xFEFF, 0xE0041, 0xE0100, 0xE01EF]
+    assert link_client._text("a" + "".join(map(chr, gone)) + "b", 100) == "ab"
+    for kept in ("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",      # Persian, with its joiner
+                 "\U0001f468\u200d\U0001f469\u200d\U0001f467", "\u2764\ufe0f", "\u0915\u094d\u200d\u0937"):
+        assert link_client._text(kept, 100) == kept
+
+
 def test_references_only_reach_this_links_copy(me, host):
     """The same host shares two trips. It can't use the one to change the other, nor turn
     one into the other, whatever references it sends."""
@@ -1373,6 +1399,34 @@ def test_scope_says_no_to_everyone(me, host):
         assert not scope.can_edit_trip(s, ben, trip) and not scope.can_manage_trip(s, ben, trip)
         assert not scope.can_share_trip(ben, trip)
         s.rollback()
+
+
+def test_going_back_before_linked_trips_leaves_nothing_of_a_copy(tmp_path):
+    import os
+    import subprocess
+
+    import sqlalchemy as sa
+    url, root = f"sqlite:///{tmp_path}/mig.db", Path(__file__).resolve().parent.parent
+
+    def alembic(*args):
+        r = subprocess.run([sys.executable, "-m", "alembic", *args], cwd=root, text=True,
+                           env={**os.environ, "TX_DATABASE_URL": url}, capture_output=True)
+        assert r.returncode == 0, r.stderr[-2000:]
+    alembic("upgrade", "head")
+    eng = sa.create_engine(url)
+    with sa.orm.Session(eng) as s:
+        for tid, source in (("own", "manual"), ("copy", "linked")):
+            s.add_all([m.Trip(id=tid, name=tid, source=source, owner_id="u1"),
+                       m.TripActivity(id=f"{tid}-a", trip_id=tid, type="tour", values={}),
+                       m.TripActivityTraveler(activity_id=f"{tid}-a", traveler_id=1)])
+        s.commit()
+    alembic("downgrade", "0071")
+    with eng.connect() as c:
+        for table, column in (("trips", "id"), ("trip_activities", "trip_id"),
+                              ("trip_activity_travelers", "activity_id")):
+            left = [r[0] for r in c.execute(sa.text(f"SELECT {column} FROM {table}"))]
+            assert left in (["own"], ["own-a"]), table
+    alembic("upgrade", "head")
 
 
 def test_the_scripts_keep_the_invitation_to_themselves():

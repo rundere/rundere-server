@@ -1,6 +1,6 @@
 /* An invitation to a trip on another server comes after the "#" of /trips/join
    (SPEC-14 §3). Signing in on the way would lose it, so it waits in this tab until
-   join_trip.js takes it out again. Nothing else after a "#" is kept. */
+   join_trip.js takes it out again, whoever signs them in. Nothing else after a "#" is kept. */
 (function () {
   "use strict";
   var next = document.querySelector("input[name=next]");

@@ -812,6 +812,11 @@ def _not_joined(session_factory, link_id, token, host_url, ex: HostError, sent: 
                 synchronize_session=False)
             session.commit()
             raise Refused(NOT_USABLE if final else says(ex.code, host_url))
+        if ex.code == link_client.ENDED:             # accepted, and over before it arrived
+            session.delete(link)
+            session.commit()
+            raise Refused("Whoever invited you has stopped sharing this trip, so there is "
+                          "nothing to join. Ask them for a new invitation.")
         accepted = link.host_server_id is not None
         session.commit()
         _failed(session, link_id, token, ex)
@@ -955,7 +960,7 @@ def notices(session: Session, user) -> list[dict]:
     if user is None:
         return []
     return [{"id": r.id, "name": r.name or "A trip", "host": link_client.host_name(r.host_url),
-             "ended": r.state == ENDED}
+             "ended": r.state == ENDED, "arrived": r.refreshed_at is not None}
             for r in session.query(LinkedTrip).filter(
                 LinkedTrip.user_id == user.id, LinkedTrip.trip_id.is_(None),
                 or_(LinkedTrip.state == ENDED, LinkedTrip.host_server_id.isnot(None)))

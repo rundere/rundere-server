@@ -149,7 +149,10 @@ port. The host must be reachable from it.
   traveller's once that traveller has an account on the host: they sign in there.
 - **The page hands over in the same way.** It asks for the guest server's address and goes
   to `https://<guest server>/trips/join#<the whole invitation link, percent-encoded>`,
-  over `https` only, so the code isn't in a request there either.
+  over `https` only, so the code isn't in a request there either. If they must sign in first,
+  it waits in that browser tab. A server with single sign-on only shows its sign-in page for
+  this instead of going straight on: a browser carries what is after a `#` through redirects,
+  and the identity provider would get it.
 - **The person confirms on their own server**, signed in, with a form post. A link
   alone never adds a trip to someone's account.
 - The owner may send the invitation by email from the host when mail is configured, or
@@ -404,6 +407,8 @@ refusal.
   copy) is limited to 20 in 10 minutes together.
 - The background round waits for no host. One that is still answering is left out of the next
   round, and gets a minute of each at most.
+- A trip that ends before it arrived leaves nothing, and the person is told that it stopped
+  being shared.
 - With joining turned off, copies stay as they are, say so, and can still be left.
 - Leaving deletes the copy at once and then tells the host, once. A host that can't be
   reached isn't asked again: its owner sees the link until they remove it.

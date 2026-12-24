@@ -271,10 +271,19 @@ def leave(host_url: str, credential: str) -> None:
 
 
 # --------------------------------------------------------------------------- what is kept
-# Characters that would hide or reorder what is around them, on a page and in an
-# agent's reading alike. Joiners stay: emoji and several scripts need them.
-_UNSEEN = dict.fromkeys([*range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x200B, 0x2060,
-                         0xFEFF, *range(0xE0000, 0xE0080)])
+# Characters that hide or reorder what is around them, or carry words nobody sees, on a
+# page and in an agent's reading alike. What stays, because writing needs it: the joiners
+# U+200C and U+200D (Persian, several Indian scripts, emoji of more than one part) and the
+# variation selectors U+FE00 to U+FE0F (colour emoji, Mongolian, maths). What goes costs
+# little: a rare form of a Chinese or Japanese character shows as its usual one, the flags
+# of England, Scotland and Wales as a black flag, and a line of mixed directions falls back
+# to the order its letters give it.
+_UNSEEN = dict.fromkeys([
+    0x061C, 0x200E, 0x200F,                      # direction marks
+    *range(0x202A, 0x202F), *range(0x2066, 0x2070),  # direction embeddings, old format codes
+    0x200B, *range(0x2060, 0x2065), 0xFEFF,      # no width, invisible operators
+    *range(0xE0000, 0xE0080),                    # tags
+    *range(0xE0100, 0xE01F0)])                   # the second set of variation selectors
 
 
 def _text(value, limit: int, *, lines: bool = False) -> str | None:
