@@ -251,7 +251,7 @@ def dashboard(request: Request, session: Session = Depends(get_session)):
     from app import clock, households
     from app.trips import nextup
     from app import linked_trips
-    from app.trips.routes import share_requests
+    from app.trips.routes import preference_questions, share_requests
     user = scope.user_of(request)
     # Everything here runs on the viewer's own clock (YONDER-219, D-187).
     now = clock.now_for(session, user)
@@ -265,6 +265,7 @@ def dashboard(request: Request, session: Session = Depends(get_session)):
     return templates.TemplateResponse(request, "dashboard.html", {
         "share_requests": share_requests(session, user),       # D-285
         "linked_notices": linked_trips.notices(session, user),  # SPEC-14 §6.3
+        "preference_questions": preference_questions(session, user, trips),    # D-289
         "household_invites": ([] if scope.household_of(session, user) is not None
                               else households.incoming(session, user)),    # SPEC-16 §6
         "next_trip": _next_trip(trips, today, statuses),

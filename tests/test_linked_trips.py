@@ -418,6 +418,41 @@ def test_signed_out_and_from_another_site(me, host):
     assert r.status_code == 403 and not host.asked
 
 
+def test_joining_says_nothing_about_preferences(me, host):
+    """D-289: their profile counts on a trip after their yes. On a copy there is nothing
+    to plan, so there is no yes, no question, and nobody listed as missing."""
+    from app.trips import trip_preferences, who
+    with SessionLocal() as s:
+        s.add(m.DiscoveryProfile(traveler_id=me.traveler, values={
+            "food": {"allergies": ["Peanutsexample"]}}))
+        s.commit()
+    trip_id = _join(me, host)
+    host.change(name="Lakes Renamed")
+    _refresh(trip_id)
+    try:
+        with SessionLocal() as s:
+            ben, trip = s.get(m.User, me.id), s.get(m.Trip, trip_id)
+            mine = s.get(m.TravelerIdentity, me.traveler)
+            assert who.preference_split(s, trip_id) == ([], [])
+            assert who.unanswered_trips(s, mine) == set()
+            assert who.my_answer(s, trip_id, mine) is None
+            assert not who.answer(s, trip_id, ben, True)
+            assert trip_preferences.public(s, trip, ben) is None
+            assert trip_preferences.combined_values(s, trip_id) is None
+            assert not s.query(m.TripTraveler).filter(
+                m.TripTraveler.trip_id == trip_id,
+                m.TripTraveler.prefs_yes_at.isnot(None) | m.TripTraveler.prefs_no_at.isnot(None)
+            ).count()
+        pages = [me.get(p).text for p in ("/", f"/trips/{trip_id}", f"/api/v1/trips/{trip_id}")]
+        assert not any("Peanutsexample" in p or "Not included" in p for p in pages)
+        assert "preferences count" not in pages[0]
+        assert all("eanuts" not in json.dumps(a) for a in host.asked)
+    finally:
+        with SessionLocal() as s:
+            s.query(m.DiscoveryProfile).filter_by(traveler_id=me.traveler).delete()
+            s.commit()
+
+
 # ------------------------------------------------------------------ refreshing
 def test_a_refresh_changes_rows_in_place(me, host):
     trip_id = _join(me, host)

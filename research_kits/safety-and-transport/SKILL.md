@@ -22,6 +22,13 @@ Call `get_trip` with the trip id.
   which airport or station matters.
 - `discovery_profile.practical.mobility` — if it isn't "No limits", say what
   is and isn't accessible (stairs in the metro, step-free routes, taxis).
+- `trip_preferences`: everyone's constraints combined, with nobody named (null
+  when the user can only view the trip). **Plan for the group:** say what
+  is and isn't accessible for the mobility in it.
+  Never guess whose each is. `not_included` names people who haven't agreed to share
+  theirs. It isn't everyone whose needs you don't know: others may have saved
+  nothing. So never assume anyone has no allergies or other needs: say so in
+  what you write, and suggest asking everyone.
 - `discovery_profile.notes` — anything they've said about how they like to
   travel ("happy to walk", "hate buses").
 

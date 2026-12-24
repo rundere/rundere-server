@@ -6,6 +6,7 @@ profile, and a run launched by one uses THEIR profile, nationality, currency
 and homes. SQLite via conftest.
 """
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,7 +46,8 @@ if DEPS:
             trip = Trip(name="DU Shared", start_date="2027-05-01", end_date="2027-05-31",
                         owner_id=me.id)
             s.add(trip); s.flush()
-            s.add_all([TripTraveler(trip_id=trip.id, traveler_id=me_t.id, role="self"),
+            s.add_all([TripTraveler(trip_id=trip.id, traveler_id=me_t.id, role="self",
+                                    prefs_yes_at=datetime.now(timezone.utc)),   # D-289
                        TripTraveler(trip_id=trip.id, traveler_id=sis_t.id, role="companion")])
             mine = DiscoveryFinding(trip_id=trip.id, user_id=me.id, topic="food", scope="city",
                                     place_key="PT:Lisbon", body_md="du-my-food-notes")

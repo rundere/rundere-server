@@ -8,11 +8,13 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from discover.home_filter import home_country_set, is_home_place
-from discover.places import DerivedPlace
+from discover.places import DerivedPlace, derive_locations
 from resolve.home import HomeProfileRef
 
 TORONTO = HomeProfileRef(id="1", kind="residence", label="Toronto",
@@ -30,6 +32,29 @@ def test_is_home_place_matches_within_radius():
     assert is_home_place(_TO, [TORONTO], ON)
     assert not is_home_place(_GVA, [TORONTO], ON)
     assert not is_home_place(_YVR, [TORONTO], ON)
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_city_is_home_when_any_of_the_trips_airports_in_it_is(order):
+    """Out of London Heathrow, back into Stansted, which is outside the radius:
+    London is home whichever flight the database returns first."""
+    airports = {"LHR": (51.47, -0.4543), "STN": (51.885, 0.235), "LIS": (38.77, -9.13)}
+
+    def airport(code):
+        if code not in airports:
+            return None
+        lat, lon = airports[code]
+        city, country = ("Lisbon", "PT") if code == "LIS" else ("London", "GB")
+        return SimpleNamespace(iata=code, name=code, city=city, country=country,
+                               lat=lat, lon=lon, municipality=city)
+    flights = [SimpleNamespace(id=n, type="flight", values={"from": a, "to": b}, geo=None)
+               for n, (a, b) in enumerate([("LHR", "LIS"), ("LIS", "STN")])]
+    places = derive_locations(flights[::order], resolve_airport=airport,
+                              geocoder=SimpleNamespace(geocode_place=lambda p: None)).places
+    home = HomeProfileRef(id="1", kind="home_airport", label="Heathrow", iata="LHR",
+                          lat=51.47, lon=-0.4543, radius_km=50.0, country="GB")
+    assert {p.city: is_home_place(p, [home], ON) for p in places} == {
+        "London": True, "Lisbon": False}
 
 
 def test_is_home_place_needs_coords():

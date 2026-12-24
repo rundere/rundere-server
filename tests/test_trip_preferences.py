@@ -1,9 +1,12 @@
 """5.1, D-251: trip preferences. Everyone's discovery constraints on a trip,
 combined and unattributed, for trip editors only; an editor's Discover run uses
 them, a viewer's never does. Placeholder guests are never counted (D-100).
+Everyone here with a login has said yes: tests/test_preferences_consent.py has
+what happens before that (D-289).
 Fictional people; SQLite via conftest.
 """
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -49,9 +52,12 @@ if DEPS:
             trip = Trip(name="TP Group", start_date="2027-06-01", end_date="2027-06-20",
                         owner_id=users["tp-ana"].id)
             s.add(trip); s.flush()
+            yes = datetime.now(timezone.utc)
             s.add_all([
-                TripTraveler(trip_id=trip.id, traveler_id=ana_t.id, role="self"),
-                TripTraveler(trip_id=trip.id, traveler_id=ben_t.id, role="companion"),
+                TripTraveler(trip_id=trip.id, traveler_id=ana_t.id, role="self",
+                             prefs_yes_at=yes),
+                TripTraveler(trip_id=trip.id, traveler_id=ben_t.id, role="companion",
+                             prefs_yes_at=yes),
                 TripTraveler(trip_id=trip.id, traveler_id=guest_t.id, role="companion"),
                 # Vera only has a view-only share (D-122), she isn't travelling
                 TripMember(trip_id=trip.id, user_id=users["tp-vera"].id),

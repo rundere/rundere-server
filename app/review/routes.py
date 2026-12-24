@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 import rules as rules_module
-from app import scope
+from app import authn, scope
 from app.db import SessionLocal, get_session
 from app.models import TravelItem, Trip
 from app.review import jobs
@@ -1409,6 +1409,7 @@ def commit(request: Request, confirm: str = Form(""), bucket: str = Form("staged
     # ones). Never someone else's approvals (YONDER-105), not even under support
     # access, which is view-only (D-211).
     mine = scope.capture_edit_filter(scope.user_of(request))
+    own_hand = authn.by_own_hand(request)          # D-289: an assistant's token isn't
 
     if not execute:
         # PREVIEW stays synchronous — it only reads (target refs + dedup) and is
@@ -1436,7 +1437,7 @@ def commit(request: Request, confirm: str = Form(""), bucket: str = Form("staged
     def work(progress):
         from app.integrations import ClientCache
         with SessionLocal() as s:
-            summary = commit_pending(s,
+            summary = commit_pending(s, own_hand=own_hand,
                                      dry_run=False, progress=progress,
                                      item_filter=mine, clients_for=ClientCache(s))
             n = summary["items"]

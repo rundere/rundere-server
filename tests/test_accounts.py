@@ -38,6 +38,11 @@ if DEPS:
         # a stray kind='self' row doesn't pollute later files (RULE-10 assumes one).
         with SessionLocal() as s:
             for n in names:
+                # Detach first: SQLite reuses ids, and the next traveller to get this
+                # one would already have an account (D-117).
+                ids = [i for (i,) in s.query(TravelerIdentity.id).filter_by(display_name=n)]
+                s.query(User).filter(User.traveler_id.in_(ids)).update(
+                    {"traveler_id": None}, synchronize_session=False)
                 s.query(TravelerIdentity).filter_by(display_name=n).delete()
             s.commit()
 
@@ -359,6 +364,10 @@ if DEPS:
                             data={"traveler_id": "none", "new_traveler": " robin example "},
                             follow_redirects=False)
             assert r.status_code == 303 and "msg=" in r.headers["location"]
+            with SessionLocal() as s:
+                assert s.get(User, target).traveler_id == tid
+                s.get(User, target).traveler_id = None       # one account each (D-117)
+                s.commit()
             # …and on create, the same
             r = client.post("/users/create", headers=hdr,
                             data={"username": "link-created", "password": "pw", "email": "",
@@ -366,7 +375,6 @@ if DEPS:
                                   "new_traveler": "Robin Example"}, follow_redirects=False)
             assert r.status_code == 303 and "msg=" in r.headers["location"]
             with SessionLocal() as s:
-                assert s.get(User, target).traveler_id == tid
                 assert s.query(User).filter_by(username="link-created").one().traveler_id == tid
                 assert s.query(TravelerIdentity).filter(
                     TravelerIdentity.display_name.ilike("robin example")).count() == 1

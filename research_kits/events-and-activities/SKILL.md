@@ -24,6 +24,13 @@ Activities** section, one city at a time. You need the Run·dere MCP connector.
      them in their own words (likes, dislikes, past favourites) — follow it;
      **`not_my_thing`** lists things they hid as not their thing, on this or
      earlier trips — never suggest those again, and skip similar ones.
+   - `trip_preferences`: everyone's constraints combined, with nobody named (null
+     when the user can only view the trip). **Plan for the group:** rule out
+     what its mobility rules out, and flag allergens where food is part of it.
+     Never guess whose each is. `not_included` names people who haven't agreed to share
+     theirs. It isn't everyone whose needs you don't know: others may have saved
+     nothing. So never assume anyone has no allergies or other needs: say so in
+     what you write, and suggest asking everyone.
    - If `discovery_profile.blank` is true, **ask the person first** what they
      enjoy and want to avoid, and suggest they fill in their Discovery profile
      in Run·dere.

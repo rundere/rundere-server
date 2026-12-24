@@ -535,6 +535,12 @@ class TravelerIdentity(Base):
     # name or listed to an admin, and deleted with the link. Every query over
     # travellers that isn't by a trip's roster leaves them out (scope.own_people).
     link_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    # D-289: the account whose own words this traveller's discovery profile is
+    # (users.id, a soft link). Only that account ever sees the values. NULL:
+    # whoever looks after the traveller entered them. Once the account is
+    # unlinked they count only on trips where it had said yes, until someone
+    # else saves over them. Rules: app/trips/who.py.
+    profile_user_id: Mapped[str | None] = mapped_column(String(36))
 
 
 class Trip(Base):
@@ -723,6 +729,13 @@ class TripTraveler(Base):
         String(36), ForeignKey("trips.id", ondelete="CASCADE"), primary_key=True)
     traveler_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     role: Mapped[str] = mapped_column(String(16), default="companion")  # self|companion
+    # D-289: when this person agreed that their preferences count on this trip,
+    # or said no. Both NULL = not answered. A row starts unanswered unless the
+    # person put themself on the trip (who.add_to_roster). A "no" beside a yes is
+    # a no, and it holds for as long as the row does. Who counts is
+    # who.preference_split's to say; only the person ever sees a "no".
+    prefs_yes_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    prefs_no_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class TripActivity(Base):
