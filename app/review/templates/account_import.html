@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Import my data{% endblock %}
 {# SPEC-13 §7, D-275. Everything from the archive is text this server never wrote. #}
+{% from "_import_leaving.html" import leaving_files with context %}
 {% block content %}
 <style>
   .imp-list{padding-left:18px;margin:6px 0 12px}.imp-list li{margin:6px 0;overflow-wrap:anywhere}
@@ -21,7 +22,7 @@
   {% if error %}<div class="violations" role="alert">{{ error }}</div>{% endif %}
   <div style="padding:16px;max-width:680px">
 
-{% if not plan %}
+{% if not offer %}
   {% if run %}{% include "_import_status.html" %}{% endif %}
   {% if not run or run.status != "running" %}
   {% if run %}<h3 style="margin-top:28px">Import another archive</h3>{% endif %}
@@ -46,7 +47,7 @@
   {% endif %}
 
 {% else %}
-  <p>This archive{% if plan.username %} of <b>{{ plan.username }}</b>{% endif %} was made on {{ made_on }}.
+  <p>This archive{% if offer.username %} of <b>{{ offer.username }}</b>{% endif %} was made on {{ made_on }}.
     Nothing has been added yet.</p>
   {% if other_name %}
   <p class="violations" style="margin:0 0 12px">In this archive “me” is <b>{{ other_name or "someone without a name" }}</b>, which isn't your
@@ -95,7 +96,7 @@
         <p class="why">{% if p.came %}They came from here or were imported before. If you don't tick this, a trip you bring over that names them adds <b>another person</b> of this name.{% else %}If you don't tick this, <b>another person</b> of this name is added.{% endif %}</p>
         {% elif p.gone %}<p class="why">Was here and isn't among your people any more. Added again only if a trip you bring over names them.</p>
         {% elif p.namesake %}<p class="why">You already have someone else of this name. <b>Another person</b> of this name is added.</p>{% endif %}
-        {% if p.in_household and offer.manager and not p.known and not p.gone %}<div class="sub"><label><input type="checkbox" name="household-{{ loop.index0 }}" value="1"> <span>Add to my household, so its other managers can look after them too</span></label></div>{% endif %}
+        {% if p.in_household and manager and not p.known and not p.gone %}<div class="sub"><label><input type="checkbox" name="household-{{ loop.index0 }}" value="1"> <span>Add to my household, so its other managers can look after them too</span></label></div>{% endif %}
       {% endif %}</li>
     {% endfor %}
   </ul>
@@ -107,9 +108,9 @@
     {% for v in offer['values'] %}
     <li><fieldset><legend>{{ v.label }}</legend>
       <label><input type="radio" name="value-{{ v.key }}" value="mine"{% if not v.use %} checked{% endif %}>
-        <span>{% if v.has %}Keep mine: {{ shown(v.key, v.mine) }}{% else %}Leave it empty{% endif %}</span></label>
+        <span>{% if v.has %}Keep mine: {{ v.mine }}{% else %}Leave it empty{% endif %}</span></label>
       <label><input type="radio" name="value-{{ v.key }}" value="archive"{% if v.use %} checked{% endif %}>
-        <span>Use the archive's: {{ shown(v.key, v.theirs) }}</span></label>
+        <span>Use the archive's: {{ v.theirs }}</span></label>
     </fieldset></li>
     {% endfor %}
   </ul>
@@ -125,9 +126,10 @@
       {% if kind == "journal" and offer.rewritten %}<div style="margin-top:6px"><label><input type="checkbox" name="journal-copies" value="1">
         {{ offer.rewritten }} of them read{{ 's' if offer.rewritten == 1 else '' }} differently here. Bring the archive's version too, as a second copy</label></div>{% endif %}</li>{% endif %}
     {% endfor %}
-    {% if plan["count"].stored %}<li>Files: {{ plan["count"].stored }} ({{ stored_size }}){% if offer.kinds.document.here %}, {{ offer.kinds.document.here }} already here{% endif %}.
-      {% if offer.documents %}<b>They will be skipped:</b> this server can't take files right now.{% else %}Each is checked like an upload.{% endif %}
-      {% if no_room and not offer.documents %}<b>There isn't room for all of them</b> in your storage here. Those that don't fit are left out.{% endif %}</li>{% endif %}
+    {% if offer["count"].stored %}<li>Files: {{ offer["count"].stored }} ({{ stored_size }}){% if offer.kinds.document.here %}, {{ offer.kinds.document.here }} already here{% endif %}.
+      {% if no_files %}<b>They will be skipped:</b> this server can't take files right now.{% else %}Each is checked like an upload.{% endif %}
+      {% if no_room and not no_files %}<b>There isn't room for all of them</b> in your storage here. Those that don't fit are left out.{% endif %}{% if offer.leaving.files %}
+      {{ leaving_files(offer.leaving) }}{% endif %}</li>{% endif %}
   </ul>
   <p class="why">What is already here stays as it is, also if you changed it on the other server.</p>
   {% if gone %}
@@ -136,12 +138,12 @@
 
   <h3 style="margin-top:20px">What isn't imported</h3>
   <ul class="why imp-list">
-    {% if plan.shared %}<li>{{ plan.shared | length }} trip{{ '' if plan.shared | length == 1 else 's' }} others shared with you. Their owner has to add you here.</li>{% endif %}
-    {% if plan["count"].not_read %}<li>{{ plan["count"].not_read }} capture{{ '' if plan["count"].not_read == 1 else 's' }} not read yet when you exported</li>{% endif %}
-    {% if left_out.types %}<li>{{ left_out.types }} timeline items of a kind this server doesn't know</li>{% endif %}
-    {% if left_out.fields or plan.unknown %}<li>{{ (left_out.fields or 0) + plan.unknown }} details this server doesn't know</li>{% endif %}
-    {% if left_out.links %}<li>{{ left_out.links }} links that aren't web addresses</li>{% endif %}
-    {% if left_out.themes %}<li>{{ left_out.themes }} trip themes this server doesn't have</li>{% endif %}
+    {% if offer.shared %}<li>{{ offer.shared | length }} trip{{ '' if offer.shared | length == 1 else 's' }} others shared with you. Their owner has to add you here.</li>{% endif %}
+    {% if offer["count"].not_read %}<li>{{ offer["count"].not_read }} capture{{ '' if offer["count"].not_read == 1 else 's' }} not read yet when you exported</li>{% endif %}
+    {% if offer.left_out.types %}<li>{{ offer.left_out.types }} timeline items of a kind this server doesn't know</li>{% endif %}
+    {% if offer.left_out.fields or offer.unknown %}<li>{{ (offer.left_out.fields or 0) + offer.unknown }} details this server doesn't know</li>{% endif %}
+    {% if offer.left_out.links %}<li>{{ offer.left_out.links }} links that aren't web addresses</li>{% endif %}
+    {% if offer.left_out.themes %}<li>{{ offer.left_out.themes }} trip themes this server doesn't have</li>{% endif %}
     <li>Passwords, sharing, households, tokens, connections and admin rights: an archive never holds or grants them</li>
     <li>Anyone's agreement to share their preferences</li>
   </ul>

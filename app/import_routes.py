@@ -15,12 +15,15 @@ With sign-in off the pages don't exist, and they are closed on a demo server (D-
 """
 from __future__ import annotations
 
+from functools import partial
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app import archive_import, confirm, import_jobs, import_store
+from app import archive_import, confirm, import_jobs, import_store, scope
+from app import documents as documents_svc
 from app.archive_routes import _size, templates
 from app.archive_rows import MAX_PERSONS, MAX_TRIPS
 from app.db import SessionLocal, get_session
@@ -30,6 +33,7 @@ from app.trips.routes import fmt_date
 
 router = APIRouter()
 KIND, IMPORT = import_jobs.KIND, import_store.ACCOUNT_PATH
+LOOK_WAIT = 2                            # seconds a second look waits for the first
 RUNNING = "An import is running. Wait for it to finish, then try again."
 
 
@@ -45,7 +49,7 @@ def _page(request: Request, user: User, error: str = "", status: int = 200) -> H
         has_me = me is not None
     return _show(request, "account_import.html", status, u=user, error=error, has_me=has_me,
                  confirmed=confirm.is_fresh(request, user), run=_run(user.id),
-                 max_mb=import_store.settings.import_max_mb,
+                 max_mb=import_store.settings.import_max_mb, fmt_date=fmt_date,
                  waiting=import_store.waiting(user.id, KIND), plan=None)
 
 
@@ -129,7 +133,7 @@ async def upload(request: Request, user: User = Depends(confirm.web_user)):
     try:
         with import_store.uploading(user.id):
             return await take_upload(request, user, _page, kind=KIND, url=IMPORT,
-                                     check=import_jobs.check, choose="Choose your archive first.")
+                                     check=partial(import_jobs.check, user.id), choose="Choose your archive first.")
     except import_store.Busy:
         return _page(request, user, "Another file of yours is still being sent. Wait for it "
                                     "to finish, then try again.", 409)
@@ -141,7 +145,7 @@ async def upload(request: Request, user: User = Depends(confirm.web_user)):
 @router.get(IMPORT + "/status", response_class=HTMLResponse)
 def status(request: Request, user: User = Depends(confirm.web_user)):
     return _show(request, "_import_status.html", u=user, run=_run(user.id),
-                 confirmed=confirm.is_fresh(request, user))
+                 fmt_date=fmt_date, confirmed=confirm.is_fresh(request, user))
 
 
 @router.post(IMPORT + "/carry-on")
@@ -174,27 +178,32 @@ def preview(token: str, request: Request, user: User = Depends(confirm.web_user)
             session: Session = Depends(get_session)):
     if not confirm.is_fresh(request, user):
         return _ask_who()
-    plan = _read(user, token)
-    if plan is None:
+    try:
+        with import_store.looking(user.id, LOOK_WAIT):
+            return _preview(request, session, user, token)
+    except import_store.Busy:
+        return _page(request, user, "This archive is open in another tab. Try again in a "
+                                    "moment.", 503)
+
+
+def _preview(request: Request, session: Session, user: User, token: str) -> HTMLResponse:
+    offer = _read(user, token)
+    if offer is None:
         return _gone(request, user)
     person = session.get(User, user.id)
-    here = archive_import.Here(session, person, plan)
-    offer = archive_import.offer(session, person, plan, here)
     me = session.get(TravelerIdentity, person.traveler_id) if person.traveler_id else None
-    theirs = (plan["me"] or {}).get("name") or ""
-    left_out: dict[str, int] = {}
-    for t in plan["trips"]:
-        for key, n in t["left_out"].items():
-            left_out[key] = left_out.get(key, 0) + n
+    theirs = offer["me"]
     return _show(
-        request, "account_import.html", u=user, error="", token=token, plan=plan, offer=offer,
-        made_on=fmt_date(plan["exported_at"][:10]), fmt_date=fmt_date, left_out=left_out,
-        shown=archive_import.shown, has_me=me is not None, run=None, confirmed=True,
+        request, "account_import.html", u=user, error="", token=token, offer=offer,
+        made_on=fmt_date(offer["exported_at"][:10]), fmt_date=fmt_date,
+        has_me=me is not None, run=None, confirmed=True,
         other_name=theirs if me is None or theirs.casefold() != me.display_name.casefold() else "",
         gone=sum(k["gone"] for kind, k in offer["kinds"].items() if kind != "trip"),
-        new_trips=sum(1 for t in offer["trips"] if not t["local"] and not t["problem"]),
-        stored_size=_size(plan["count"]["stored_bytes"]),
-        no_room=plan["count"]["stored_bytes"] > offer["room"])
+        manager=scope.is_household_manager(session, person),
+        no_files=documents_svc.status(session)[1],
+        stored_size=_size(offer["count"]["stored_bytes"]),
+        no_room=offer["count"]["stored_bytes"]
+        > documents_svc.quota_bytes(person) - documents_svc.used_bytes(session, person))
 
 
 @router.post(IMPORT + "/{token}")
@@ -207,20 +216,20 @@ async def start(token: str, request: Request, user: User = Depends(confirm.web_u
 
 
 def _start(request: Request, user: User, token: str, form: dict[str, str]):
-    plan = _read(user, token)
-    if plan is None:
+    offer = _read(user, token)
+    if offer is None:
         return _gone(request, user)
     if user.traveler_id is None:                     # "me" in the archive has to be someone
         return _page(request, user, "Set up your traveller first.", 409)
 
     def persons(prefix: str) -> set[str]:
-        return {p["person"] for n, p in enumerate(plan["people"]) if f"{prefix}-{n}" in form}
+        return {p["person"] for n, p in enumerate(offer["people"]) if f"{prefix}-{n}" in form}
     choices = archive_import.Choices(
-        trips={n for n in range(len(plan["trips"])) if f"trip-{n}" in form},
+        trips={n for n in range(len(offer["trips"])) if f"trip-{n}" in form},
         same=persons("same"), household=persons("household"),
         values={k for k in archive_import.VALUES if form.get(f"value-{k}") == "archive"},
         again=form.get("again") == "1",
-        copies={n for n in range(len(plan["trips"])) if f"copy-{n}" in form},
+        copies={n for n in range(len(offer["trips"])) if f"copy-{n}" in form},
         journal=form.get("journal-copies") == "1")
     try:
         if not import_jobs.launch(user.id, token, choices):

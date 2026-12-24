@@ -1,0 +1,8 @@
+{# Files the retention rule removes within 30 days of the import (SPEC-13 §7.4, D-196). #}
+{% macro leaving_files(leaving) %}
+<div style="margin-top:6px"><b>{{ leaving.files | length + leaving.more }} of them won't stay long.</b> A server keeps a file for a
+  while after its trip ends, and that time is up or nearly up. They are here until the day shown. Download the ones you
+  want to keep, and do that before you delete the old account:
+  <ul class="imp-list">{% for name, day in leaving.files %}<li>{{ name or "A file without a name" }}, until {{ fmt_date(day) }}</li>{% endfor %}
+    {% if leaving.more %}<li>and {{ leaving.more }} more</li>{% endif %}</ul></div>
+{% endmacro %}

@@ -1408,7 +1408,7 @@ def _item_view(i, on_timeline: dict) -> dict:
         "kind_label": _KIND_LABELS.get(i.kind, i.kind.replace("_", " ").title()),
         "neighbourhood": i.neighbourhood, "address": i.address,
         "what_to_get": i.what_to_get,
-        "price": "$" * i.price_tier if i.price_tier else "",
+        "price": "$" * min(max(i.price_tier or 0, 0), 4),        # never a page of them
         "when": _when_label(i), "sort_when": i.starts_on or "9999",
         "venue": i.venue, "details": i.details, "duration": i.duration,
         "booking": i.booking, "website": i.website, "source_url": src,

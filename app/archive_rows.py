@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
 import uuid
@@ -26,11 +27,13 @@ from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from sqlalchemy import Float, Integer, String
 
-from app import themes
+from app import archive_shapes as shapes
 from app import expenses as costs
+from app import themes
 from app.archive_read import DAMAGED, MB, TOO_BIG, BadArchive, Limits, Reader
 from app.clock import valid_zone
 from app.models import (DiscoveryExclusion, DiscoveryFinding, DiscoveryItem, DiscoveryProfile,
@@ -44,6 +47,8 @@ from app.trip_outgoing import (FIELDS, MAX_LINE, MAX_LINES, MAX_STOPS, OTHER_LIN
 from app.trips import geo as geo_svc
 from app.trips import proposals, who
 from app.trips.types import TRIP_ACTIVITY_TYPES
+
+log = logging.getLogger("rundere.import")
 
 # A whole account: about ten times one with 300 trips and 10,000 items (SPEC-13
 # §7.7 has the sizes and times measured, D-295). One JSON file is in memory at a time, so
@@ -175,12 +180,33 @@ def make(model, **values):
             raise Unfit("It isn't in the form Run·dere uses")
         if isinstance(kind, String) and kind.length and len(value) > kind.length:
             raise Unfit("It has a text longer than Run·dere allows")
-        if isinstance(kind, Integer) and not -2**31 < value < 2**31:
-            raise Unfit("It has a number larger than Run·dere allows")
-        if isinstance(kind, Float) and not math.isfinite(value):
-            raise Unfit("It has a number larger than Run·dere allows")
+        if isinstance(kind, String) and len(value) > shapes.TEXT_MOST:
+            raise Unfit("It has a text longer than Run·dere allows")
+        if isinstance(kind, Integer):
+            if not -2**31 < value < 2**31:
+                raise Unfit("It has a number larger than Run·dere allows")
+            value = int(value)               # to a schema 2.0 is an integer too
+        if isinstance(kind, Float):
+            value = _number(value)
         kept[name] = value
     return model(**kept)
+
+
+def _number(value) -> float:
+    try:
+        value = float(value)
+    except OverflowError:                # a whole number can be larger than any float
+        value = math.inf
+    if not math.isfinite(value):
+        raise Unfit("It has a number larger than Run·dere allows")
+    return value
+
+
+def within(value, low: float, high: float):
+    """A number the app itself would have taken, or None."""
+    if value is not None and not low <= value <= high:
+        raise Unfit("It has a number Run·dere can't use")
+    return value
 
 
 def when(text: str | None) -> datetime | None:
@@ -210,39 +236,49 @@ class Links:
 
     def __init__(self):
         self.dropped = 0
+        self.lost: Counter = Counter()
 
     def url(self, text: str | None) -> str | None:
         text = (text or "").strip()
         if not text:
             return None
-        if re.match(r"https?://", text, re.I):
+        if re.match(r"https?://", text, re.I) and _parses(text):
             return text
         self.dropped += 1
         return None
 
-    def loose(self, value, kind: type | tuple = object):
+    def loose(self, value, shape=shapes.ANY):
         """A value the schema leaves open (Discover's data, a packing plan's
-        notes). Anything of another kind than the app stores is left out, and
+        notes). Anything of another shape than the app stores is left out, and
         so is any text in it that a page could take for a script."""
-        if value is None or not isinstance(value, kind):
-            return None
+        return self._safe(shapes.shaped(value, shape, self.lost))
+
+    def _safe(self, value):
         if isinstance(value, str):
             if OTHER_LINK.match(value):
                 self.dropped += 1
                 return ""
             return value
         if isinstance(value, dict):
-            return {k: self.loose(v) for k, v in value.items()}
+            return {k: self._safe(v) for k, v in value.items()}
         if isinstance(value, list):
-            return [self.loose(v) for v in value]
+            return [self._safe(v) for v in value]
         return value
 
     def sources(self, value) -> list | None:
-        rows = [r for r in self.loose(value, list) or [] if isinstance(r, dict)]
-        for row in rows:
+        rows = self.loose(value, shapes.SOURCES)
+        for row in rows or []:
             if "url" in row:
-                row["url"] = self.url(str(row["url"] or ""))
-        return rows if isinstance(value, list) else None
+                row["url"] = self.url(row["url"])
+        return rows
+
+
+def _parses(url: str) -> bool:
+    """Pages show a link's host, and `http://[` has none to take apart."""
+    try:
+        return bool(urlsplit(url).netloc)
+    except ValueError:
+        return False
 
 
 def coordinates(lat, lon) -> tuple[float | None, float | None]:
@@ -258,25 +294,25 @@ def place_columns(place: dict | None) -> dict:
         return {}
     lat, lon = coordinates(place["lat"], place["lon"])
     return {"place_lat": lat, "place_lon": lon, "place_label": place["label"],
-            "place_accuracy_m": place["accuracy_m"]}
+            "place_accuracy_m": within(place["accuracy_m"], 0, 1e7)}
 
 
 def _currency(text: str | None) -> str | None:
-    if text is not None and not re.fullmatch(r"[A-Z]{3}", text):
+    if text is not None and text not in costs._iso_codes():
         raise Unfit("It has a currency Run·dere doesn't know")
     return text
 
 
 def _amount(text: str) -> str:
     """As it is in the file: rounding it again could move a balance by a cent."""
-    if len(text) > 32 or not 0 <= Decimal(text) <= costs._MAX_AMOUNT:
+    if len(text) > 32 or not text.isascii() or not 0 <= Decimal(text) <= costs._MAX_AMOUNT:
         raise Unfit("It has an amount Run·dere can't use")
     return text
 
 
 def _rate(row: dict) -> dict:
     rate = row["rate"]
-    if rate is not None and (not re.fullmatch(r"\d{1,20}(\.\d{1,10})?", rate)
+    if rate is not None and (not re.fullmatch(r"[0-9]{1,20}(\.[0-9]{1,10})?", rate)
                              or not Decimal(rate)):
         raise Unfit("It has an exchange rate Run·dere can't use")
     return {"rate": rate, "rate_source": row["rate_source"], "rate_date": a_day(row["rate_date"])}
@@ -460,6 +496,7 @@ def trip_rows(doc: dict, user: User, people: dict[str, int], me: str | None,
     if me is not None and (doc["my_preferences"] or {}).get("answer") == "no":
         out.here["said_no"] = 1
     left_out["links"] += links.dropped
+    left_out["fields"] += links.lost["fields"]
     return out
 
 
@@ -495,6 +532,9 @@ def _cost_rows(doc, user, people, trip, acts, links, stamps, out: TripRows) -> N
         shares = {person(s["traveller"]): _amount(s["amount"]) for s in e["shares"]}
         if len(shares) != len(e["shares"]):
             raise Unfit("It isn't in the form Run·dere uses")
+        # As app/expenses.py build_shares: or the balances wouldn't come out at 0.
+        if sum(map(Decimal, shares.values())) != Decimal(row.amount):
+            raise Unfit("It has a cost whose shares don't add up to it")
         expenses[e["id"]] = row.id
         out.rows.append(row)
         out.rows += [make(TripExpenseShare, expense_id=row.id, traveler_id=t, amount=a)
@@ -522,7 +562,7 @@ def _discover_rows(doc, user, trip, acts, links, stamps, out: TripRows) -> None:
         finding = make(DiscoveryFinding, id=new_id(), trip_id=trip.id, user_id=user.id,
                        topic=f["topic"], scope=f["scope"], place_key=f["place_key"],
                        status=one_of(f["status"], ("draft", "approved", "edited", "rejected"), "draft"),
-                       body_md=f["body_md"], data=links.loose(f["data"], dict),
+                       body_md=f["body_md"], data=links.loose(f["data"], shapes.FINDING),
                        sources=links.sources(f["sources"]), confidence=f["confidence"],
                        resolver=f["resolver"], steer_note=f["steer_note"],
                        generated_at=when(f["generated_at"]))
@@ -531,12 +571,14 @@ def _discover_rows(doc, user, trip, acts, links, stamps, out: TripRows) -> None:
             lat, lon = coordinates(i["lat"], i["lon"])
             plain = {k: i[k] for k in (
                 "topic", "place_key", "kind", "name", "neighbourhood", "address", "what_to_get",
-                "price_tier", "starts_on", "ends_on", "when_text", "venue", "details", "duration",
+                "starts_on", "ends_on", "when_text", "venue", "details", "duration",
                 "booking", "agent", "hidden", "hidden_reason", "edited")}
             out.rows.append(make(
                 DiscoveryItem, id=new_id(), finding_id=finding.id, trip_id=trip.id, user_id=user.id,
                 lat=lat, lon=lon, website=links.url(i["website"]), sources=links.sources(i["sources"]),
-                extra=links.loose(i["extra"], dict), origin=one_of(i["origin"], ("local", "agent"),
+                extra=links.loose(i["extra"], shapes.ITEM_EXTRA),
+                # The page draws it as that many signs (discover/items.py takes no other).
+                price_tier=within(i["price_tier"], 1, 4), origin=one_of(i["origin"], ("local", "agent"),
                                                                     "agent"),
                 activity_id=acts.get(i["activity_id"]), **plain, **stamps(i)))
     out.rows += [make(DiscoveryExclusion, id=new_id(), trip_id=trip.id, user_id=user.id, place_key=k)
@@ -553,23 +595,19 @@ def _packing_rows(doc, user, trip, find: Find, links, stamps, out: TripRows) -> 
         return
     plan_id = None
     if (p := doc["plan"]) is not None:
-        bags = [find("bag", b) for b in p["bag_ids"] if isinstance(b, str)] \
-            if isinstance(p["bag_ids"], list) else []
+        notes = {k: links.loose(p[k], shape) for k, shape in shapes.PLAN.items()}
+        bags = [find("bag", b) for b in notes["bag_ids"] or []]
         plan = make(PackingPlan, id=new_id(), trip_id=trip.id, user_id=user.id,
                     # One that was still running isn't running here.
                     status="failed" if p["status"] == "running" else p["status"],
                     # The templates it used, by their ids here (D-230).
-                    archetypes=[{**a, "id": find("template", str(a.get("id"))) or "",
-                                 "label": str(a.get("label") or "")}
-                                for a in links.loose(p["archetypes"], list) or []
-                                if isinstance(a, dict)] or None,
+                    archetypes=[{**a, "id": find("template", a.get("id")) or "",
+                                 "label": a.get("label") or ""}
+                                for a in notes["archetypes"] or []] or None,
                     manual_archetypes=[t for t in (
-                        find("template", str(a)) for a in links.loose(
-                            p["manual_archetypes"], list) or []) if t] or None,
-                    bag_ids=[b for b in bags if b] or None, context=links.loose(p["context"], dict),
-                    warnings=[w for w in links.loose(p["warnings"], list) or []
-                              if isinstance(w, str)],
-                    tasks=[t for t in links.loose(p["tasks"], list) or [] if isinstance(t, dict)],
+                        find("template", a) for a in notes["manual_archetypes"] or []) if t] or None,
+                    bag_ids=[b for b in bags if b] or None, context=notes["context"],
+                    warnings=notes["warnings"] or [], tasks=notes["tasks"] or [],
                     generated_at=when(p["generated_at"]), finished_at=when(p["finished_at"]))
         plan_id = plan.id
         out.rows.append(plan)
@@ -599,7 +637,7 @@ def claims(row: dict) -> list[list[str]]:
 
 def journal_text(entry: dict) -> str:
     """What an entry says, short. The same on both servers while nobody edits it."""
-    said = [entry["entry_date"], entry["body"], Links().loose(entry["values"], dict)]
+    said = [entry["entry_date"], entry["body"], Links().loose(entry["values"], shapes.JOURNAL_VALUES)]
     return hashlib.sha256(json.dumps(said, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -642,7 +680,7 @@ def check(path: Path, max_upload: int) -> dict:
         plan: dict = {
             "server_id": manifest["server_id"], "username": manifest["username"][:64],
             "exported_at": manifest["exported_at"], "ids": {}, "count": {}, "trips": [],
-            "shared": [], "people": [], "origins": {}}
+            "shared": [], "people": [], "origins": {}, "documents": []}
 
         def moved(kind: str, rows: list[dict]) -> int:
             """Keep what they say of where they were before. Returns how much."""
@@ -749,6 +787,9 @@ def _check_trip(doc: dict, path: str, plan: dict, people: dict[str, dict]) -> No
         problem, left_out = "", +done.left_out
     except Unfit as why:
         problem, left_out = str(why), Counter()
+    except Exception as ex:              # nothing here can do this; a trip that does stays out
+        log.warning("import: a trip couldn't be checked (%s)", type(ex).__name__)
+        problem, left_out = "It isn't in the form Run·dere uses", Counter()
     plan["trips"].append({**head, "id": doc["id"], "path": path, "problem": problem,
                           "created": doc["created_at"],
                           "left_out": dict(left_out), "hidden": doc["hidden_costs"],
@@ -766,6 +807,9 @@ def _check_documents(r: Reader, rows: list[dict], plan: dict) -> None:
                 or r.files[d["path"]]["sha256"] != d["sha256"]) for d in rows)):
         raise BadArchive(DAMAGED)
     plan["count"]["stored"] = len(named)
+    # What says how long each is kept (D-196), for the preview.
+    plan["documents"] = [[d["id"], _name(d["filename"] or ""), d["trip_id"], d["uploaded_at"]]
+                         for d in rows if d["path"] is not None]
     plan["count"]["stored_bytes"] = sum(r.files[p]["bytes"] for p in named)
 
 # --------------------------------------------------------------------------- their own
@@ -809,6 +853,7 @@ def home_rows(rows: list[dict], traveler_id: int) -> list[HomeProfile]:
         if h["kind"] not in ("residence", "home_airport", "home_region"):
             raise Unfit("It isn't in the form Run·dere uses")
         lat, lon = coordinates(h["lat"], h["lon"])
+        within(h["radius_km"], 0, 20_100)                # half-way around the world
         dates = {k: a_day(h[k]) for k in ("effective_from", "effective_to")}
         out.append(make(HomeProfile, traveler_id=traveler_id, lat=lat, lon=lon, **dates,
                         **{k: h[k] for k in ("kind", "label", "iata", "radius_km", "country",
@@ -851,5 +896,5 @@ def _profile_values(model, values: dict) -> dict:
 
 def profile_row(model, doc: dict, traveler_id: int, links: Links):
     return make(model, id=new_id(), traveler_id=traveler_id,
-                values=_profile_values(model, links.loose(doc["values"], dict)),
+                values=_profile_values(model, links.loose(doc["values"], {}) or {}),
                 created_at=when(doc["created_at"]), updated_at=when(doc["updated_at"]))

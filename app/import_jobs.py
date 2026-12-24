@@ -1,8 +1,9 @@
 """Run·dere — importing an account in the background (SPEC-13 §7, D-275).
 
 An account with 300 trips takes longer than a request may, so it runs like an
-archive's build (app/archive_jobs.py): one worker on the server, one import at a time per
-person, and one server process (SPEC-13 §2.5).
+archive's build (app/archive_jobs.py): one import at a time per person, and one server
+process (SPEC-13 §2.5). One works at a time on the server too, and between two steps it
+gives another person's import a turn, so 5,000 files to scan don't keep everyone waiting.
 
 **How far it is** is a file, `import-run.json`, beside the person's archives and for
 the server's user only. It is written after every step and holds what they chose, what
@@ -21,6 +22,7 @@ import os
 import threading
 import time
 import traceback
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
@@ -30,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from app import archive_import, archive_rows, import_store
 from app.archive_jobs import SPACE_MARGIN, _free_bytes, _private_folder, _remove, folder_for, root
-from app.archive_read import BadArchive
+from app.archive_read import DAMAGED, BadArchive
 from app.db import SessionLocal
 from app.models import (TripActivity, TripBudgetItem, TripExpense, TripExpenseComment, User)
 
@@ -41,13 +43,41 @@ KEEP_SECONDS = 30 * 24 * 60 * 60          # D-295
 RUNNING, STOPPED, DONE = "running", "stopped", "done"
 _FILE = "import-run.json"
 
-_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tx-import")
+WORKERS = 3                              # imports under way: each has its plan in memory
+_EXECUTOR = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="tx-import")
 _LOCK = threading.Lock()
 _LIVE: set[str] = set()                  # user ids importing in THIS process
 
 
 _CHECKING = threading.Lock()             # one archive is checked at a time: it costs a core
 CHECK_WAIT = 30
+
+
+class _Turns:
+    """A lock that is handed on in the order people asked for it."""
+
+    def __init__(self):
+        self._changed, self._queue = threading.Condition(), deque()
+
+    def take(self) -> None:
+        me = object()
+        with self._changed:
+            self._queue.append(me)
+            self._changed.wait_for(lambda: self._queue[0] is me)
+
+    def give(self) -> None:
+        with self._changed:
+            self._queue.popleft()
+            self._changed.notify_all()
+
+    def pass_on(self) -> None:
+        """Let whoever waits go first. Never called with a transaction open."""
+        if len(self._queue) > 1:
+            self.give()
+            self.take()
+
+
+_TURNS = _Turns()
 
 
 class Busy(RuntimeError):
@@ -58,12 +88,23 @@ class ServerBusy(RuntimeError):
     """Someone else's archive is being checked right now."""
 
 
-def check(path: Path) -> dict:
-    """What app/import_store.py runs on an upload before it keeps it."""
+def check(user_id: str, path: Path) -> import_store.Found:
+    """What app/import_store.py runs on an upload before it keeps it. The preview is
+    made here, once: its page is opened as often as someone likes."""
     if not _CHECKING.acquire(timeout=CHECK_WAIT):
         raise ServerBusy
     try:
-        return archive_rows.check(path, import_store.max_bytes())
+        plan = archive_rows.check(path, import_store.max_bytes())
+        with SessionLocal() as session:
+            return import_store.Found(
+                archive_import.preview(session, session.get(User, user_id), plan), plan)
+    except Exception as ex:
+        if isinstance(ex, BadArchive) or archive_import.outage(ex):
+            raise
+        # Only a file could do this, and its page would do it again each time.
+        log.error("import: an archive couldn't be checked (%s)\n%s", type(ex).__name__,
+                  "".join(traceback.format_tb(ex.__traceback__)))
+        raise BadArchive(DAMAGED) from None
     finally:
         _CHECKING.release()
 
@@ -141,18 +182,18 @@ def launch(user_id: str, token: str, choices: archive_import.Choices) -> bool:
         _LIVE.add(user_id)
     try:
         path = import_store.find(user_id, KIND, token)
-        plan = import_store.notes(path) if path is not None else None
-        taken = import_store.take(user_id, KIND, token) if plan is not None else None
+        notes = import_store.notes(path) if path is not None else None
+        taken = import_store.take(user_id, KIND, token) if notes is not None else None
         if taken is None:
             _done_with(user_id)
             return False
         doc = {"token": token, "status": RUNNING, "choices": choices.dump(),
                "started": int(time.time()), "trips_to_do": len(choices.trips | choices.copies), "did": {},
                "people": {}, "trips": [], "failed": [], "notes": [], "totals": {}, "values": [],
-               "from": {k: plan[k] for k in ("username", "exported_at")}}
+               "from": {k: notes[k] for k in ("username", "exported_at")}}
         import_store.hold(token)
         _save(user_id, doc)
-        _EXECUTOR.submit(_execute, user_id, taken, plan, doc)
+        _EXECUTOR.submit(_execute, user_id, taken, doc)
     except BaseException:
         import_store.release(token)
         _done_with(user_id)
@@ -171,8 +212,7 @@ def carry_on(user_id: str) -> bool:
         _LIVE.add(user_id)
     try:
         path = _waiting(user_id, doc["token"])
-        plan = import_store.notes(path) if path is not None else None
-        if plan is None:
+        if path is None or import_store.notes(path) is None:
             _done_with(user_id)
             return False
         taken = path.with_suffix(".taken")
@@ -184,7 +224,7 @@ def carry_on(user_id: str) -> bool:
                                if kind == "in_trips" or k in ("added", "matched", "household", "copied")}
                         for kind, row in doc["did"].items()})
         _save(user_id, doc)
-        _EXECUTOR.submit(_execute, user_id, taken, plan, doc)
+        _EXECUTOR.submit(_execute, user_id, taken, doc)
     except BaseException:
         import_store.release(doc["token"])
         _done_with(user_id)
@@ -202,20 +242,26 @@ def _save(user_id: str, doc: dict) -> None:
 
 
 # --------------------------------------------------------------------------- the worker
-def _execute(user_id: str, taken: Path, plan: dict, doc: dict) -> None:
+def _execute(user_id: str, taken: Path, doc: dict) -> None:
     """The worker body, in its own session. Directly callable in tests."""
+    _TURNS.take()
     try:
-        _run(user_id, taken, plan, doc)
+        _run(user_id, taken, doc)
     finally:
+        _TURNS.give()
         import_store.release(doc["token"])
         _done_with(user_id)
 
 
-def _run(user_id: str, taken: Path, plan: dict, doc: dict) -> None:
+def _run(user_id: str, taken: Path, doc: dict) -> None:
     def step() -> None:
         _save(user_id, doc)
         import_store.touch(taken)        # a restart finds it recent, and can go on
+        _TURNS.pass_on()
     try:
+        plan = import_store.plan(taken)
+        if plan is None:
+            raise BadArchive(DAMAGED)
         with SessionLocal() as session, archive_rows.open_archive(
                 taken, import_store.max_bytes()) as reader:
             archive_import.Import(session, user_id, reader, plan,
@@ -291,6 +337,7 @@ def tally(session: Session, user: User, plan: dict, doc: dict) -> dict:
                 TripExpense.owner_id == user.id):
             totals.setdefault(currency, [Decimal(0), Decimal(0)])[1] += Decimal(amount)
     return {"rows": [list(r) for r in rows if r[1] or r[2]],
+            "leaving": archive_import.leaving(session, plan, here),
             "totals": [[c, str(a), str(b)] for c, (a, b) in sorted(totals.items())],
             "hidden": sum(sum(t["hidden"].values()) for t in trips.values() if t["hidden"]),
             "shared": plan["shared"], "not_read": plan["count"]["not_read"]}

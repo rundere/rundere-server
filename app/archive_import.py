@@ -30,24 +30,29 @@ person's own rows and nowhere else (D-295).
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from app import archive_shapes as shapes
 from app import authn, scope, server_identity, themes
 from app import documents as documents_svc
 from app import places as places_svc
-from app.archive_read import MB, Reader
+from app.archive_read import MB, BadArchive, Reader
 from app.archive_rows import (EXTRACTORS, UUID, Links, TripRows, Unfit, a_day, bad_payload, claims,
                               coordinates, home_rows, iso, journal_text, make, new_id, one_of, place_columns,
-                              profile_row, traveller_values, trip_rows, when)
+                              profile_row, traveller_values, trip_rows, when,
+                              within)
 from app.clock import valid_zone
 from app.models import (AccountEvent, Bag, DiscoveryProfile, Document, HomeProfile, InventoryItem,
                         JournalEntry, Origin, PackingProfile, PackingTemplate, PackingTemplateItem,
@@ -58,8 +63,22 @@ from app.trip_outgoing import day
 from app.trips import proposals, who
 from app.trips.types import TRIP_ACTIVITY_TYPES
 
+log = logging.getLogger("rundere.import")
+
 SECOND = " (second copy)"                # on the name of a trip they asked to have twice
 CHUNK = 500                              # rows in one transaction, outside a trip
+KEEP_DAYS = 30                           # every file in an archive is here for at least this long
+NAMED = 50                               # how many of the files that go soon are named
+
+
+def outage(ex: Exception) -> bool:
+    """Is it the server that failed, and not one row? A full disk or a database that
+    is away stops the import, and Carry on does the rest. Anything else costs the row
+    it was about, or Carry on would stop there each time."""
+    if isinstance(ex, OperationalError):
+        # Postgres' class 54 is a row past one of its limits. It would fail again.
+        return not str(getattr(ex.orig, "sqlstate", None) or "").startswith("54")
+    return isinstance(ex, (OSError, MemoryError, BadArchive, InterfaceError, PoolTimeout))
 
 
 # --------------------------------------------------------------------------- what is here already
@@ -109,6 +128,9 @@ class Here:
             self._was.setdefault((kind, origin), []).append((server, local))
         self._alive = {kind: {i for (i,) in session.query(model.id).filter(owner == user.id)}
                        for kind, (model, owner) in _KINDS.items()}
+        # A file the retention job removed is a name without a file (D-196).
+        self._alive["document"] = {i for (i,) in session.query(Document.id).filter(
+            Document.owner_id == user.id, Document.purged_at.is_(None))}
         self._alive["activity"] = {i for (i,) in session.query(TripActivity.id).join(
             Trip, Trip.id == TripActivity.trip_id).filter(Trip.owner_id == user.id)}
         # An archive from before 5.3 doesn't say which server it is from, but its
@@ -348,12 +370,81 @@ def shown(key: str, value) -> str:
     return value if len(value) <= 120 else value[:119] + "…"
 
 
+def leaving(session: Session, plan: dict, here: Here, *, coming: bool = False) -> dict:
+    """The archive's files that are here and that the retention rule (D-196) removes
+    within KEEP_DAYS, each with its day. With `coming`, also those that the import
+    will bring, on the day it will give them."""
+    def ends(start: str | None, end: str | None):
+        return SimpleNamespace(start_date=start, end_date=end)
+    soon = _today() + timedelta(days=KEEP_DAYS)
+    heads = {t["id"]: t for t in plan["trips"]}
+    local = {i: found for i, _, _, _ in plan["documents"] if (found := here.find("document", i)[0])}
+    ours = {found for i, _, t, _ in plan["documents"] if coming and i not in local
+            and (found := here.find("trip", t)[0] if t else None)}
+
+    def rows(model, ids: set[str]) -> dict:
+        ids = sorted(ids)
+        return {r.id: r for at in range(0, len(ids), CHUNK)
+                for r in session.query(model).filter(model.id.in_(ids[at:at + CHUNK]))}
+    files, trips = rows(Document, set(local.values())), rows(Trip, ours)
+    out = []
+    for i, name, trip_id, uploaded in plan["documents"]:
+        if i in local:
+            doc = files[local[i]]
+            on = documents_svc.removal_date(session, doc)
+            if coming and doc.kept_until is None:
+                on = max(on, soon)
+            name = doc.filename or name
+        elif coming:
+            head = heads.get(trip_id)
+            trip = trips.get(here.find("trip", trip_id)[0]) if trip_id else None
+            if trip is None and head is not None and not head["problem"]:
+                trip = ends(head["start"], head["end"])
+            on = max(documents_svc.keep_until(trip, _uploaded(uploaded)), soon)
+        else:
+            continue
+        if on <= soon:
+            out.append((on.isoformat(), name))
+    out.sort()
+    return {"files": [[name, on] for on, name in out[:NAMED]], "more": max(0, len(out) - NAMED)}
+
+
+def _today() -> date:
+    return datetime.now(timezone.utc).date()             # the retention job's day
+
+
+def _uploaded(text: str | None) -> datetime:
+    """When they got a file, which its keeping time counts from."""
+    try:
+        at = when(text)
+    except Unfit:
+        at = None
+    return at or datetime.now(timezone.utc)
+
+
+def preview(session: Session, user: User, plan: dict) -> dict:
+    """All that the preview's page needs of `plan`, and no more: the page is opened
+    as often as someone likes. What the import does is decided again when it runs."""
+    here, left_out = Here(session, user, plan), Counter()
+    for t in plan["trips"]:
+        left_out.update(t["left_out"])
+    out = offer(session, user, plan, here)
+    for v in out["values"]:
+        v["mine"], v["theirs"] = (shown(v["key"], v[k]) if v[k] else "" for k in ("mine", "theirs"))
+    return {**{k: plan[k] for k in ("username", "exported_at", "shared", "count", "unknown")}, **out,
+            "me": (plan["me"] or {}).get("name") or "", "left_out": left_out,
+            "leaving": leaving(session, plan, here, coming=True)}
+
+
+_ON_PAGE = ("name", "start", "end", "cancelled", "items", "expenses", "problem")
+
+
 def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
     """What the preview shows and asks. The defaults keep what they have."""
     trips = []
     for t in plan["trips"]:
         local, gone = here.find("trip", t["id"])
-        trips.append({**t, "local": local, "gone": gone and local is None,
+        trips.append({**{k: t[k] for k in _ON_PAGE}, "local": local, "gone": gone and local is None,
                       "copied": here.copy("trip", t["id"])})
     ids = [t["local"] for t in trips if t["local"]]
     names = {i: name for at in range(0, len(ids), CHUNK) for i, name in session.query(
@@ -374,7 +465,7 @@ def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
             empty = not a                # never the theme, whose default looks chosen (D-295)
             values.append({"key": key, "label": label, "mine": a, "theirs": b, "has": not empty,
                            "use": empty and not came})
-    people = [{**p, "local": m.local is not None, "known": m.row and m.row.display_name,
+    people = [{**{k: p[k] for k in ("person", "name", "in_household")}, "local": m.local is not None, "known": m.row and m.row.display_name,
                "same": m.sure, "came": m.came, "gone": m.gone, "namesake": m.namesake}
               for p, m in zip(plan["people"], match_people(session, user, plan, here))]
     kinds = {}
@@ -387,10 +478,7 @@ def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
         1 for i, k in zip(plan["ids"]["place"], plan["place_keys"])
         if k in keys or here.find("place", i)[0])
     return {"trips": trips, "values": values, "people": people, "kinds": kinds,
-            "rewritten": len(rewritten(session, plan, here)),
-            "manager": scope.is_household_manager(session, user),
-            "documents": documents_svc.status(session)[1],
-            "room": documents_svc.quota_bytes(user) - documents_svc.used_bytes(session, user)}
+            "rewritten": len(rewritten(session, plan, here))}
 
 
 def _people_of(session: Session, user: User) -> list[TravelerIdentity]:
@@ -496,19 +584,54 @@ class Import:
         self._count(kind, "here" if local else "gone")
         return False
 
+    def _made(self, kind: str, build: Callable[[], object]):
+        """What `build` makes of one row of the file, or None, counted, when that
+        doesn't fit: also for a reason nobody thought of."""
+        try:
+            return build()
+        except Unfit:
+            pass
+        except Exception as ex:
+            self._odd(kind, ex)
+        self._count(kind, "unfit")
+        return None
+
+    @staticmethod
+    def _odd(kind: str, ex: Exception) -> None:
+        """Go on after an error nobody expected, unless the server itself failed."""
+        if isinstance(ex, Stopped) or outage(ex):
+            raise ex
+        log.warning("import: a %s didn't fit (%s)", kind, type(ex).__name__)
+
     def _add_all(self, kind: str, rows: list[tuple[str, list]]) -> None:
-        """(archive id, [the row, and what hangs on it]), a chunk at a time."""
+        """(archive id, [the row, and what hangs on it]), a chunk at a time. Of a
+        chunk the database refuses, one at a time, so that only the bad row stays out."""
         for at in range(0, len(rows), CHUNK):
             some = rows[at:at + CHUNK]
-            self._begin()
+            if not self._add(kind, some):
+                for one in some:
+                    if len(some) == 1 or not self._add(kind, [one]):
+                        self._count(kind, "unfit")
+
+    def _add(self, kind: str, some: list[tuple[str, list]]) -> bool:
+        self._begin()
+        try:
             for _, made in some:
                 self.s.add_all(made)
             pairs = [(origin, made[0].id) for origin, made in some]
             self._remember(kind, pairs)
-            self._commit()
-            for origin, local in pairs:
-                self.here.added(kind, origin, local)
-            self._count(kind, "added", len(some))
+            self.s.commit()
+        except Exception as ex:
+            self.s.rollback()
+            self.s.expunge_all()
+            self._odd(kind, ex)
+            return False
+        self.s.expunge_all()
+        for origin, local in pairs:
+            self.here.added(kind, origin, local)
+        self._count(kind, "added", len(some))
+        self._step()
+        return True
 
     # ------------------------------------------------------------------ the order of it
     def run(self) -> None:
@@ -611,7 +734,9 @@ class Import:
             profiles = [(model, profile_row(model, doc[key], row.id, links))
                         for key, model in (("discovery", DiscoveryProfile),
                                            ("packing", PackingProfile)) if doc[key]]
-        except Unfit:
+        except Exception as ex:
+            if not isinstance(ex, Unfit):
+                self._odd("person", ex)
             self._count("person", "unfit")
             return
         for key, value in values.items():
@@ -638,24 +763,24 @@ class Import:
         def each(kind: str, rows: list[dict], build) -> None:
             made = []
             for row in rows:
-                if not self._wanted(kind, row["id"]):
-                    continue
-                try:
-                    made.append((row["id"], build(row)))
-                except Unfit:
-                    self._count(kind, "unfit")
+                if self._wanted(kind, row["id"]) and (new := self._made(kind, lambda: build(row))):
+                    made.append((row["id"], new))
             self._add_all(kind, made)
+
+        def item(i: dict) -> list:
+            within(i["volume_l"], 0, 50)                 # as app/trips/packing_settings.py
+            within(i["quantity"], 0, 9999)
+            return [make(InventoryItem, **plain(
+                i, "type_key", "label", "category", "tags", "quantity", "must_have", "volume_l",
+                "brand", "notes", "enabled", "kind", "reorder_threshold"),
+                usage_rate=links.loose(i["usage_rate"], {}), reorder_url=links.url(i["reorder_url"]))]
 
         def plain(row: dict, *keys: str) -> dict:
             return {**{k: row[k] for k in keys}, "id": new_id(), "user_id": self.user_id,
                     "created_at": when(row["created_at"]), "updated_at": when(row["updated_at"])}
         each("bag", doc["bags"], lambda b: [make(
             Bag, **plain(b, "label", "kind", "capacity", "enabled"))])
-        each("inventory", doc["inventory"], lambda i: [make(
-            InventoryItem, **plain(i, "type_key", "label", "category", "tags", "quantity",
-                                   "must_have", "volume_l", "brand", "notes", "enabled", "kind",
-                                   "reorder_threshold"),
-            usage_rate=links.loose(i["usage_rate"], dict), reorder_url=links.url(i["reorder_url"]))])
+        each("inventory", doc["inventory"], item)
 
         def template(t: dict) -> list:
             row = make(PackingTemplate, **plain(t, "type_key", "name", "keyword"))
@@ -699,6 +824,8 @@ class Import:
             # error is kept: a database's own words quote the values (§7.7).
             self.s.rollback()
             self.s.expunge_all()
+            if outage(ex):
+                raise
             self._count("trip", "failed")
             self.state["failed"].append({"n": n, "name": head["name"], "why": type(ex).__name__})
             self._step()
@@ -791,10 +918,8 @@ class Import:
             elif not self._wanted("place", p["id"]):
                 pass
             else:
-                try:
-                    row = self._place(p, links)
-                except Unfit:
-                    self._count("place", "unfit")
+                row = self._made("place", lambda: self._place(p, links))
+                if row is None:
                     continue
                 keys[row.place_key], local = row.id, row.id
                 rows.append((p["id"], [row]))
@@ -807,22 +932,21 @@ class Import:
         self._filings(filings)
         lists = []
         for lst in doc["lists"]:
-            if not self._wanted("list", lst["id"]):
-                continue
-            try:
-                row = make(PlaceList, id=new_id(), owner_id=self.user_id, name=lst["name"],
-                           emoji=lst["emoji"], description=lst["description"],
-                           position=lst["position"], source=lst["source"],
-                           created_at=when(lst["created_at"]), updated_at=when(lst["updated_at"]))
-                members = {self.maps.get("place", m["place_id"]): m for m in lst["places"]}
-                members.pop(None, None)
-                lists.append((lst["id"], [row, *(make(
-                    PlaceListMember, id=new_id(), owner_id=self.user_id, list_id=row.id, place_id=pid,
-                    position=m["position"], added_at=when(m["added_at"]))
-                    for pid, m in members.items())]))
-            except Unfit:
-                self._count("list", "unfit")
+            if self._wanted("list", lst["id"]) and (
+                    made := self._made("list", lambda: self._list(lst))):
+                lists.append((lst["id"], made))
         self._add_all("list", lists)
+
+    def _list(self, lst: dict) -> list:
+        row = make(PlaceList, id=new_id(), owner_id=self.user_id, name=lst["name"],
+                   emoji=lst["emoji"], description=lst["description"],
+                   position=lst["position"], source=lst["source"],
+                   created_at=when(lst["created_at"]), updated_at=when(lst["updated_at"]))
+        members = {self.maps.get("place", m["place_id"]): m for m in lst["places"]}
+        members.pop(None, None)
+        return [row, *(make(
+            PlaceListMember, id=new_id(), owner_id=self.user_id, list_id=row.id, place_id=pid,
+            position=m["position"], added_at=when(m["added_at"])) for pid, m in members.items())]
 
     def _place(self, p: dict, links: Links) -> SavedPlace:
         if not p["place_key"] or not p["name"].strip():
@@ -852,18 +976,22 @@ class Import:
                 SavedPlaceFiling.place_id.in_([p for p, _ in some])).all())
             for place, f in some:
                 trip = self._trip_of(f["trip_id"])
-                if trip not in self.new_trips or (place, trip) in there:
+                if (trip not in self.new_trips or (place, trip) in there
+                        or not self.here.alive("place", place)):
                     continue
-                there.add((place, trip))
-                self.s.add(make(SavedPlaceFiling, id=new_id(), owner_id=self.user_id, place_id=place,
-                                trip_id=trip, activity_id=self.maps.get("activity", f["activity_id"]),
-                                created_at=when(f["filed_at"])))
+                row = self._made("filing", lambda: make(
+                    SavedPlaceFiling, id=new_id(), owner_id=self.user_id, place_id=place,
+                    trip_id=trip, activity_id=self.maps.get("activity", f["activity_id"]),
+                    created_at=when(f["filed_at"])))
+                if row is not None:
+                    there.add((place, trip))
+                    self.s.add(row)
             self._commit()
 
     # ------------------------------------------------------------------ journal
     def _attach(self, model, kind: str, rows: list[dict]) -> None:
         """What came over earlier without its trip, now that this run made the
-        trip. Only an empty link is filled in."""
+        trip. Only an empty link is filled in, and a file never goes sooner for it."""
         late = [(local, trip) for r in rows if r["trip_id"]
                 and (trip := self._trip_of(r["trip_id"])) in self.new_trips
                 and (local := self.maps.get(kind, r["id"]))]
@@ -871,8 +999,12 @@ class Import:
             self._begin()
             for local, trip in late[at:at + CHUNK]:
                 row = self.s.get(model, local)
-                if row is not None and row.owner_id == self.user_id and row.trip_id is None:
-                    row.trip_id = trip
+                if row is None or row.owner_id != self.user_id or row.trip_id is not None:
+                    continue
+                day_before = documents_svc.removal_date(self.s, row) if model is Document else None
+                row.trip_id = trip
+                if day_before and documents_svc.removal_date(self.s, row) < day_before:
+                    row.kept_until = day_before
             self._commit()
 
     def _journal(self) -> None:
@@ -884,18 +1016,8 @@ class Import:
         for e in entries:
             if e["id"] not in again and not self._wanted("journal", e["id"]):
                 continue
-            try:
-                entry_date = a_day(e["entry_date"])
-                if entry_date is None:
-                    raise Unfit("It has a date Run·dere can't use")
-                row = make(JournalEntry, id=new_id(), owner_id=self.user_id, entry_date=entry_date,
-                           captured_at=when(e["captured_at"]), captured_tz=valid_zone(e["captured_tz"]),
-                           trip_id=self._trip_of(e["trip_id"]), body=e["body"],
-                           values=links.loose(e["values"], dict), source=e["source"],
-                           created_at=when(e["created_at"]), updated_at=when(e["updated_at"]),
-                           **place_columns(e["place"]))
-            except Unfit:
-                self._count("journal", "unfit")
+            row = self._made("journal", lambda: self._entry(e, links))
+            if row is None:
                 continue
             if e["trip_id"] and row.trip_id is None:
                 self._count("journal", "loose")
@@ -913,6 +1035,17 @@ class Import:
         self._add_all("journal", rows)
         self._add_all("journal" + _COPY, second)
 
+    def _entry(self, e: dict, links: Links) -> JournalEntry:
+        entry_date = a_day(e["entry_date"])
+        if entry_date is None:
+            raise Unfit("It has a date Run·dere can't use")
+        return make(JournalEntry, id=new_id(), owner_id=self.user_id, entry_date=entry_date,
+                    captured_at=when(e["captured_at"]), captured_tz=valid_zone(e["captured_tz"]),
+                    trip_id=self._trip_of(e["trip_id"]), body=e["body"],
+                    values=links.loose(e["values"], shapes.JOURNAL_VALUES), source=e["source"],
+                    created_at=when(e["created_at"]), updated_at=when(e["updated_at"]),
+                    **place_columns(e["place"]))
+
     # ------------------------------------------------------------------ captures
     def _captures(self) -> None:
         """Back in review, and nowhere near a write: not pending, which the next
@@ -927,39 +1060,38 @@ class Import:
         for c in doc:
             if not self._wanted("capture", c["id"]):
                 continue
-            payload = links.loose(c["payload"], dict)
-            if bad_payload(payload):
-                self._count("capture", "unfit")
-                continue
-            group = c["group"] and groups.setdefault(c["group"], new_id())
-            given = {k: day(v) for k, v in c["given"].items() if v and day(v)}
-            confidence = c["confidence"]
-            try:
-                row = make(
-                    TravelItem, id=new_id(), owner_id=self.user_id, item_type=payload["item_type"],
-                    schema_version="1.5.0", booking_group_id=group,
-                    segment_index=c["segment_index"], segment_count=c["segment_count"],
-                    trip_id=self._trip_of(c["trip_id"]),
-                    source={"type": c["source"]["type"], "ref": "archive", "thread_ref": None,
-                            "received_at": iso(c["source"]["received_at"]) or now,
-                            "document_timestamp": iso(c["source"]["document_timestamp"]),
-                            "api_key_id": None, "capture_context": given or None},
-                    extraction={"extractor": one_of(c["extractor"], EXTRACTORS, "manual"),
-                                "model": None, "prompt_version": None, "ran_at": now,
-                                "confidence": confidence if confidence is not None
-                                and 0 <= confidence <= 1 else 0.5, "payload": payload},
-                    status={"extract": "ok", "resolve": "needs_review", "airtrail": "pending",
-                            "adventurelog": {}},
-                    revision={"field_locks": [f for f in c["locked_fields"][:200]
-                                              if f.startswith("/") and len(f) <= 200]},
-                    review={"required": True, "reasons": ["from_archive", *(
-                        r for r in _ABOUT_THE_TEXT if r in c["reasons"])]},
-                    created_at=when(c["created_at"]), updated_at=when(c["updated_at"]))
-            except Unfit:
-                self._count("capture", "unfit")
-                continue
-            rows.append((c["id"], [row]))
+            row = self._made("capture", lambda: self._capture(c, links, groups, now))
+            if row is not None:
+                rows.append((c["id"], [row]))
         self._add_all("capture", rows)
+
+    def _capture(self, c: dict, links: Links, groups: dict, now: str) -> TravelItem:
+        payload = links.loose(c["payload"], {})
+        if bad_payload(payload):
+            raise Unfit("It isn't in the form Run·dere uses")
+        given = {k: day(v) for k, v in c["given"].items() if v and day(v)}
+        confidence = c["confidence"]
+        return make(
+            TravelItem, id=new_id(), owner_id=self.user_id, item_type=payload["item_type"],
+            schema_version="1.5.0",
+            booking_group_id=c["group"] and groups.setdefault(c["group"], new_id()),
+            segment_index=c["segment_index"], segment_count=c["segment_count"],
+            trip_id=self._trip_of(c["trip_id"]),
+            source={"type": c["source"]["type"], "ref": "archive", "thread_ref": None,
+                    "received_at": iso(c["source"]["received_at"]) or now,
+                    "document_timestamp": iso(c["source"]["document_timestamp"]),
+                    "api_key_id": None, "capture_context": given or None},
+            extraction={"extractor": one_of(c["extractor"], EXTRACTORS, "manual"),
+                        "model": None, "prompt_version": None, "ran_at": now,
+                        "confidence": confidence if confidence is not None
+                        and 0 <= confidence <= 1 else 0.5, "payload": payload},
+            status={"extract": "ok", "resolve": "needs_review", "airtrail": "pending",
+                    "adventurelog": {}},
+            revision={"field_locks": [f for f in c["locked_fields"][:200]
+                                      if f.startswith("/") and len(f) <= 200]},
+            review={"required": True, "reasons": ["from_archive", *(
+                r for r in _ABOUT_THE_TEXT if r in c["reasons"])]},
+            created_at=when(c["created_at"]), updated_at=when(c["updated_at"]))
 
     # ------------------------------------------------------------------ documents
     def _documents(self) -> None:
@@ -968,6 +1100,7 @@ class Import:
         files only, so nobody learns that someone else has the same one."""
         doc = self.r.json("documents/index.json", "documents")["documents"]
         self._attach(Document, "document", doc)
+        self._stay(doc)
         self._begin()
         off = documents_svc.status(self.s)[1]
         self.s.commit()
@@ -987,20 +1120,17 @@ class Import:
             data = b"".join(self.r.chunks(d["path"]))
             # The name goes into the scanner's request as well as our own headers.
             name = "".join(ch for ch in d["filename"] or "" if ch.isprintable() and ch not in '"\\')
-            # Not holding their row: a scan can take a minute.
-            user = self.s.get(User, self.user_id, populate_existing=True)
-            if user is None or authn.deletion_pending(user):
-                self.s.rollback()
-                raise Stopped
+            # Not holding their row: a scan can take a minute. After it the account is
+            # looked at again, and held until its file and its row are both there.
+            user = self._begin()
+            self.s.commit()
             try:
                 row, created = documents_svc.save(self.s, user, data, name, source="import",
-                                                  trip_id=self._trip_of(d["trip_id"]))
+                                                  trip_id=self._trip_of(d["trip_id"]),
+                                                  scanned=self._begin)
                 if created:
-                    # When they got it, which its keeping time counts from.
-                    try:
-                        row.created_at = when(d["uploaded_at"]) or row.created_at
-                    except Unfit:
-                        pass
+                    row.created_at = _uploaded(d["uploaded_at"])
+                self._least(row)
                 self._remember("document", [(d["id"], row.id)])
                 local = row.id
                 self._commit()
@@ -1009,10 +1139,34 @@ class Import:
             except documents_svc.Refused:
                 self.s.rollback()
                 self._count("document", "refused")
+                self._step()
             except documents_svc.Unavailable:            # no scanner, no files
                 self.s.rollback()
                 off = "stopped"
                 self._count("document", "skipped")
+            except Exception as ex:
+                self.s.rollback()
+                self.s.expunge_all()
+                self._odd("document", ex)
+                self._count("document", "refused")
+                self._step()
+
+    def _least(self, row: Document) -> None:
+        """At least KEEP_DAYS here, once: someone who sees their files here and deletes
+        the old account still has time to download one that is due (SPEC-13 §7.4)."""
+        soon = _today() + timedelta(days=KEEP_DAYS)
+        if row.kept_until is None and documents_svc.removal_date(self.s, row) < soon:
+            row.kept_until = soon
+
+    def _stay(self, doc: list[dict]) -> None:
+        """The same for the archive's files that are here already."""
+        ids = [local for d in doc if d["path"] and (local := self.maps.get("document", d["id"]))]
+        for at in range(0, len(ids), CHUNK):
+            self._begin()
+            for row in self.s.query(Document).filter(Document.id.in_(ids[at:at + CHUNK]),
+                                                     Document.owner_id == self.user_id):
+                self._least(row)
+            self._commit()
 
     # ------------------------------------------------------------------ their own values
     def _profile(self) -> None:
@@ -1046,8 +1200,11 @@ class Import:
                 self.s.add(row)
                 if key == "discovery":
                     who.profile_saved(self.s, me.id, user.id)
-        except Unfit:
+            self.s.flush()
+        except Exception as ex:
             self.s.rollback()
+            if not isinstance(ex, Unfit):
+                self._odd("profile", ex)
             self.state["notes"].append("Your own details in the archive weren't in the form Run·dere "
                                        "uses, so yours stay as they are.")
             user, want = self._begin(), set()
