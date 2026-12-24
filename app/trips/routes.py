@@ -1002,8 +1002,8 @@ def timeline_pdf(trip_id: str, request: Request, download: bool = False,
         return pdf.pdf_response(session, trip, download=download,
                                 sections=pdf.sections_from_query(request.query_params),
                                 user=scope.user_of(request))
-    except pdf.Busy as why:
-        return HTMLResponse(f"<p class='bp-empty'>{why}</p>", status_code=503,
+    except pdf.Busy:
+        return HTMLResponse(f"<p class='bp-empty'>{pdf.BUSY}</p>", status_code=503,
                             headers={"Retry-After": str(pdf.RETRY_SECONDS)})
 
 
