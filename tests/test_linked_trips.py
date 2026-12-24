@@ -1363,12 +1363,13 @@ def test_too_slow_before_there_is_a_connection(me, host, monkeypatch):
         assert _refresh(trip_id) == "failed" and time.monotonic() - began < 4
     assert _link(trip_id).last_error == "timeout"
 
-    tried = []
+    tried, here = [], threading.get_ident()
 
     class Dead(socket.socket):
         def connect(self, address):
-            tried.append(self.gettimeout())
-            time.sleep(min(self.gettimeout(), 0.4))
+            if threading.get_ident() == here:        # not the health monitor's, say
+                tried.append(self.gettimeout())
+                time.sleep(min(self.gettimeout(), 0.4))
             raise TimeoutError("nobody there")
     where = real(*host.name.split(":"), type=socket.SOCK_STREAM)
     with monkeypatch.context() as mp:
