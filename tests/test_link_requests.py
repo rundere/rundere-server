@@ -121,8 +121,12 @@ if DEPS:
         # admins are told, by username only: never the traveller's name (D-197)
         assert [a[0] for a in sent["alert"]] == ["accounts"]
         assert "lr-robin" in sent["alert"][0][2] and "Robin Example" not in sent["alert"][0][2]
-        assert [e[0] for e in sent["email"]] == ["admin@example.test"]
-        assert "Robin Example" not in sent["email"][0][2]
+        # every admin, other files' leftovers included
+        assert "admin@example.test" in [e[0] for e in sent["email"]]
+        with SessionLocal() as s:
+            admins = {u.email for u in s.query(User).filter_by(is_admin=True)}
+        assert {e[0] for e in sent["email"]} <= admins
+        assert not any("Robin Example" in e[2] for e in sent["email"])
         # asking again for the same traveller doesn't alert again
         client.post("/account/traveller/request", headers=_h(me),
                     data={"name": "Lr Robin Example", "next": "/"})
