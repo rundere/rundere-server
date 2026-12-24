@@ -19,7 +19,7 @@ import os
 import time
 import urllib.request
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -215,7 +215,15 @@ def tile(z: int, x: int, y: int) -> bytes | None:
     return _tile(template, z, x, y)
 
 
-def _paint_tiles(img, canvas: _Canvas, template: str) -> bool:
+class TileTime:
+    """The seconds that everything drawn for one request may spend waiting for
+    tiles. When they run out, the rest is drawn on the plain background."""
+
+    def __init__(self, seconds: float = 20.0):
+        self.left = seconds
+
+
+def _paint_tiles(img, canvas: _Canvas, template: str, time_left: TileTime) -> bool:
     """Paste the tiles covering the canvas; False if any is missing."""
     from PIL import Image
     z, n, t = canvas.zoom, 2 ** canvas.zoom, TILE * canvas.k   # t: tile size on the image (1x)
@@ -226,8 +234,19 @@ def _paint_tiles(img, canvas: _Canvas, template: str) -> bool:
             if 0 <= ty < n]
     if len(jobs) > 80:                          # a sanity cap per image
         return False
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        blobs = list(pool.map(lambda t: _tile(template, z, t[0] % n, t[1]), jobs))
+    if time_left.left <= 0:
+        return False
+    began = time.monotonic()
+    pool = ThreadPoolExecutor(max_workers=6)
+    asked = [pool.submit(_tile, template, z, tx % n, ty) for tx, ty in jobs]
+    late = wait(asked, timeout=time_left.left).not_done
+    # Not waited for: a request already under way ends by its own timeout.
+    pool.shutdown(wait=False, cancel_futures=True)
+    time_left.left -= time.monotonic() - began
+    if late:
+        time_left.left = 0
+        return False
+    blobs = [f.result() for f in asked]
     ok = True
     size = int(math.ceil(t * SCALE)) + 1                  # +1 hides seams
     for (tx, ty), blob in zip(jobs, blobs):
@@ -359,9 +378,10 @@ def _cluster(markers: list[Marker], canvas: _Canvas) -> list[Marker]:
     return [o[2] for o in out]
 
 
-def render_map(markers: list[Marker], lines: list[Line], *, width: int, height: int
-               ) -> MapImage | None:
-    """A PNG/JPEG map of the given markers and lines, framed to fit them all."""
+def render_map(markers: list[Marker], lines: list[Line], *, width: int, height: int,
+               tiles: TileTime | None = None) -> MapImage | None:
+    """A PNG/JPEG map of the given markers and lines, framed to fit them all.
+    Maps for one document share one `tiles`."""
     from app.config import settings
     coords = [(m.lat, m.lon) for m in markers] + [p for ln in lines for p in ln.points]
     if not coords:
@@ -372,7 +392,8 @@ def render_map(markers: list[Marker], lines: list[Line], *, width: int, height: 
         img = Image.new("RGB", (width * SCALE, height * SCALE), (238, 241, 244))
         draw = ImageDraw.Draw(img)
         template = (settings.map_tile_url or "").strip()
-        canvas.tiles_ok = bool(template) and _paint_tiles(img, canvas, template)
+        canvas.tiles_ok = bool(template) and _paint_tiles(
+            img, canvas, template, tiles or TileTime())
         if not canvas.tiles_ok:
             _schematic(draw, canvas)
         for ln in lines:
@@ -397,7 +418,7 @@ def render_map(markers: list[Marker], lines: list[Line], *, width: int, height: 
             img.save(buf, "JPEG", quality=85, optimize=True)
             mime = "image/jpeg"
         else:
-            img.save(buf, "PNG", optimize=True)
+            img.save(buf, "PNG")
             mime = "image/png"
         return MapImage(buf.getvalue(), mime, width, height,
                         attribution if canvas.tiles_ok else "")

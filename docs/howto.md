@@ -141,6 +141,20 @@ Every trip has a day-by-day timeline of activities (flights, lodging, drives,
 notes, and more). Captured items linked to the trip appear automatically;
 anything else you add by hand from the trip page.
 
+### Send someone a trip, or import one
+
+**Trip file** on a trip you own downloads a copy for someone who has their own
+Run·dere. It holds the timeline, places, dates and everyone's names. Tick
+**Notes** or **Booking references** to add those. It never holds costs, files,
+Discover, packing, comments or proposed times. Once it's sent, you can't change
+it or take it back.
+
+To bring one in, open **Trips → Import a trip file** and choose the .zip as you
+received it (if your computer unpacked it, download it again). Run·dere asks for
+your password, then shows what is in the file before adding anything. Say which
+name is you, if any. The others are added to your people without a login. The
+trip is yours from then on, and importing the same file again adds nothing.
+
 ### Who's traveling
 
 Add companions from your saved Travellers, or quick-add a generic guest by

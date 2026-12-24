@@ -49,7 +49,9 @@ _CLOSED_PREFIX = ("/oauth/", "/oidc/", "/.well-known/oauth", "/ingest", "/reset/
                   # SPEC-17 §6: nor a second step; it holds nothing real.
                   "/second-step", "/account/second-step",
                   # D-242: nor account deletion.
-                  "/account/delete")
+                  "/account/delete",
+                  # D-276: nor importing a trip file (making one is refused as a write).
+                  "/trips/import")
 _READ_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
