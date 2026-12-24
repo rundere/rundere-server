@@ -100,8 +100,13 @@ def refresh(trip_id: str, request: Request, again: bool = Form(False)) -> Respon
         page, link = f"/trips/{trip.id}", linked_trips.of(session, trip)
         ask = link is not None and (again or linked_trips.stale(link))
         link_id = link.id if link is not None else None
-    came = linked_trips.refresh(db.SessionLocal, link_id, again=again) if ask else "same"
-    if request.headers.get("hx-request") is None:
+    form = request.headers.get("hx-request") is None
+    try:
+        came = (linked_trips.refresh_for(db.SessionLocal, scope.user_of(request).id, link_id,
+                                         again=again) if ask else "same")
+    except linked_trips.Refused as why:
+        return _page(request, 429, error=str(why)) if form else Response(status_code=204)
+    if form:
         return RedirectResponse("/trips" if came == "ended" else page,
                                 status_code=303)
     if came == "ended":

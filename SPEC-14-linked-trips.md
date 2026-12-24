@@ -398,7 +398,10 @@ refusal.
 - If the host's `server_id` changes, refreshing stops until the person confirms.
 - `404`, `413`, `429`, any `5xx` and no answer keep the copy: 15 minutes, 1 hour, 6 hours,
   then once a day, and never sooner than `Retry-After` says (a day at most).
-- No database transaction is open while a host is asked, and at most 6 are asked at once.
+- No database transaction is open while a host is asked, and at most 6 are asked at once,
+  2 of them for one person.
+- What a person sets off (looking at an invitation, joining, **Try again**, opening an old
+  copy) is limited to 20 in 10 minutes together.
 - With joining turned off, copies stay as they are, say so, and can still be left.
 - Leaving deletes the copy at once and then tells the host, once. A host that can't be
   reached isn't asked again: its owner sees the link until they remove it.

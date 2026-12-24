@@ -388,7 +388,7 @@ def test_an_invitation_that_is_no_good(me, host):
 def test_guesses_are_limited(me, host):
     host.answers["POST", "/link/v1/preview"] = 404
     said = [me.post("/trips/join/preview", invitation=host.invitation()).text for _ in range(22)]
-    assert "tried a lot" not in said[19] and "tried a lot" in said[20]
+    assert "asked other servers a lot" not in said[19] and "asked other servers a lot" in said[20]
     assert host.count("POST", "/link/v1/preview") == 20
 
 
@@ -677,6 +677,62 @@ def test_the_host_does_not_know_the_link(me, host):
     assert _join(me, host, "e" * 43) == trip_id
     assert {a.id for a in _items(trip_id).values()} == ids and len(_links(me)) == 1
     assert _link(trip_id).state == "ok"
+
+
+def test_trying_again_is_counted_and_logged_once(me, host):
+    trip_id = _join(me, host)                                 # the first of twenty
+    host.answers["GET", "/link/v1/trip"] = 401
+    before, path = host.count("GET"), f"/trips/{trip_id}/linked/refresh"
+    came = [me.post(path, again="true") for _ in range(22)]
+    assert [r.status_code for r in came].count(303) == 19 == host.count("GET") - before
+    assert came[-1].status_code == 429 and "asked other servers a lot" in came[-1].text
+    assert me.post(path, again="true", headers={"hx-request": "true"}).status_code == 204
+    # Opening an old copy is one more, on a page and by an app.
+    _set(trip_id, state="ok", tried_at=None)
+    assert me.post(path, headers={"hx-request": "true"}).status_code == 204
+    assert me.get(f"/api/v1/trips/{trip_id}").status_code == 200
+    assert host.count("GET") - before == 19
+    with SessionLocal() as s:
+        assert s.query(m.AccountEvent).filter_by(user_id=me.id, action="link_refused").count() == 1
+
+
+def test_one_person_asks_two_things_at_once(me, host):
+    trips = []
+    for c in "hijkl":                                         # each a trip of its own
+        host.doc["trip"]["ref"] = str(uuid.uuid4())
+        host.doc["people"] = [{"ref": uuid.uuid4().hex, "name": "Ana Example", "is_you": False}]
+        host.doc["timeline"] = [_item(uuid.uuid4().hex)]
+        trips.append(_join(me, host, c * 43))
+    now, most, lock = [0], [0], threading.Lock()
+
+    def slow(h):
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        time.sleep(0.4)
+        with lock:
+            now[0] -= 1
+        host.answer(h)
+    host.answers["GET", "/link/v1/trip"] = host.answers["POST", "/link/v1/preview"] = slow
+    came, gate = [], threading.Barrier(8)
+
+    def run(ask):
+        gate.wait()
+        came.append(ask())
+    asks = [lambda t=t: _refresh(t) for t in trips] + [
+        lambda: me.post("/trips/join/preview", invitation=host.invitation("n" * 43)).status_code
+        for _ in range(3)]
+    threads = [threading.Thread(target=run, args=(a,)) for a in asks]
+    [t.start() for t in threads]
+    [t.join(60) for t in threads]
+    assert len(came) == 8 and most[0] == 2, came
+    assert all(_link(t).claim is None and _link(t).state == "ok" for t in trips)
+    assert not linked_trips._asking
+    # A new invitation that found no place is as good as before.
+    with linked_trips._turn(me.id), linked_trips._turn(me.id):
+        r = me.post("/trips/join", invitation=host.invitation("z" * 43))
+        assert r.status_code == 400 and "waiting for another server" in r.text
+    assert len(_links(me)) == 5
 
 
 def test_another_server_at_the_same_address(me, host):

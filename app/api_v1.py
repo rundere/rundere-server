@@ -1144,7 +1144,7 @@ def api_trip_snapshot(trip_id: str, include_cancelled: bool = False,
     link = linked_trips.of(session, trip)
     if linked_trips.stale(link):
         # SPEC-14 §6.3: answered from the copy at once; the next call has the news.
-        linked_trips.refresh_soon(SessionLocal, link.id)
+        linked_trips.refresh_soon(SessionLocal, link.id, link.user_id)
     return _snapshot(session, trip, user, include_cancelled)
 
 
