@@ -135,6 +135,20 @@ port. The host must be reachable from it.
     20 to an address they typed (looking at an invitation, joining), and 60 for trips they
     already joined (opening one, **Try again**). The two are counted apart, so an app that
     opens trips can't block **Join**.
+- **D-296 — A traveller changes the timeline of a linked trip through its host, one item at a
+  time** (§9). Settled while building it.
+  - **The host decides, and nothing is queued.** The copy changes only after the host has
+    said yes, so the two can't drift apart.
+  - **Not through a link:** deleting an item, locking everything at once, undoing a lock,
+    the trip's name, dates and notes, sharing and the roster.
+  - **A change names the version it changes.** A stale one changes nothing, and the person
+    sees both.
+  - **`can_edit` stays false on a linked trip,** because today's apps read it as "may change
+    the trip". The new `can_edit_items` says that items can be changed.
+  - **The host asks no other service because of a change.** A place is looked up on the
+    guest's server.
+  - **Only the owner is shown that somebody is on another server.** Editors see who changed
+    an item, and an assistant that somebody else wrote some of it.
 
 ## 3. Invitations
 
