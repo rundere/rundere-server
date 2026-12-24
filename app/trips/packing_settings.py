@@ -27,7 +27,9 @@ from sqlalchemy.orm import Session
 
 from app import scope
 from app.db import get_session
-from app.models import Bag, InventoryItem, PackingProfile, PackingTemplate, PackingTemplateItem
+from app.models import (Bag, InventoryItem, PackingProfile, PackingTemplate,
+                        PackingTemplateItem, TravelerIdentity)
+from app.trips import who
 from app.trips.routes import PACK_CAT_LABELS, PACK_CAT_ORDER, _profile_row, templates
 from planning import bags as bagfit
 from planning import catalog, inventory
@@ -144,12 +146,13 @@ def _profile_ctx(request: Request, session: Session, **extra) -> dict:
     from app.acting import acting_for
     acting = acting_for(session, request)
     tid = acting.traveler.id if acting.traveler else None
-    row = _profile_row(session, tid, owner=acting.owner_mode)
+    row = _profile_row(session, tid, owner=acting.owner_mode, account=acting.account)
     values = (row.values if row else None) or {}
     user, _ = _owner(request)
     ctx = {
         "request": request, "acting": acting, "base": BASE,
         "no_traveller": tid is None and not acting.owner_mode,
+        "anothers": who.notice(acting.traveler, acting.account, "packing"),
         "questions": _questionnaire_view(values.get("questionnaire") or {}),
         "taken": bool(values.get("questionnaire_saved_at")),
         "prefs": [{"key": k, "label": label,
@@ -199,7 +202,7 @@ async def save_packing_profile(request: Request, session: Session = Depends(get_
     _, uid = _owner(request)
     # The inventory is the account's (§6.6): acting for someone never seeds it.
     added, bags_added = save_questionnaire(
-        session, traveler_id, answers, prefs, owner=acting.owner_mode,
+        session, traveler_id, answers, prefs, owner=acting.owner_mode, account=acting.account,
         seed=not acting.is_other, user_id=uid)
     session.commit()
     if added or bags_added:
@@ -243,22 +246,26 @@ def preference_values(raw: dict) -> dict:
 
 
 def save_questionnaire(session: Session, traveler_id: int | None, answers: dict,
-                       prefs: dict, *, owner: bool = False, seed: bool = True,
+                       prefs: dict, *, account, owner: bool = False, seed: bool = True,
                        user_id: str | None = None) -> tuple[int, int]:
     """Save the answers and preferences onto ONE person's packing profile, then
     (with `seed`) add to `user_id`'s inventory and bags from them (SPEC-5 §6.3),
     add-only, so re-saving is safe. The caller has already decided whose it
     is (the web from `acting_for`, the API the signed-in user only, D-211).
-    Returns (inventory items added, bags added). Doesn't commit."""
+    `account` is whose words these are: the signed-in person's id for their own,
+    None for anyone entering it for someone else (D-294). Returns (inventory items added, bags added). Doesn't commit."""
     values = {"questionnaire": answers,
               "questionnaire_saved_at": datetime.now(timezone.utc).isoformat(), **prefs}
-    own = _profile_row(session, traveler_id, owner=owner)
+    _start_over(session, traveler_id, account)
+    own = _profile_row(session, traveler_id, owner=owner, account=account)
     if own is None:
         session.add(PackingProfile(values=values, traveler_id=traveler_id))
     else:
         own.traveler_id = traveler_id   # claims a pre-4.1 unassigned row for self
         # The 4.x keys are dropped, not migrated: everyone answers again (P4).
         own.values = values
+    who.profile_saved(session, traveler_id, None if account is who.ANYONE else account,
+                      "packing")
     if not seed:
         return 0, 0
     added = inventory.seed_inventory(session, user_id, answers, catalog.items(session))
@@ -268,29 +275,39 @@ def save_questionnaire(session: Session, traveler_id: int | None, answers: dict,
     return added, inventory.seed_bags(session, user_id, answers["bags"])
 
 
-def save_preferences(session: Session, traveler_id: int, prefs: dict) -> None:
+def _start_over(session: Session, traveler_id: int | None, account) -> None:
+    ident = session.get(TravelerIdentity, traveler_id) if traveler_id is not None else None
+    who.start_over(session, ident, account, "packing")
+
+
+def save_preferences(session: Session, traveler_id: int, prefs: dict, *, account) -> None:
     """Change only the packing preferences (the API's PATCH, YONDER-408): the
     questionnaire, its date and the inventory are left as they are. Doesn't
-    commit."""
-    own = _profile_row(session, traveler_id)
+    commit. Over another account's profile it starts a blank one (D-294)."""
+    _start_over(session, traveler_id, account)
+    own = _profile_row(session, traveler_id, account=account)
     if own is None:
         session.add(PackingProfile(values=dict(prefs), traveler_id=traveler_id))
     else:
         own.traveler_id = traveler_id
         own.values = {**(own.values or {}), **prefs}
+    who.profile_saved(session, traveler_id, account, "packing")
 
 
 def packing_editor(session: Session, traveler_id: int, user, *, own: bool = True) -> dict:
     """ONE person's packing profile for the apps (YONDER-408): the stored
     answers and preferences as keys, every choice the form offers, and the
     counts the web page shows. `own` False: a person without a login, who has no
-    account to hold an inventory, so nothing to count (§6.6)."""
-    row = _profile_row(session, traveler_id)
+    account to hold an inventory, so nothing to count (§6.6). `notice` says why it
+    is empty when another account kept the saved one (D-294)."""
+    account = user.id if own else None
+    row = _profile_row(session, traveler_id, account=account)
     values = (row.values if row else None) or {}
     saved = values.get("questionnaire") or {}
     return {
         "answered": bool(values.get("questionnaire_saved_at")),
         "saved_at": values.get("questionnaire_saved_at"),
+        "notice": who.notice(session.get(TravelerIdentity, traveler_id), account, "packing"),
         "questionnaire": {
             "style": saved.get("style"), "footwear": saved.get("footwear"),
             **{k: list(saved.get(k) or []) for k in ("clothing", "care", "tech", "gear")},
@@ -376,7 +393,7 @@ def _taken(request: Request, session: Session) -> bool:
     from app.acting import acting_for
     acting = acting_for(session, request)
     tid = acting.traveler.id if acting.traveler and not acting.is_other else None
-    row = _profile_row(session, tid, owner=acting.owner_mode)
+    row = _profile_row(session, tid, owner=acting.owner_mode, account=acting.account)
     return bool(row and (row.values or {}).get("questionnaire_saved_at"))
 
 

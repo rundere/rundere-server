@@ -20,6 +20,8 @@
 </div>
 {% else %}
 
+{% include "_kept_by_another.html" %}
+
 {% if saved %}
 <div class="card blueprint yn-note-card yn-todo yn-profile-saved">
   <div class="bp-group-label">Saved ✓</div>
@@ -42,18 +44,18 @@
       <select id="tp-nat" class="input" name="nationality">
         <option value="">— not set —</option>
         {% set known = countries | map(attribute=0) | list %}
-        {% if trav.nationality and trav.nationality not in known %}
-        <option value="{{ trav.nationality }}" selected>{{ trav.nationality }}</option>
+        {% if details.nationality and details.nationality not in known %}
+        <option value="{{ details.nationality }}" selected>{{ details.nationality }}</option>
         {% endif %}
         {% for code, name in countries %}
-        <option value="{{ code }}" {% if trav.nationality == code %}selected{% endif %}>{{ name }}</option>
+        <option value="{{ code }}" {% if details.nationality == code %}selected{% endif %}>{{ name }}</option>
         {% endfor %}
       </select></div>
     <div class="field"><label for="tp-cur">Base currency <span class="yn-help">— for rates and the calculator</span></label>
       <select id="tp-cur" class="input" name="base_currency">
         <option value="">— deployment default —</option>
         {% for code, label in currencies %}
-        <option value="{{ code }}" {% if trav.base_currency == code %}selected{% endif %}>{{ label }}</option>
+        <option value="{{ code }}" {% if details.base_currency == code %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select></div>
   </div>
@@ -63,7 +65,7 @@
       <select id="tp-tz" class="input" name="timezone">
         <option value="">— the server's clock —</option>
         {% for z, label in zones %}
-        <option value="{{ z }}" {% if trav.timezone == z %}selected{% endif %}>{{ label }}</option>
+        <option value="{{ z }}" {% if details.timezone == z %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
       <button type="button" class="btn btn-ghost bp-sm" id="tp-tz-detect" hidden>Use this device's</button>
@@ -74,11 +76,11 @@
 
   <div class="field"><label for="tp-alias">Name-on-ticket aliases <span class="yn-help">— one per line; matches flights printed under name variants</span></label>
     <textarea id="tp-alias" class="input" name="aliases" rows="3"
-              placeholder="e.g. NAKAMURA/KENJI MR">{{ (trav.aliases or []) | join('\n') }}</textarea></div>
+              placeholder="e.g. NAKAMURA/KENJI MR">{{ (details.aliases or []) | join('\n') }}</textarea></div>
 
 
   <div class="field"><label for="tp-notes">Notes</label>
-    <textarea id="tp-notes" class="input" name="notes" rows="3">{{ trav.notes or '' }}</textarea></div>
+    <textarea id="tp-notes" class="input" name="notes" rows="3">{{ details.notes or '' }}</textarea></div>
 
   <div class="dialog-actions">
     <button type="submit" class="btn btn-primary">Save profile</button>

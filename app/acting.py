@@ -44,6 +44,8 @@ class Acting:
     choices: list[dict] = field(default_factory=list)   # the selector's options
     owner_mode: bool = False               # auth off: the deployment owner's
     refused: bool = False                  # `for` named someone they can't act for
+    account: object = None                 # whose eyes and hands (D-294, who.PARTS): the
+    #   reader's id for their own, None when acting for someone, who.ANYONE with auth off
 
     @property
     def qs(self) -> str:
@@ -98,7 +100,8 @@ def hold(session: Session, user, traveler_id: int) -> TravelerIdentity | None:
 def acting_for(session: Session, request, *, write: bool = False) -> Acting:
     user = scope.user_of(request)
     if user is None:                                   # auth off: single-user
-        return Acting(traveler=_self_identity(session), owner_mode=True)
+        from app.trips import who
+        return Acting(traveler=_self_identity(session), owner_mode=True, account=who.ANYONE)
     want = (request.query_params.get("for") or "").strip()
     for_id = int(want) if want.isascii() and want.isdigit() and len(want) < 10 else None
     if write and want and for_id != user.traveler_id:
@@ -114,4 +117,5 @@ def acting_for(session: Session, request, *, write: bool = False) -> Acting:
             for t in choices]
     return Acting(traveler=chosen if is_other else own,
                   for_id=chosen.id if is_other else None, choices=opts,
+                  account=None if is_other else user.id,
                   refused=bool(want) and chosen is None and for_id != user.traveler_id)

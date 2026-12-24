@@ -121,10 +121,10 @@ def _user_public(u: User) -> dict:
     if u.traveler_id is not None:
         from app.db import SessionLocal
         from app.models import TravelerIdentity
+        from app.trips import who
         with SessionLocal() as s:
-            t = s.get(TravelerIdentity, u.traveler_id)
-            if t is not None:
-                base_currency, tz = t.base_currency, t.timezone
+            mine = who.details(s.get(TravelerIdentity, u.traveler_id), u.id)     # D-294
+            base_currency, tz = mine.base_currency, mine.timezone
     return {"base_currency": base_currency, "timezone": tz,
             "id": u.id, "username": u.username, "is_admin": bool(u.is_admin),
             "auth_source": u.auth_source, "traveler_id": u.traveler_id,

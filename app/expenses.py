@@ -189,7 +189,8 @@ def own_currency(session: Session, user) -> str | None:
     """The caller's base currency from their travel profile."""
     tid = getattr(user, "traveler_id", None)
     t = session.get(TravelerIdentity, tid) if tid is not None else None
-    return (t.base_currency or None) if t else None
+    from app.trips import who
+    return who.details(t, getattr(user, "id", None)).base_currency or None
 
 
 def default_currency(session: Session, trip: Trip, user) -> str | None:

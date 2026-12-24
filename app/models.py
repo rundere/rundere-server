@@ -540,12 +540,16 @@ class TravelerIdentity(Base):
     # the manager who added them, who gets them back when it closes. NULL once an
     # account is linked: from then on they are nobody's to manage.
     household_id: Mapped[str | None] = mapped_column(String(36), index=True)
-    # D-289: the account whose own words this traveller's discovery profile is
-    # (users.id, a soft link). Only that account ever sees the values. NULL:
-    # whoever looks after the traveller entered them. Once the account is
-    # unlinked they count only on trips where it had said yes, until someone
-    # else saves over them. Rules: app/trips/who.py.
+    # D-289, D-294: the account whose own words each part is (users.id, soft
+    # links): the discovery profile, the travel details above, the homes and the
+    # packing profile. Once the account is unlinked only it ever sees them again.
+    # NULL: whoever looks after the traveller entered them. Unlinked preferences
+    # count only on trips where it had said yes, until someone else saves over
+    # them. Rules, and the one place that reads these: app/trips/who.py.
     profile_user_id: Mapped[str | None] = mapped_column(String(36))
+    details_user_id: Mapped[str | None] = mapped_column(String(36))
+    homes_user_id: Mapped[str | None] = mapped_column(String(36))
+    packing_user_id: Mapped[str | None] = mapped_column(String(36))
 
 
 class Trip(Base):

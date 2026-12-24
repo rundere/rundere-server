@@ -190,16 +190,19 @@ class ClientCache:
 
 
 def _traveller_airtrail_id(session: Session, user: User) -> str | None:
+    from app.trips import who
     if user.traveler_id is None:
         return None
-    t = session.get(TravelerIdentity, user.traveler_id)
-    return t.airtrail_user_id if t else None
+    return who.details(session.get(TravelerIdentity, user.traveler_id), user.id).airtrail_user_id
 
 
 def _self_airtrail_id(session: Session) -> str | None:
     t = (session.query(TravelerIdentity).filter(TravelerIdentity.kind == "self")
          .order_by(TravelerIdentity.id).first())
-    return t.airtrail_user_id if t else None
+    from app.trips import who
+    if t is None or who.left_behind(session, [t], "details"):       # D-294
+        return None
+    return t.airtrail_user_id
 
 
 # ------------------------------------------------------------------ writes

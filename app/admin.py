@@ -183,6 +183,16 @@ def mount_admin(app, engine) -> None:
                 who.stop_waiting(s, model.id)
                 s.commit()
 
+        async def after_model_delete(self, model, request):
+            # Their homes and profiles too, or the next traveller made would get
+            # them, with no mark left to say whose they are (D-294).
+            from app.db import SessionLocal
+            with SessionLocal() as s:
+                for M in (models.HomeProfile, models.PackingProfile, models.DiscoveryProfile):
+                    s.query(M).filter(M.traveler_id == model.id).delete(
+                        synchronize_session=False)
+                s.commit()
+
         async def on_model_change(self, data, model, is_created, request):
             if model is None:                           # brought into a household just now
                 raise ValueError("That traveller can't be changed here.")

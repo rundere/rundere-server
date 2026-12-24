@@ -154,9 +154,18 @@ def account_section(session: Session, user: User) -> dict:
     }
 
 
-def _traveller(me: TravelerIdentity) -> dict:
+def _shown(t: TravelerIdentity | None, account: str | None, part: str) -> int | None:
+    """The traveller's id for reading this part of them, or None when it is another
+    account's than `account` (D-294): then the archive holds it as empty."""
+    from app.trips import who
+    return None if t is None or who.profile_hidden(t, account, part) else t.id
+
+
+def _traveller(t: TravelerIdentity, account: str | None) -> dict:
+    from app.trips import who
+    me = who.details(t, account)
     return {
-        "name": me.display_name,
+        "name": t.display_name,
         "aliases": [str(a) for a in (me.aliases or [])],
         "nationality": _s(me.nationality), "base_currency": _s(me.base_currency),
         "timezone": _s(me.timezone),
@@ -179,14 +188,15 @@ def _homes(session: Session, traveler_id: int | None) -> list[dict]:
 
 def traveller_section(session: Session, user: User) -> dict:
     me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
-    return {"traveller": _traveller(me) if me is not None else None,
-            "homes": _homes(session, me.id if me is not None else None)}
+    return {"traveller": _traveller(me, user.id) if me is not None else None,
+            "homes": _homes(session, _shown(me, user.id, "homes"))}
 
 
 def people_section(session: Session, user: User) -> dict:
     """The people without a login this person looks after, in full (SPEC-13 §7.2):
     those of the household they manage (SPEC-16 §8), and the travellers they made
-    that no household has. Never anyone with an account."""
+    that no household has. Never anyone with an account, nor what an account since
+    unlinked entered as its own (D-294)."""
     rows = (session.query(TravelerIdentity)
             .filter(or_(scope.managed_people(session, user),
                         and_(TravelerIdentity.owner_id == user.id,
@@ -195,10 +205,10 @@ def people_section(session: Session, user: User) -> dict:
                              TravelerIdentity.generic.is_(False), scope.no_account())))
             .order_by(TravelerIdentity.display_name, TravelerIdentity.id).all())
     return {"people": [{
-        **_traveller(t), "in_household": t.household_id is not None,
-        "homes": _homes(session, t.id),
-        "discovery": _profile(session, DiscoveryProfile, t.id),
-        "packing": _profile(session, PackingProfile, t.id),
+        **_traveller(t, None), "in_household": t.household_id is not None,
+        "homes": _homes(session, _shown(t, None, "homes")),
+        "discovery": _profile(session, DiscoveryProfile, _shown(t, None, "preferences")),
+        "packing": _profile(session, PackingProfile, _shown(t, None, "packing")),
     } for t in rows]}
 
 
@@ -214,11 +224,8 @@ def _profile(session: Session, model, traveler_id: int | None) -> dict | None:
 
 
 def discovery_section(session: Session, user: User) -> dict:
-    from app.trips import who
     me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
-    if who.profile_hidden(me, user.id):              # another account's (D-289)
-        return {"profile": None}
-    return {"profile": _profile(session, DiscoveryProfile, user.traveler_id)}
+    return {"profile": _profile(session, DiscoveryProfile, _shown(me, user.id, "preferences"))}
 
 
 def _own(session: Session, model, user: User):
@@ -240,8 +247,9 @@ def packing_section(session: Session, user: User) -> dict:
                      .filter(PackingTemplateItem.template_id.in_([t.id for t in templates]))
                      .order_by(PackingTemplateItem.id).all()):
             lines.setdefault(line.template_id, []).append(line)
+    me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
     return {
-        "profile": _profile(session, PackingProfile, user.traveler_id),
+        "profile": _profile(session, PackingProfile, _shown(me, user.id, "packing")),
         "inventory": [{
             "id": i.id, "type_key": _s(i.type_key), "label": i.label,
             "category": i.category, "tags": [str(t) for t in (i.tags or [])],

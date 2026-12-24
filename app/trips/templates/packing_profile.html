@@ -19,6 +19,8 @@
 </div>
 {% endif %}
 
+{% include "_kept_by_another.html" %}
+
 {% if error %}
 <div class="card blueprint yn-note-card yn-todo" role="alert">
   <p class="bp-trip-notes">{{ error }}</p>

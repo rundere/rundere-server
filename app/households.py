@@ -285,7 +285,7 @@ _PROFILES = (HomeProfile, PackingProfile, DiscoveryProfile)
 # Not carried to a copy: what a row is, and for the person whose they are.
 _ROW = {"id", "traveler_id", "created_at", "updated_at"}
 _WHOSE = {"display_name", "owner_id", "household_id", "kind", "airtrail_user_id",
-          "profile_user_id"}
+          "profile_user_id", "details_user_id", "homes_user_id", "packing_user_id"}
 
 
 def people(session: Session, household_id: str) -> list[TravelerIdentity]:
@@ -433,9 +433,6 @@ def remove_person(session: Session, user, traveler_id: int) -> None:
     _drop_requests(session, person.id, askers)
     if account_purge._referenced(session, person.id):
         _out(session, person, person.owner_id)
-        person.aliases = []
-        person.airtrail_user_id = None
-        person.nationality = person.base_currency = person.timezone = person.notes = None
         who.nobodys_words(session, person)
     else:
         session.delete(person)
@@ -489,18 +486,20 @@ def _picked(session: Session, me: HouseholdMember, ids) -> list[TravelerIdentity
 def _copy(session: Session, person: TravelerIdentity, owner_id: str) -> None:
     """The person as they are now, as a traveller of `owner_id`'s own: name,
     travel details, homes, packing and preferences. On no trip, and from here on
-    the two are changed separately. Not the preferences an account now unlinked
-    entered as its own: no manager may see those (D-289)."""
+    the two are changed separately. Not what an account now unlinked entered as its
+    own: no manager may see that (D-294)."""
     from app.trips import who
     def carried(row, but=frozenset()) -> dict:
         return {c.key: copy.deepcopy(getattr(row, c.key)) for c in row.__table__.columns
                 if c.key not in _ROW | but}
-    twin = TravelerIdentity(**carried(person, _WHOSE), kind="guest", owner_id=owner_id,
+    hidden = {p for p in who.PARTS if who.profile_hidden(person, None, p)}
+    whose = _WHOSE | (set(who.DETAILS) if "details" in hidden else set())
+    twin = TravelerIdentity(**carried(person, whose), kind="guest", owner_id=owner_id,
                             display_name=_free_name(session, person, owner_id))
     session.add(twin)
     session.flush()
-    for model in _PROFILES:
-        if model is DiscoveryProfile and who.profile_hidden(person, None):
+    for part, model in zip(("homes", "packing", "preferences"), _PROFILES):
+        if part in hidden:
             continue
         for row in session.query(model).filter(model.traveler_id == person.id).all():
             session.add(model(**carried(row), traveler_id=twin.id))

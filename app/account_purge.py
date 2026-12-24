@@ -443,13 +443,27 @@ def _traveller(session: Session, uid: str, tid: int | None, doomed_guests: set[i
                res: Result) -> None:
     from app.trips import who
     session.flush()
-    # A traveller they were linked to once, whose discovery profile is still
-    # theirs (D-289): it goes with the account, whoever is linked there now.
+    # A traveller they were linked to once, with what is still theirs there
+    # (D-294): it goes with the account, whoever is linked there now. What someone
+    # else saved since stays.
     for row in (session.query(TravelerIdentity)
-                .filter(TravelerIdentity.profile_user_id == uid).all()):
-        if row.id != tid:
-            _delete(session, res, DiscoveryProfile, DiscoveryProfile.traveler_id == row.id)
-            who.account_deleted(session, row.id, uid)
+                .filter(or_(*(getattr(TravelerIdentity, c) == uid
+                              for c in who.PARTS.values()))).all()):
+        if row.id == tid:
+            continue
+        kept = [p for p, c in who.PARTS.items() if getattr(row, c) == uid]
+        for part, model in (("homes", HomeProfile), ("packing", PackingProfile),
+                            ("preferences", DiscoveryProfile)):
+            if part in kept:
+                _delete(session, res, model, model.traveler_id == row.id)
+        if "details" in kept:
+            who.clear_details(row)
+        who.account_deleted(session, row.id, uid, kept)
+        # All of it was theirs, and nobody has or uses the name: it goes too.
+        if (len(kept) == len(who.PARTS) and row.owner_id is None and row.kind != "self"
+                and not who.with_login(session, [row.id]) and not _referenced(session, row.id)):
+            session.delete(row)
+            res.add("traveler_identities", 1)
     if tid is not None:
         for model in (HomeProfile, PackingProfile, DiscoveryProfile):
             _delete(session, res, model, model.traveler_id == tid)
@@ -459,9 +473,7 @@ def _traveller(session: Session, uid: str, tid: int | None, doomed_guests: set[i
             # Other people's timelines still say who flew: the name stays, as a
             # guest with no account behind it, and nothing else does.
             row.kind = "guest"
-            row.aliases = []
-            row.airtrail_user_id = None
-            row.nationality = row.base_currency = row.timezone = row.notes = None
+            who.clear_details(row)
             who.account_deleted(session, tid, uid)      # D-289: their answers were theirs
             res.traveller = "guest"
         elif row is not None:
@@ -493,15 +505,18 @@ def _owned_travellers(session: Session, uid: str, res: Result) -> None:
     lists passes to the owner of the earliest such trip (the backfill's rule,
     migration 0062), or to nobody (admins only), as a name: what the leaver
     entered for them, such as a child's homes and allergies, isn't the next
-    owner's to read. One that nothing lists, and no account is, was only the
+    owner's to read. One that is another account's traveller passes to that account. One that nothing lists, and no account is, was only the
     leaver's and goes, with its profiles."""
     from app import households
     from app.trips import who
     for row in (session.query(TravelerIdentity)
                 .filter(TravelerIdentity.owner_id == uid).all()):
-        linked = session.query(User).filter(User.traveler_id == row.id,
-                                            User.id != uid).count()
-        if linked or _referenced(session, row.id):
+        linked = (session.query(User.id).filter(User.traveler_id == row.id, User.id != uid)
+                  .order_by(User.created_at, User.id).first())
+        if linked:                       # never a trip owner's: they are their own (D-265)
+            households.give(session, row, linked[0])
+            continue
+        if _referenced(session, row.id):
             heir = (session.query(Trip.owner_id).join(
                         TripTraveler, TripTraveler.trip_id == Trip.id)
                     .filter(TripTraveler.traveler_id == row.id, Trip.owner_id.isnot(None),
@@ -511,13 +526,9 @@ def _owned_travellers(session: Session, uid: str, res: Result) -> None:
                 households.give(session, row, heir[0])     # who may have a Mia already
             else:
                 row.owner_id = None
-            if not linked:
-                for model in (HomeProfile, PackingProfile, DiscoveryProfile):
-                    _delete(session, res, model, model.traveler_id == row.id)
-                row.aliases = []
-                row.airtrail_user_id = None
-                row.nationality = row.base_currency = row.timezone = row.notes = None
-                who.nobodys_words(session, row)
+            for model in (HomeProfile, PackingProfile, DiscoveryProfile):
+                _delete(session, res, model, model.traveler_id == row.id)
+            who.nobodys_words(session, row)
             continue
         for model in (HomeProfile, PackingProfile, DiscoveryProfile):
             _delete(session, res, model, model.traveler_id == row.id)
