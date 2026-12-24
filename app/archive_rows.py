@@ -32,7 +32,7 @@ from app import themes
 from app import expenses as costs
 from app.archive_read import DAMAGED, MB, TOO_BIG, BadArchive, Limits, Reader
 from app.clock import valid_zone
-from app.models import (DiscoveryExclusion, DiscoveryFinding, DiscoveryItem,
+from app.models import (DiscoveryExclusion, DiscoveryFinding, DiscoveryItem, DiscoveryProfile,
                         HomeProfile, PackingItem, PackingPlan, TravelerIdentity, Trip, TripActivity,
                         TripActivityTraveler, TripBudgetItem, TripBudgetTraveler, TripExpense,
                         TripExpenseComment, TripExpenseShare, TripRate, User)
@@ -48,7 +48,7 @@ from app.trips.types import TRIP_ACTIVITY_TYPES
 # §7.7 has the sizes and times measured). One JSON file is in memory at a time, so
 # `max_json` and `max_values` bound that; MAX_JSON_TOTAL bounds the time.
 MAX_JSON_TOTAL = 256 * MB
-MAX_TRIPS, MAX_PERSONS = 3000, 2000
+MAX_TRIPS, MAX_PERSONS, MAX_ALL_ITEMS = 3000, 2000, 100_000
 
 
 def limits(max_upload: int) -> Limits:
@@ -154,6 +154,8 @@ def make(model, **values):
             if null:
                 kept[name] = None
             continue                     # the column's own default
+        if isinstance(kind, String) and not isinstance(value, str):
+            raise Unfit("It isn't in the form Run·dere uses")
         if isinstance(kind, String) and kind.length and len(value) > kind.length:
             raise Unfit("It has a text longer than Run·dere allows")
         if isinstance(kind, Integer) and not -2**31 < value < 2**31:
@@ -538,21 +540,33 @@ def _packing_rows(doc, user, trip, find: Find, links, stamps, out: TripRows) -> 
         plan = make(PackingPlan, id=new_id(), trip_id=trip.id, user_id=user.id,
                     # One that was still running isn't running here.
                     status="failed" if p["status"] == "running" else p["status"],
-                    archetypes=links.loose(p["archetypes"], dict),
-                    manual_archetypes=links.loose(p["manual_archetypes"], list),
+                    # The templates it used, by their ids here (D-230).
+                    archetypes=[{**a, "id": find("template", str(a.get("id"))) or "",
+                                 "label": str(a.get("label") or "")}
+                                for a in links.loose(p["archetypes"], list) or []
+                                if isinstance(a, dict)] or None,
+                    manual_archetypes=[t for t in (
+                        find("template", str(a)) for a in links.loose(
+                            p["manual_archetypes"], list) or []) if t] or None,
                     bag_ids=[b for b in bags if b] or None, context=links.loose(p["context"], dict),
-                    warnings=links.loose(p["warnings"], list), tasks=links.loose(p["tasks"], list),
+                    warnings=[w for w in links.loose(p["warnings"], list) or []
+                              if isinstance(w, str)],
+                    tasks=[t for t in links.loose(p["tasks"], list) or [] if isinstance(t, dict)],
                     generated_at=when(p["generated_at"]), finished_at=when(p["finished_at"]))
         plan_id = plan.id
         out.rows.append(plan)
     for i in doc["items"]:
         bag = find("bag", i["bag"]) or one_of(i["bag"], _BAG_KINDS, None)
-        plain = {k: i[k] for k in ("item_key", "label", "category", "quantity", "reason", "source",
-                                   "swap_for", "edited")}
+        plain = {k: i[k] for k in ("label", "category", "quantity", "reason", "source", "swap_for",
+                                   "edited")}
+        key, owned = i["item_key"], find("inventory", i["inventory_item_id"])
+        if key == f"inv:{i['inventory_item_id']}" and owned:
+            key = f"inv:{owned}"         # or a new plan would list it a second time
         out.rows.append(make(
             PackingItem, id=new_id(), plan_id=plan_id, trip_id=trip.id, user_id=user.id, bag=bag,
-            status=one_of(i["status"], ("draft", "packed", "removed", "omitted"), "draft"),
-            inventory_item_id=find("inventory", i["inventory_item_id"]), **plain, **stamps(i)))
+            status=one_of(i["status"], ("draft", "packed", "removed", "omitted", "suggested"),
+                          "draft"),
+            item_key=key, inventory_item_id=owned, **plain, **stamps(i)))
     out.here["packing"] = len(doc["items"])
 
 
@@ -605,8 +619,13 @@ def check(path: Path, max_upload: int) -> dict:
                     raise BadArchive(DAMAGED)
                 people[p["person"]] = {"person": p["person"], "name": _name(p["name"]), "full": True,
                                        "in_household": p["in_household"], "trips": []}
+        items = 0
         for name in trips:
-            _check_trip(r.json(name, "trip"), name, plan, people)
+            doc = r.json(name, "trip")
+            items += len(doc["timeline"])
+            if items > MAX_ALL_ITEMS or len(people) > MAX_PERSONS:
+                raise BadArchive(TOO_BIG)
+            _check_trip(doc, name, plan, people)
         if len(people) > MAX_PERSONS:
             raise BadArchive(TOO_BIG)
         plan["people"] = list(people.values())
@@ -732,6 +751,40 @@ def home_rows(rows: list[dict], traveler_id: int) -> list[HomeProfile]:
     return out
 
 
+def _shaped(value, like):
+    """`value` where it has the shape of `like`, what the app itself would store."""
+    if isinstance(like, dict):
+        value = value if isinstance(value, dict) else {}
+        return {k: _shaped(value.get(k, v), v) for k, v in like.items()}
+    if isinstance(like, list):
+        return [v for v in value if isinstance(v, str)] if isinstance(value, list) else like
+    return value if type(value) is type(like) else like
+
+
+def _profile_values(model, values: dict) -> dict:
+    """Someone's preferences as their own form would have saved them. Packing plans
+    and Discover read these without looking twice."""
+    if model is DiscoveryProfile:
+        from app.trips.routes import discovery_values
+        out = _shaped(values, discovery_values())
+        if out["food"]["budget_ceiling"] not in range(5):
+            out["food"]["budget_ceiling"] = 0
+        return out
+    from app.trips.packing_settings import preference_values, questionnaire_answers
+    said = values.get("questionnaire")
+    said = _shaped(said, {"style": "", "footwear": "", "clothing": [], "care": [], "tech": [],
+                          "gear": [], "bags": {}}) | {"bags": said.get("bags")} \
+        if isinstance(said, dict) else {}
+    bags = said.get("bags") if isinstance(said.get("bags"), dict) else {}
+    answers = questionnaire_answers(**{**said, "bags": {
+        k: n for k, n in bags.items() if type(n) is int and 0 <= n < 100}})
+    out = preference_values({k: v for k, v in values.items() if isinstance(v, str)})
+    saved = values.get("questionnaire_saved_at")
+    return {**({"questionnaire": answers, "questionnaire_saved_at": iso(
+        saved if isinstance(saved, str) else None)} if answers else {}), **out}
+
+
 def profile_row(model, doc: dict, traveler_id: int, links: Links):
-    return make(model, id=new_id(), traveler_id=traveler_id, values=links.loose(doc["values"], dict),
+    return make(model, id=new_id(), traveler_id=traveler_id,
+                values=_profile_values(model, links.loose(doc["values"], dict)),
                 created_at=when(doc["created_at"]), updated_at=when(doc["updated_at"]))

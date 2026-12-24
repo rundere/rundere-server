@@ -16,6 +16,9 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app import models as m
 from app.config import settings
+from app.trips.packing_settings import preference_values, questionnaire_answers
+from app.trips.routes import discovery_values
+from planning import catalog
 
 AT = datetime(2030, 11, 5, 8, 15, tzinfo=timezone.utc)
 LATER = datetime(2030, 12, 1, 18, 45, tzinfo=timezone.utc)
@@ -31,6 +34,14 @@ PAYLOAD = {"item_type": "flight", "booking_status": "confirmed", "booking_refere
 def new(model, **values):
     """A row, without the columns this version's model doesn't have yet."""
     return model(**{k: v for k, v in values.items() if hasattr(model, k)})
+
+
+def _packing():
+    q = catalog.QUESTIONNAIRE
+    return {"questionnaire": questionnaire_answers(
+                style=sorted(q["style"])[0], footwear=sorted(q["footwear"])[0],
+                bags={"daypack": 1}),
+            "questionnaire_saved_at": AT.isoformat(), **preference_values({})}
 
 
 def fill(s, prefix="awx"):
@@ -54,16 +65,17 @@ def fill(s, prefix="awx"):
     add(new(m.HomeProfile, traveler_id=me.id, kind="residence", label="Kelp Lane 4", lat=-36.85,
             lon=174.76, country="NZ", effective_from="2029-01-01"))
     add(new(m.HomeProfile, traveler_id=me.id, kind="home_airport", label="Auckland", iata="AKL"))
-    add(new(m.DiscoveryProfile, traveler_id=me.id, values={"dietary": ["vegetarian"]}, **stamps))
-    add(new(m.PackingProfile, traveler_id=me.id, values={"laundry": "often"}, **stamps))
+    add(new(m.DiscoveryProfile, traveler_id=me.id, values=discovery_values(
+        dietary=["vegetarian"], budget=2, notes="No early starts"), **stamps))
+    add(new(m.PackingProfile, traveler_id=me.id, values=_packing(), **stamps))
 
     # A child whose details they entered, and a friend who is only a name.
     child = add(new(m.TravelerIdentity, display_name="Wren Vale", owner_id=uid, kind="guest",
                     generic=False, nationality="NZ", aliases=["VALE/WREN MISS"]))
     add(new(m.HomeProfile, traveler_id=child.id, kind="residence", label="Kelp Lane 4",
             lat=-36.85, lon=174.76, country="NZ"))
-    add(new(m.DiscoveryProfile, traveler_id=child.id, values={"dietary": ["nut allergy"]}, **stamps))
-    add(new(m.PackingProfile, traveler_id=child.id, values={"extras": ["bear"]}, **stamps))
+    add(new(m.DiscoveryProfile, traveler_id=child.id, values=discovery_values(allergies="nuts"), **stamps))
+    add(new(m.PackingProfile, traveler_id=child.id, values=_packing(), **stamps))
     otis = add(new(m.TravelerIdentity, display_name="Otis Brandt", owner_id=uid, kind="guest",
                    generic=True))
 
@@ -134,13 +146,14 @@ def fill(s, prefix="awx"):
             place_key="svolvaer", kind="food", name="Kelp House", website="https://kelp.example.com",
             what_to_get="Soup", activity_id=dinner.id, origin="agent", extra={"rank": 1}, **stamps))
     add(new(m.DiscoveryExclusion, trip_id=trip.id, user_id=uid, place_key="bodo"))
-    plan = add(new(m.PackingPlan, trip_id=trip.id, user_id=uid, status="ready",
-                   archetypes={"hiking": 0.9}, manual_archetypes=["hiking"], bag_ids=[bag.id],
+    plan = add(new(m.PackingPlan, trip_id=trip.id, user_id=uid, status="done",
+                   archetypes=[{"id": tpl.id, "label": tpl.name, "suggested": True}],
+                   manual_archetypes=[tpl.id], bag_ids=[bag.id],
                    context={"nights": 11}, warnings=["Rain likely"],
-                   tasks=[{"title": "Dry the tent"}], generated_at=AT, finished_at=AT))
+                   tasks=[{"do": "laundry", "note": "Dry the tent"}], generated_at=AT, finished_at=AT))
     for label, where, item in (("Rain coat", bag.id, coat.id), ("Socks", "carry_on", None)):
         add(new(m.PackingItem, plan_id=plan.id, trip_id=trip.id, user_id=uid, label=label,
-                item_key=label.lower().replace(" ", "_"), category="clothing", quantity=2, bag=where,
+                item_key=f"inv:{item}" if item else "clothing:socks", category="clothing", quantity=2, bag=where,
                 status="packed", source="rule", inventory_item_id=item, **stamps))
     add(new(m.Trip, name="A plan with nothing on it", owner_id=uid, cancelled_at=AT,
             cancelled_by=uid, cancel_reason="No leave", source="manual", **stamps))

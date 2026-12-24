@@ -444,10 +444,17 @@ class Import:
 
     def _fill(self, user: User, row: TravelerIdentity, doc: dict, *, new: bool = False) -> None:
         """A person's homes, details and preferences, where they have none. Someone
-        of theirs is written to only if they may act for them now (SPEC-16)."""
+        in a household only as its manager (SPEC-16 §4); anyone else is one the
+        importer made, and nobody is linked to them."""
         from app import acting
-        if not new:
+        if not new and row.household_id is not None:
             row = acting.hold(self.s, user, row.id)
+        elif not new:
+            row = self.s.query(TravelerIdentity).filter(
+                TravelerIdentity.id == row.id, TravelerIdentity.owner_id == user.id,
+                TravelerIdentity.household_id.is_(None), scope.no_account(),
+            ).with_for_update().populate_existing().first()
+        if not new:
             if row is None:
                 return
         links = Links()
@@ -589,6 +596,7 @@ class Import:
                 proposals.clear_proposal(act)
                 flag_modified(act, "updated_at")         # it wasn't changed now
         self.s.add_all(made.rows)
+        self.s.flush()                   # so what fails after this is about `origins`
         self._remember("trip", [(doc["id"], made.trip.id)])
         self._remember("activity", [(origin, act.id) for origin, act in made.activities])
         try:
