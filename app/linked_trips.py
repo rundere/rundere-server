@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import NoReturn
 
-from sqlalchemy import insert, or_
+from sqlalchemy import insert, or_, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -583,6 +583,7 @@ OWN_SERVER = "That trip is on this server. Open it here, or ask whoever invited 
 NOT_USABLE = "This invitation can't be used. It may have been used already, cancelled or run " \
              "out. Ask for a new one."
 TOO_MANY = "You've asked other servers a lot in a short time. Wait ten minutes and try again."
+TRY_AGAIN = "That didn't work. Try the invitation again."
 BUSY_HERE = "Two of your trips are waiting for another server already. Try again in a moment."
 
 _SAYS = {
@@ -669,8 +670,12 @@ def _start(session: Session, user_id: str, host_url: str, code: str) -> tuple[st
     def known():
         return session.query(LinkedTrip.id).filter_by(user_id=user_id,
                                                       invite_hash=invite_hash).scalar()
+    if not lock_account(session, user_id):       # deleted meanwhile: nothing is left behind
+        session.rollback()
+        raise Refused(TRY_AGAIN)
     link_id = known()
     if link_id is not None:
+        session.rollback()
         return link_id, False
     if session.query(LinkedTrip).filter(LinkedTrip.user_id == user_id,
                                         LinkedTrip.state != ENDED).count() >= MAX_PER_PERSON:
@@ -711,7 +716,10 @@ def join(session_factory, user_id: str, typed: str) -> Joined:
     host_url, code = parse(typed)
     _count(user_id)
     with session_factory() as session:
-        name, server = introduces(session, session.get(User, user_id))
+        user = session.get(User, user_id)
+        if user is None:
+            raise Refused(TRY_AGAIN)
+        name, server = introduces(session, user)
         link_id, new = _start(session, user_id, host_url, code)
         link = session.get(LinkedTrip, link_id)
         if link is not None and link.trip_id:
@@ -721,12 +729,12 @@ def join(session_factory, user_id: str, typed: str) -> Joined:
     if token is None:
         trip_id = _wait(session_factory, link_id)
         if trip_id is None:
-            raise Refused("That didn't work. Try the invitation again.")
+            raise Refused(TRY_AGAIN)
         return Joined(trip_id)
     if credential is None:
         with session_factory() as session:
             _discard(session, link_id, token)
-        raise Refused("That didn't work. Try the invitation again.")
+        raise Refused(TRY_AGAIN)
 
     try:
         with _turn(user_id):
@@ -771,7 +779,7 @@ def _accept(session_factory, user_id: str, link_id: str, token: str, host_url: s
             _check_host(session, user_id, server_id, host_url)
             link = _hold(session, link_id, token)
             if link is None:
-                raise Refused("That didn't work. Try the invitation again.")
+                raise Refused(TRY_AGAIN)
             link.host_server_id, link.name, link.role = server_id, trip_name, role
             session.commit()
         if doc is None:
@@ -891,6 +899,24 @@ def leave(session: Session, trip: Trip) -> None:
     session.commit()
     if credential is not None:
         say_goodbye([(host_url, credential)])
+
+
+def lock_account(session: Session, user_id: str) -> bool:
+    """Hold the account until the caller commits, so that a trip isn't joined while its
+    deletion runs. False when it is gone. An UPDATE that changes nothing, as in
+    `trip_links.lock`."""
+    return bool(session.execute(text("UPDATE users SET id = id WHERE id = :id"),
+                                {"id": user_id}).rowcount)
+
+
+def let_go(session: Session, user_id: str) -> None:
+    """Before an account is deleted: take its links from whatever is refreshing or joining,
+    or wait for the one that is writing. Before any other row of a copy, in the order a
+    refresh takes them, or the two could wait for each other. What they were doing finds
+    its claim gone and writes nothing."""
+    lock_account(session, user_id)
+    session.query(LinkedTrip).filter(LinkedTrip.user_id == user_id).update(
+        {"claim": None, "claim_until": None}, synchronize_session=False)
 
 
 def farewells(session: Session, user_id: str) -> list[tuple[str, str]]:

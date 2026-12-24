@@ -253,6 +253,7 @@ def _linked(session: Session, uid: str, res: Result) -> None:
     from app import linked_trips
     from app.models import LinkedTrip
     from app.trips.purge import purge_trip
+    linked_trips.let_go(session, uid)
     res.farewells = linked_trips.farewells(session, uid)
     copies = session.query(Trip).filter(Trip.owner_id == uid, ~scope.not_linked()).all()
     res.add("linked_trips", session.query(LinkedTrip).filter(LinkedTrip.user_id == uid).count())

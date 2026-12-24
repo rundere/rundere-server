@@ -930,6 +930,65 @@ def test_deleting_the_account(me, host):
     assert not host.credentials
 
 
+def test_deleting_the_account_while_the_copy_is_written(me, host, monkeypatch):
+    """The refresh holds the link and is about to change the items. On Postgres the two
+    waited for each other when the deletion took the items first."""
+    trip_id = _join(me, host)
+    host.doc["timeline"] = [_item("one", "Bistro Renamed"), _item("new", "Boat trip")]
+    host.change()
+    writing, go, real = threading.Event(), threading.Event(), linked_trips._timeline
+
+    def held(*a):
+        writing.set()
+        go.wait(10)
+        return real(*a)
+    monkeypatch.setattr(linked_trips, "_timeline", held)
+    came = {}
+
+    def run(name, do):
+        try:
+            came[name] = do()
+        except Exception as ex:
+            came[name] = type(ex).__name__
+
+    def delete():
+        with SessionLocal() as s:
+            account_purge.purge(s, me.id)
+            s.commit()
+            return "deleted"
+    threads = [threading.Thread(target=run, args=("refresh", lambda: _refresh(trip_id))),
+               threading.Thread(target=run, args=("delete", delete))]
+    threads[0].start()
+    assert writing.wait(10)
+    threads[1].start()
+    time.sleep(0.7)                                           # it is waiting for something
+    go.set()
+    [t.join(30) for t in threads]
+    assert came == {"refresh": "updated", "delete": "deleted"}
+    _nothing_left(me)
+
+
+@pytest.mark.parametrize("path", ["/link/v1/preview", "/link/v1/join", "/link/v1/trip"])
+def test_deleting_the_account_during_a_join(me, host, path):
+    """Whatever the host is being asked, the deletion leaves nothing and nothing comes
+    after it."""
+    def meanwhile(h):
+        with SessionLocal() as s:
+            account_purge.purge(s, me.id)
+            s.commit()
+        host.answer(h)
+    host.answers["GET" if path.endswith("trip") else "POST", path] = meanwhile
+    with pytest.raises(linked_trips.Refused):
+        linked_trips.join(SessionLocal, me.id, host.invitation())
+    _nothing_left(me)
+    host.answers.clear()
+    with pytest.raises(linked_trips.Refused):                 # nor is one begun for nobody
+        linked_trips.join(SessionLocal, me.id, host.invitation())
+    with SessionLocal() as s, pytest.raises(linked_trips.Refused):
+        linked_trips._start(s, me.id, host.url, CODE)
+    _nothing_left(me)
+
+
 # ------------------------------------------------------------------ the credential
 def test_the_credential_is_in_no_page_log_or_archive(me, host, caplog, tmp_path):
     caplog.set_level(logging.DEBUG)
