@@ -459,6 +459,26 @@ def can_share_trip(user, trip) -> bool:
     return bool((trip.owner_id and trip.owner_id == user.id) or _admin_edits(user, trip.owner_id))
 
 
+def has_manager(session, trip) -> bool:
+    """Can somebody act for this trip today: sign in and take a share back? An
+    ownerless one has the admins. One whose owner is deactivated, waiting to be
+    deleted (D-242) or gone has nobody, so it isn't sent to other servers
+    meanwhile (SPEC-14 §5.4)."""
+    if trip.owner_id is None:
+        return True
+    owner = session.get(User, trip.owner_id)
+    return owner is not None and bool(owner.is_active) and owner.deletion_due_at is None
+
+
+def linked_activities(session, trip) -> list:
+    """What someone on another server may see. Both roles only read for now and see
+    what a viewer here sees, so no pure proposal (D-252)."""
+    from app.models import TripActivity
+    from app.trips import proposals
+    acts = session.query(TripActivity).filter(TripActivity.trip_id == trip.id).all()
+    return [a for a in acts if not proposals.is_pure_proposal(a)]
+
+
 # Back-compat alias — "access" means view.
 can_access_trip = can_view_trip
 

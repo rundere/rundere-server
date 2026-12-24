@@ -111,6 +111,8 @@ services:
       # Public base URL: OAuth/MCP metadata, token audience, email links.
       # Changing it later invalidates every OAuth token (AI assistants, the iOS app).
       TX_PUBLIC_BASE_URL: https://rundere.example.com
+      # Let people here share a trip with someone on another Run·dere server (SPEC-14).
+      # TX_LINKS_HOST: "true"
     volumes:
       # Content-addressed originals of every capture (D-15). Back this up.
       - /srv/rundere/artifacts:/data/artifacts

@@ -231,7 +231,7 @@ An admin who creates an account types its first password, and so could sign in a
 | SSO, proxy header | §5 |
 | Personal API token | Made only from a session that passed. Older ones revoked, §3 |
 | Capture key and signed capture | Not a sign-in: adds to an inbox and reads nothing back. The build proves this |
-| Linked trips (SPEC-14) | A credential between servers for one trip. Accepting an invitation needs a session that passed |
+| Linked trips (SPEC-14) | Not a sign-in: the invitation's code and the credential it is traded for open one trip's copy, on `/link/v1/` only. Inviting someone, and accepting an invitation, need a session that passed |
 | Demo server | Off: it holds nothing real and changes nothing (D-198) |
 
 `/api/v1/auth/methods` adds `mfa_required`, so apps can say why. An account with its own

@@ -268,6 +268,12 @@ def run(session_factory, *, today: date | None = None, dry_run: bool = False,
         except Exception:
             log.exception("retention: the share-request step failed; retried tomorrow")
         try:
+            from app import trip_links
+            with session_factory() as session:
+                trip_links.tidy(session)                       # SPEC-14 §5.1
+        except Exception:
+            log.exception("retention: the trip-link step failed; retried tomorrow")
+        try:
             from app import households
             with session_factory() as session:
                 households.expire_due(session)                 # SPEC-16 §6

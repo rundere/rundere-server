@@ -182,6 +182,10 @@ def remove_from_roster(session: Session, trip_id: str, traveler_id: int) -> bool
         return False
     session.delete(row)
     remove_from_trip(session, trip_id, traveler_id)
+    # Off the roster is off the trip, on another server too (SPEC-14 §5.4).
+    from app import trip_links
+    from app.models import TripLink
+    trip_links.end(session, TripLink.trip_id == trip_id, TripLink.traveler_id == traveler_id)
     session.flush()
     return True
 

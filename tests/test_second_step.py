@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import re
+import secrets
 import sys
 import threading
 import time
@@ -33,7 +34,7 @@ from app.db import SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import (AccountEvent, ApiKey, Base, IngestBatch, MfaRecoveryCode,  # noqa: E402
                         OAuthClient, OAuthCode, OAuthGrant, PasswordResetToken,
-                        PersonalApiToken, RefreshToken, ServerSetting, User, UserMfa)
+                        PersonalApiToken, RefreshToken, ServerSetting, Trip, TripLink, User, UserMfa)
 
 Base.metadata.create_all(engine)
 PW = "correct horse"
@@ -49,6 +50,9 @@ def _wipe():
                       PersonalApiToken, AccountEvent, PasswordResetToken, IngestBatch, ApiKey):
             s.query(model).filter(model.user_id.in_(ids)).delete(synchronize_session=False)
         s.query(OAuthClient).filter(OAuthClient.name == "st-client").delete()
+        trips = [i for (i,) in s.query(Trip.id).filter(Trip.owner_id.in_(ids))]
+        s.query(TripLink).filter(TripLink.trip_id.in_(trips)).delete(synchronize_session=False)
+        s.query(Trip).filter(Trip.id.in_(trips)).delete(synchronize_session=False)
         s.query(User).filter(User.id.in_(ids)).delete(synchronize_session=False)
         s.query(ServerSetting).filter(ServerSetting.key.in_(_SETTINGS)).delete(
             synchronize_session=False)
@@ -207,12 +211,14 @@ _PRIMITIVES = {
     "jwt_encode", "issue_web_token", "issue_access_token", "_token", "create_refresh_token",
     "set_session_cookie", "_open_session", "sign_in", "issue_access", "_issue_code",
     "create_code", "create_pat", "create_reset_token", "make_link", "generate_key",
-    "RefreshToken", "OAuthCode", "OAuthGrant", "PersonalApiToken", "PasswordResetToken", "ApiKey"}
+    "RefreshToken", "OAuthCode", "OAuthGrant", "PersonalApiToken", "PasswordResetToken", "ApiKey",
+    "TripLink", "trip_links.invite", "trip_links.join"}
 WEB, API = "Web password", "`/api/v1/auth/login`"
 OAUTH, STORED = "App or connected assistant (`/oauth/authorize`)", \
     "App refresh token, connected-app grant"
 NEW, RESET = "Setup, registration, a household or managed account's link", "Password reset"
 IDP, PAT, CAPTURE = "SSO, proxy header", "Personal API token", "Capture key and signed capture"
+LINK = "Linked trips (SPEC-14)"             # opens one trip's copy, tested below
 KEEPS = "keeps what this session had passed"      # not a way in: re-issues your own session
 NOT_ONE = "signs nobody in"                       # a signed cookie of its own kind
 ISSUERS = {
@@ -239,10 +245,10 @@ ISSUERS = {
     "oauth.exchange_code": STORED, "oauth.issue_access": STORED, "oauth._token_response": STORED,
     "capture.capture_setup_key": CAPTURE, "capture._internal_key_id": CAPTURE,
     "inbox._internal_key_id": CAPTURE, "cli.main": CAPTURE, "cli._user_cmd": NEW,
+    "trip_links.invite": LINK, "trips.link_routes.invite": LINK, "api_v1.api_invite_link": LINK,
+    "link_routes.join": LINK,
 }
-# Rows with nothing in the code to walk: linked trips aren't built, and the demo
-# is tested below.
-_NO_ISSUER = {"Linked trips (SPEC-14)", "Demo server"}
+_NO_ISSUER = {"Demo server"}                      # nothing in the code to walk; tested below
 
 
 def _callers(names):
@@ -255,7 +261,8 @@ def _callers(names):
                 inner = child.name
             if isinstance(child, ast.Call):
                 called = getattr(child.func, "attr", None) or getattr(child.func, "id", None)
-                if called in names:
+                module_of = getattr(getattr(child.func, "value", None), "id", None)
+                if called in names or f"{module_of}.{called}" in names:
                     found.add(f"{module}.{where}")
             walk(child, module, inner)
     for path in sorted((ROOT / "app").rglob("*.py")):
@@ -291,6 +298,95 @@ def test_every_place_that_accepts_one_asks_the_one_check():
         # `capture` and `accounts_routes` list and revoke your own; neither accepts one.
         assert used <= {"models", "authn", "oauth", "second_step", "account_purge",
                         "capture", "accounts_routes"}, model
+
+
+# --------------------------------------------------------------------------- §6: linked trips
+def _hosted_trip(monkeypatch, owner):
+    monkeypatch.setattr(settings, "links_host", True)
+    monkeypatch.setattr(settings, "public_base_url", "https://host.example.test")
+    with SessionLocal() as s:
+        trip, other = Trip(name="st-shared", owner_id=owner), Trip(name="st-other", owner_id=owner)
+        s.add_all([trip, other])
+        s.commit()
+        return trip.id, other.id
+
+
+def _invitations(trip):
+    with SessionLocal() as s:
+        return s.query(TripLink).filter_by(trip_id=trip).count()
+
+
+def _invite(c, trip, headers=None):
+    """On the web, then by the API."""
+    return (c.post(f"/trips/{trip}/links", data={"role": "viewer", "name": "Ben"}, headers=headers),
+            c.post(f"/api/v1/trips/{trip}/links", json={"role": "viewer", "name": "Ben"},
+                   headers=headers))
+
+
+@pytest.mark.parametrize("how", ["half", "half as session", "old session", "held", "held token"])
+def test_nobody_half_signed_in_or_held_invites_to_a_trip(how, monkeypatch, mail):
+    uid = _user("st-ana")
+    trip, _ = _hosted_trip(monkeypatch, uid)
+    c, headers = _browser(), None
+    if how.startswith("half"):
+        _enrol(uid)
+        _password(c, "st-ana")
+        if how == "half as session":
+            half = {k.name: k.value for k in c.cookies.jar}[second_step.PENDING_COOKIE]
+            c = _browser()
+            c.cookies.set(settings.auth_cookie_name, half)
+            headers = _bearer(half)
+    elif how == "old session":
+        c = _signed_in(uid, mfa=False)
+        _require()
+    else:                               # a step that a password alone set up (§3.1)
+        _enrol(uid, proven=False)
+        c = _signed_in(uid, mfa=True)
+        if how == "held token":
+            with SessionLocal() as s:
+                headers = _bearer(oauth.create_pat(s, s.get(User, uid), "st-t", mfa=True)[1])
+            c = _browser()
+        _require()
+    web, api = _invite(c, trip, headers)
+    assert web.status_code in (303, 401) and api.status_code == 401
+    assert _invitations(trip) == 0
+
+
+def test_a_linked_trips_secrets_sign_nobody_in(monkeypatch, mail):
+    """The invitation's code and the credential it is traded for open one trip's
+    copy, on /link/v1/ only."""
+    uid = _user("st-ana")
+    _enrol(uid)
+    trip, other = _hosted_trip(monkeypatch, uid)
+    _require()
+    web, api = _invite(_signed_in(uid, mfa=True), trip)
+    assert (web.status_code, api.status_code) == (200, 201)
+    code, credential = api.json()["url"].split("#")[1], secrets.token_urlsafe(32)
+    guest = _browser()
+    r = guest.post("/link/v1/join", json={"code": code, "credential": credential,
+                                          "server_id": "st-guest", "name": "Ben"})
+    assert r.status_code == 200 and not guest.cookies
+    doc = guest.get("/link/v1/trip", headers=_bearer(credential))
+    assert doc.status_code == 200 and "st-shared" in doc.text
+    assert "st-other" not in doc.text and other not in doc.text
+    for secret in (code, credential):
+        assert not _inside(_browser(), _bearer(secret))
+        for name in (settings.auth_cookie_name, second_step.PENDING_COOKIE,
+                     second_step.KNOWN_COOKIE):
+            c = _browser()
+            c.cookies.set(name, secret)
+            assert not _inside(c), name
+        for path in (f"/trips/{trip}", f"/api/v1/trips/{trip}", f"/api/v1/trips/{trip}/links"):
+            assert _browser().get(path, headers=_bearer(secret)).status_code in (303, 401), path
+        assert all(r.status_code in (303, 401) for r in _invite(_browser(), trip, _bearer(secret)))
+        c = _browser()
+        assert c.post("/second-step/link", data={"link": secret}).headers.get(
+            "location", "/login").startswith("/login")
+        assert c.post("/api/v1/auth/refresh", json={"refresh": secret}).status_code == 401
+    # Nor does a person's own session or token open a link's address.
+    with SessionLocal() as s:
+        own = authn.issue_access_token(s.get(User, uid), mfa=True)
+    assert guest.get("/link/v1/trip", headers=_bearer(own)).status_code == 401
 
 
 # --------------------------------------------------------------------------- a correct password opens nothing
