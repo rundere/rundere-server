@@ -1128,6 +1128,7 @@ def assign_owner(trip_id: str, request: Request, user_id: str = Form(""),
     trip.owner_id = target.id
     trip_sharing.drop_for_trip(session, trip.id)
     trip_links.owner_changed(session, trip.id)
+    who.owner_given(session, target.id)
     session.commit()
     log.info("trip %s assigned to owner %s by admin %s", trip.id, target.username, me.username)
     return _to_sharing(trip.id)

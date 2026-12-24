@@ -183,6 +183,9 @@ def _owner_of(session: Session, trip_id: str) -> str | None:
     return session.query(Trip.owner_id).filter(Trip.id == trip_id).scalar()
 
 
+NO_OWNER = ""                            # RosterWait.owner_id of the ownerless trips together
+
+
 def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int]) -> set[int]:
     """Which of these people a trip's owner knows only as a name (SPEC-16 §6): they
     have an account the owner hasn't agreed to, so a new roster row waits for them
@@ -203,19 +206,19 @@ def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int
             .filter(TripTraveler.traveler_id.in_(ids)))
     waits = {t for t, _ in rows.filter(TripTraveler.awaiting_owner.is_(True),
                                        Trip.owner_id == owner_id)}
+    waits |= {t for (t,) in session.query(RosterWait.traveler_id).filter(
+        RosterWait.owner_id == (owner_id or NO_OWNER), RosterWait.traveler_id.in_(ids))}
     if owner is None:
         return waits
-    waits |= {t for (t,) in session.query(RosterWait.traveler_id).filter(
-        RosterWait.owner_id == owner_id, RosterWait.traveler_id.in_(ids))}
     seen = rows.filter(scope.trip_filter(session, owner, support=False)).all()
     return waits | ({t for t, w in seen if w} - {t for t, w in seen if not w})
 
 
 def keep_waiting(session: Session, owner_id: str | None, traveler_ids: Iterable[int]) -> None:
     """Their roster rows on a trip of `owner_id`'s are going, and they waited there.
-    Taking someone off and adding them again must not open the trip."""
-    if owner_id is None:
-        return
+    Taking someone off and adding them again must not open the trip. With no owner
+    it is an admin who hasn't agreed, for every trip that has none."""
+    owner_id = owner_id or NO_OWNER
     for tid in sorted(set(traveler_ids)):
         if session.get(RosterWait, (owner_id, tid)) is None:
             try:
@@ -223,6 +226,13 @@ def keep_waiting(session: Session, owner_id: str | None, traveler_ids: Iterable[
                     session.add(RosterWait(owner_id=owner_id, traveler_id=tid))
             except IntegrityError:          # kept by another request just now
                 pass
+
+
+def owner_given(session: Session, owner_id: str) -> None:
+    """An ownerless trip gets this owner. Whom no admin agreed to while it had none,
+    they haven't either (as when a trip is handed on, app/account_purge.py)."""
+    keep_waiting(session, owner_id, [t for (t,) in session.query(RosterWait.traveler_id)
+                                     .filter(RosterWait.owner_id == NO_OWNER)])
 
 
 def trip_going(session: Session, trip_id: str) -> None:
@@ -251,7 +261,7 @@ def let_in(session: Session, trip_id: str, traveler_id: int, user_id: str) -> bo
             {"awaiting_owner": False}, synchronize_session="fetch"):
         return False
     session.query(RosterWait).filter(
-        RosterWait.owner_id == _owner_of(session, trip_id),
+        RosterWait.owner_id == (_owner_of(session, trip_id) or NO_OWNER),
         RosterWait.traveler_id == traveler_id).delete(synchronize_session=False)
     return True
 

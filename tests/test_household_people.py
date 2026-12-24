@@ -961,6 +961,30 @@ def test_a_deleted_trip_and_a_new_owner_keep_the_answer_open(w):
         assert s.query(m.RosterWait).filter_by(traveler_id=mia).count() == 0
 
 
+def test_a_trip_without_an_owner_keeps_the_answer_open_too(w):
+    """An admin decides there. Taken off and added again, Mia still waits, and also
+    once the trip gets an owner."""
+    mia = person(w)
+    open_trip, second = trip(w, None, mia, w.travellers["ana"]), trip(w, None, name="Hills")
+    trip(w, "ana", mia)
+    child_login(w, mia)
+    w.client.post(f"/trips/{open_trip}/travelers/{mia}/remove", headers=w.heads["ana"])
+    w.client.post(f"/trips/{open_trip}/travelers", headers=w.heads["ana"],
+                  data={"traveler_id": mia})
+    assert waits(open_trip, mia) and not sees(w, "sam", open_trip)
+    w.client.post(f"/trips/{open_trip}/travelers/{mia}/remove", headers=w.heads["ana"])
+    r = w.client.put(f"/api/v1/trips/{second}/owner", headers=bearer(w, "ada"),
+                     json={"user_id": w.ids["cam"]})
+    assert r.status_code == 200, r.text
+    for t in (open_trip, second):
+        with SessionLocal() as s:
+            who_svc.add_to_roster(s, t, s.get(m.TravelerIdentity, mia))
+            s.commit()
+        assert waits(t, mia) and not sees(w, "sam", t)
+    let_in(w, open_trip, mia, by="ada")
+    assert sees(w, "sam", open_trip) and not sees(w, "sam", second)
+
+
 def test_an_add_cant_slip_past_an_approval(w, monkeypatch):
     """Cam adds Mia to a second trip; before that is saved, Ana links the account."""
     mia = person(w)

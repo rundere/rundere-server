@@ -2148,6 +2148,7 @@ def api_assign_trip_owner(trip_id: str, body: OwnerIn, user=Depends(authn.curren
     if not user.is_admin:
         raise HTTPException(status_code=403, detail="Only an admin can assign a trip's owner.")
     from app import trip_links, trip_sharing
+    from app.trips import who
     if trip_links.lock(session, trip.id):
         session.refresh(trip)            # another admin may have been first
     if trip.owner_id is not None:
@@ -2158,6 +2159,7 @@ def api_assign_trip_owner(trip_id: str, body: OwnerIn, user=Depends(authn.curren
     trip.owner_id = target.id
     trip_sharing.drop_for_trip(session, trip.id)
     trip_links.owner_changed(session, trip.id)
+    who.owner_given(session, target.id)
     session.commit()
     log.info("trip %s assigned to owner %s by admin %s", trip.id, target.username,
              user.username)

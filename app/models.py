@@ -706,7 +706,7 @@ class RosterWait(Base):
     by who.waits_for; shown to nobody. Soft links."""
     __tablename__ = "roster_waits"
 
-    owner_id: Mapped[str] = mapped_column(String(36), primary_key=True)     # the trip's owner
+    owner_id: Mapped[str] = mapped_column(String(36), primary_key=True)     # the trip's; "" for none
     traveler_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 

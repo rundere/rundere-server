@@ -278,7 +278,7 @@ shown to anyone outside it.
   - **Taking them off doesn't answer for the owner.** Someone who waits on any trip of an
     owner, or did when taken off one or when it was deleted, waits on every trip of that
     owner's they are added to, until let in there. `roster_waits` keeps it, and trips that
-    pass to a new owner take it along.
+    pass to a new owner take it along. The trips that have no owner count as one owner's.
 - **Bringing someone in.** A manager can add a new person, or a traveller without a login
   that they own (D-265). Never someone else's traveller, and never one with an account.
 
