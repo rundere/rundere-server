@@ -58,6 +58,7 @@ if DEPS:
         monkeypatch.setattr(settings, "auth_cookie_secure", False)
         monkeypatch.setattr(settings, "export_dir", str(tmp_path / "exports"))
         (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / ".rundere-documents").touch()       # another test may leave rows
         monkeypatch.setattr(settings, "documents_dir", str(tmp_path / "docs"))
         monkeypatch.setattr(settings, "clamav_url", "http://scan.test")
         monkeypatch.setattr(documents, "_scan", lambda *a: None)
