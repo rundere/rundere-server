@@ -47,6 +47,11 @@ HERS = {"homes": {"kind": "home_airport", "label": "zz-her-house", "iata": "LHR"
 @pytest.fixture
 def w(_consent_world):
     world = _consent_world
+    with SessionLocal() as s:       # SQLite reuses ids: another test's roster rows, left over
+        s.query(m.TripTraveler).filter(
+            m.TripTraveler.traveler_id.in_(world.tid.values()),
+            m.TripTraveler.trip_id.notin_(s.query(m.Trip.id))).delete(synchronize_session=False)
+        s.commit()
     for part in PAGES:
         save(world, "ben", part, BEN[part])
     yield world
