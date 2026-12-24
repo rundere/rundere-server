@@ -292,6 +292,50 @@ def test_its_people_are_in_no_picker_or_match(linked):
             scope.known_account_filter(s, s.get(m.User, linked.others["stranger"].user.id)))}
 
 
+def test_the_admin_tables_show_none_of_it(linked):
+    """Every table under /admin: its list, search, export, form and look-ups, and the
+    addresses that take an id, asked for each row of the copy."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.admin import mount_admin
+    # app.main's own admin reads the database it was started with, not this test's.
+    server = FastAPI()
+    mount_admin(server, linked.engine)
+    web = TestClient(server, raise_server_exceptions=False, follow_redirects=False)
+    before, bad = _copy(linked.engine, linked.about.joined), []
+    joined, mark = linked.about.joined, linked.ana.mark
+    with db.SessionLocal() as s:
+        link = s.query(m.LinkedTrip.id).filter_by(trip_id=joined["trip_id"]).scalar()
+    hidden = [f"{mark} joined", f"{mark} bistro", f"{mark} host",
+              f"{linked.ana.name}-host.example.test"]
+
+    def ask(method, path, **kw):
+        r = web.request(method, path, **kw)
+        if found := [x for x in hidden if x in r.text]:
+            bad.append(f"{method} {path} ({r.status_code}) shows {found}")
+        return r
+    home = ask("get", "/admin/")
+    tables = sorted(set(re.findall(r"/admin/([a-z-]+)/list", home.text)))
+    assert home.status_code == 200 and "traveler-identity" in tables and len(tables) >= 5
+    guest = linked.ana.ids["traveler_id"]                     # one of this server's own opens
+    assert ask("get", f"/admin/traveler-identity/details/{guest}").status_code == 200
+    for table in tables:
+        for path in ("list?pageSize=1000", f"list?search={mark}", "create", "export/csv",
+                     "export/json", f"ajax/lookup?name=owner&term={mark}"):
+            ask("get", f"/admin/{table}/{path}")
+        for pk in (joined["traveler_id"], joined["trip_id"], joined["activity_id"], link):
+            for path in (f"details/{pk}", f"edit/{pk}", f"{pk}/display_name/download/",
+                         f"{pk}/display_name/preview/"):
+                if (r := ask("get", f"/admin/{table}/{path}")).status_code == 200:
+                    bad.append(f"/admin/{table}/{path} opened")
+            ask("post", f"/admin/{table}/edit/{pk}", data={"display_name": "H", "kind": "guest"})
+            for method in ("delete", "post"):
+                ask(method, f"/admin/{table}/delete?pks={pk}")
+    if _copy(linked.engine, joined) != before:
+        bad.append("the copy changed")
+    assert not bad, "\n".join(bad)
+
+
 def test_with_sign_in_off_it_still_cannot_be_changed(linked, monkeypatch):
     monkeypatch.setattr(settings, "auth_required", False)
     with db.SessionLocal() as s:

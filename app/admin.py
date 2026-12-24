@@ -153,6 +153,9 @@ def mount_admin(app, engine) -> None:
         def count_query(self, request):
             return super().count_query(request).where(scope.own_people())
 
+        def details_query(self, request):
+            return super().details_query(request).where(scope.own_people())
+
         def form_edit_query(self, request):
             return super().form_edit_query(request).where(scope.own_people())
 
