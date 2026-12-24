@@ -10,14 +10,16 @@
     size: Letter;
     margin: 18mm 16mm 18mm 16mm;
     @bottom-left { content: string(tripname) " · Timeline"; font: 8pt "DejaVu Sans", sans-serif; color: #6a6a6f; }
-    @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt "DejaVu Sans", sans-serif; color: #6a6a6f; }
+    @bottom-right { content: "Page " counter(page){% if first and last %} " of " counter(pages){% endif %}; font: 8pt "DejaVu Sans", sans-serif; color: #6a6a6f; }
   }
+  {% if not first %}@page :first { counter-reset: page {{ page }}; }{% endif %}
   * { box-sizing: border-box; }
   body { font: 9.5pt/1.4 "DejaVu Sans", sans-serif; color: #17181a; margin: 0; }
   a { color: #365f86; text-decoration: none; }
 
   header { border-bottom: 2px solid #365f86; padding-bottom: 8pt; margin-bottom: 14pt; }
   h1 { font-size: 20pt; margin: 0 0 3pt; letter-spacing: -0.2pt; string-set: tripname content(); }
+  h1.again { font-size: 0; height: 0; margin: 0; overflow: hidden; }
   .dates { font-size: 11pt; color: #3d3d42; }
   .meta { margin-top: 5pt; font-size: 8.5pt; color: #545459; }
   .meta b { color: #3d3d42; }
@@ -96,14 +98,19 @@
 </style>
 </head>
 <body>
+{# A long trip is laid out in parts (app/trips/pdf.py): only its name repeats, for
+   the foot of the page. #}
+{% if not first %}<h1 class="again">{{ trip.name }}</h1>
+{% else %}
 <header>
   <h1>{{ trip.name }}</h1>
   {% if trip.dates %}<div class="dates">{{ trip.dates }}</div>{% endif %}
   {% if travellers %}<div class="meta"><b>Travellers:</b> {{ travellers | join(", ") }}</div>{% endif %}
   {% if trip.notes %}<p class="trip-notes">{{ trip.notes }}</p>{% endif %}
 </header>
+{% endif %}
 
-{% if trip_map %}
+{% if trip_map and first %}
 <section class="maps">
   <h2>Trip map</h2>
   <img src="{{ trip_map }}" alt="Map of the trip">
@@ -149,7 +156,7 @@
 <p class="empty">No activities on this trip yet.</p>
 {% endfor %}
 
-{% if packing %}
+{% if packing and last %}
 {# D-233: the downloader's own list, never anyone else's (D-123). #}
 <section class="extra">
   <h2>My packing list</h2>
@@ -162,7 +169,7 @@
 </section>
 {% endif %}
 
-{% if briefing %}
+{% if briefing and last %}
 <section class="extra">
   <h2>Discover</h2>
   {% for t in briefing %}
@@ -176,9 +183,9 @@
 </section>
 {% endif %}
 
-<footer>Shared from Run·dere · generated {{ generated }}</footer>
+{% if last %}<footer>Shared from Run·dere · generated {{ generated }}</footer>{% endif %}
 
-{% if flight_map %}
+{% if flight_map and last %}
 {# An appendix on its own page(s), so a printout can leave it out. #}
 <section class="appendix">
   <h2>Appendix · Getting there</h2>

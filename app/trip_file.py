@@ -57,13 +57,15 @@ _PATH = re.compile(r"trips/[A-Za-z0-9_-]{1,64}\.json")
 
 # One trip is small. These hold whatever TX_IMPORT_MAX_MB allows an account.
 LIMITS = Limits(max_unpacked=17 * MB, max_manifest=1 * MB, max_json=16 * MB,
-                max_values=200_000, max_depth=12)
-# The rest is what the trip page and the PDF can lay out in a few seconds. A long
-# trip has a hundred or two items, and a directions link at most a couple dozen stops.
-MAX_ITEMS, MAX_PEOPLE, MAX_STOPS = 400, 200, 50      # as in trip-file.schema.json
-MAX_PINS = 2000                          # in one trip
-MAX_FIELDS = 1700                        # filled in, in one trip: each is a line in the PDF
-MAX_TEXT = 250_000                       # characters, all of a trip's text together
+                max_values=300_000, max_depth=12)
+# Far past what anyone enters for one trip, so a trip someone made always fits: a
+# year of ten items a day is over it, three months of twenty isn't. What is costly to
+# show has its own limits where it is shown (app/trips/pdf.py). A directions link has
+# at most a couple dozen stops.
+MAX_ITEMS, MAX_PEOPLE, MAX_STOPS = 2000, 200, 50      # as in trip-file.schema.json
+MAX_PINS = 8000                          # in one trip
+MAX_FIELDS = 15_000                        # filled in, in one trip
+MAX_TEXT = 1_000_000                       # characters, all of a trip's text together
 _LINE = 80                               # and a line break takes as much room as this
 _PICTURE = re.compile("[\u2600-\u27bf\U0001f000-\U0001faff]")       # an emoji is drawn, not written
 # Every page with a map, and the PDF, decodes and draws the road lines. A line

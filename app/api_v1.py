@@ -1141,7 +1141,10 @@ def api_trip_timeline_pdf(trip_id: str, download: bool = False, times: bool = Tr
     sections = pdf.Sections(times=times, addresses=addresses, maps=maps, details=details,
                             packing=packing, discover=discover,
                             topics=pdf.pick_topics(topic or [], explicit=topic is not None))
-    return pdf.pdf_response(session, trip, download=download, sections=sections, user=user)
+    try:
+        return pdf.pdf_response(session, trip, download=download, sections=sections, user=user)
+    except pdf.Busy as why:
+        raise HTTPException(503, str(why), {"Retry-After": str(pdf.RETRY_SECONDS)}) from None
 
 
 @router.get("/review", response_model=ReviewListOut)

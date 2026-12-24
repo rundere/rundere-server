@@ -12,7 +12,11 @@ packing list and Discover research, topic by topic. Nothing is looked up to make
 """
 from __future__ import annotations
 
+import io
 import re
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 
@@ -57,10 +61,45 @@ _CAPTION = 80                            # characters; a drive's map is 560 px w
 NO_ROUTE_MAP = "Map left out: this PDF already has as many route maps as it can hold."
 
 
+# Laying out a PDF is this server's heaviest work, so one at a time. The next few
+# wait a little, in a worker thread each; more than that are told to come back.
+WAIT_SECONDS, _MAX_WAITING = 8, 4
+RETRY_SECONDS = 15
+BUSY = "The server is busy making another PDF. Try again in a moment."
+_making, _queue = threading.Lock(), threading.BoundedSemaphore(_MAX_WAITING + 1)
+
+# Laying out takes memory for the whole document until it is written. A trip many
+# times longer than most is laid out in parts, each from a new page. An item is 1,
+# plus its rows and text.
+PART_SIZE = 800
+_ROWS, _CHARACTERS = 5, 2500             # as much work as one more item
+
+
+class Busy(RuntimeError):
+    """Another PDF is being made. The message is for the person."""
+
+
+@contextmanager
+def _one_at_a_time() -> Iterator[None]:
+    if not _queue.acquire(blocking=False):
+        raise Busy(BUSY)
+    try:
+        if not _making.acquire(timeout=WAIT_SECONDS):
+            raise Busy(BUSY)
+        try:
+            yield
+        finally:
+            _making.release()
+    finally:
+        _queue.release()
+
+
 class _Budget:
     """Shared by every map in one PDF."""
 
     def __init__(self):
+        from app.trips import maps
+        self.tiles = maps.TileTime()
         self._drives, self._drawn = MAX_DRIVE_MAPS, MAX_DRAWN
 
     def take(self, points: int, *, pins: int = 0, drive_map: bool = False) -> bool:
@@ -241,14 +280,17 @@ def _add_maps(days: list[dict]) -> dict:
                     ground_markers.append(maps.Marker(end["lat"], end["lon"], "", colour))
                 if a["type"] == "drive":
                     if budget.take(len(line), pins=len(a["geo"]["points"]), drive_map=True):
-                        a["route_map"] = _data_uri(_drive_map(a, colour, line, dashed))
+                        a["route_map"] = _data_uri(_drive_map(a, colour, line, dashed,
+                                                                budget.tiles))
                     else:
                         a["route_note"] = NO_ROUTE_MAP
             ground_markers.append(maps.Marker(anchor["lat"], anchor["lon"], str(n), colour))
     # Sized to share page 1 with the header and the first day of the timeline.
-    trip_map = (maps.render_map(ground_markers, ground_lines, width=680, height=330)
+    trip_map = (maps.render_map(ground_markers, ground_lines, width=680, height=330,
+                                tiles=budget.tiles)
                 if ground_markers else None)
-    flight_map = (maps.render_map(flight_markers, flight_lines, width=680, height=420)
+    flight_map = (maps.render_map(flight_markers, flight_lines, width=680, height=420,
+                                  tiles=budget.tiles)
                   if flight_lines else None)
     return {
         "trip_map": _data_uri(trip_map), "flight_map": _data_uri(flight_map),
@@ -258,7 +300,7 @@ def _add_maps(days: list[dict]) -> dict:
     }
 
 
-def _drive_map(a: dict, colour: str, line: list[tuple[float, float]], dashed: bool):
+def _drive_map(a: dict, colour: str, line: list[tuple[float, float]], dashed: bool, tiles):
     """A road trip's own map: its route from A to B (stops lettered in order)."""
     from app.trips import maps
     pts = (a.get("geo") or {}).get("points") or []
@@ -266,7 +308,7 @@ def _drive_map(a: dict, colour: str, line: list[tuple[float, float]], dashed: bo
                            caption=(p.get("label") or "")[:_CAPTION])
                for i, p in enumerate(pts)]
     return maps.render_map(markers, [maps.Line(line, colour, dashed=dashed)],
-                           width=560, height=190)
+                           width=560, height=190, tiles=tiles)
 
 
 def _found_rows(a: dict) -> list[dict]:
@@ -385,18 +427,10 @@ def timeline_context(session: Session, trip: Trip, sections: Sections | None = N
         })
     travellers = trip_routes._travelers_context(session, trip.id)["travelers"]
     today = date.today().isoformat()
-    map_ctx = {"trip_map": None, "flight_map": None, "map_attribution": "", "legend": []}
-    if sec.maps:
-        try:
-            map_ctx = _add_maps(days)
-        except Exception:                # a map problem never costs the PDF
-            import logging
-            logging.getLogger("yonder.trips.pdf").warning("trip maps failed", exc_info=True)
     # Packing and Discover are personal: a viewer (D-199) gets neither.
     from app import scope
     personal = scope.can_edit_trip(session, user, trip)
-    return {
-        **map_ctx,
+    out = {
         "packing": _packing(session, trip, user) if sec.packing and personal else None,
         "briefing": _briefing(session, trip, user, sec.topics) if sec.discover and personal else None,
         "trip": {
@@ -409,6 +443,17 @@ def timeline_context(session: Session, trip: Trip, sections: Sections | None = N
         "days": days,
         "generated": trip_routes.fmt_date(today),
     }
+    # That was the last of the database. Maps and layout take seconds, so the
+    # connection goes back first.
+    session.commit()
+    map_ctx = {"trip_map": None, "flight_map": None, "map_attribution": "", "legend": []}
+    if sec.maps:
+        try:
+            map_ctx = _add_maps(days)
+        except Exception:                # a map problem never costs the PDF
+            import logging
+            logging.getLogger("yonder.trips.pdf").warning("trip maps failed", exc_info=True)
+    return {**map_ctx, **out}
 
 
 def _legend_colour(a: dict) -> str:
@@ -416,18 +461,62 @@ def _legend_colour(a: dict) -> str:
     return KIND_COLOURS.get(a.get("type"), DEFAULT_COLOUR)
 
 
+def _html(ctx: dict, *, first: bool = True, last: bool = True, page: int = 1) -> str:
+    tpl = trip_routes.templates.env.get_template("timeline_pdf.html")
+    return tpl.render(legend_colour=_legend_colour, first=first, last=last, page=page, **ctx)
+
+
 def render_timeline_html(session: Session, trip: Trip, sections: Sections | None = None,
                          user=None) -> str:
-    tpl = trip_routes.templates.env.get_template("timeline_pdf.html")
-    return tpl.render(legend_colour=_legend_colour,
-                      **timeline_context(session, trip, sections, user))
+    return _html(timeline_context(session, trip, sections, user))
+
+
+def _size(a: dict) -> float:
+    text = sum(len(r["value"]) for r in a["rows"]) + len(a["title"] or "") + len(a["subtitle"] or "")
+    return 1 + len(a["rows"]) / _ROWS + text / _CHARACTERS
+
+
+def _parts(days: list[dict]) -> list[list[dict]]:
+    """The days in parts of PART_SIZE or so; nearly every trip is one. A day that
+    runs into the next part has its heading there again."""
+    parts, size = [[]], 0.0
+    for day in days:
+        parts[-1].append({**day, "activities": []})
+        for a in day["activities"]:
+            if size + _size(a) > PART_SIZE and size:
+                if not parts[-1][-1]["activities"]:
+                    parts[-1].pop()
+                    parts.append([{**day, "activities": []}])
+                else:
+                    parts.append([{**day, "heading": f"{day['heading']} (continued)",
+                                   "activities": []}])
+                size = 0.0
+            size += _size(a)
+            parts[-1][-1]["activities"].append(a)
+    return parts
 
 
 def render_timeline_pdf(session: Session, trip: Trip, sections: Sections | None = None,
                         user=None) -> bytes:
+    """Raises Busy when other PDFs are being made."""
     from weasyprint import HTML          # heavy import; only on export
 
-    return HTML(string=render_timeline_html(session, trip, sections, user)).write_pdf()
+    session.commit()                     # nobody waits with a database connection
+    with _one_at_a_time():
+        ctx = timeline_context(session, trip, sections, user)
+        parts = _parts(ctx.pop("days"))
+        if len(parts) == 1:
+            return HTML(string=_html({**ctx, "days": parts[0]})).write_pdf()
+        from pypdf import PdfReader, PdfWriter
+        whole = PdfWriter()
+        for n, days in enumerate(parts):
+            page = HTML(string=_html({**ctx, "days": days}, first=n == 0, last=n == len(parts) - 1,
+                                     page=len(whole.pages) + 1)).write_pdf()
+            whole.append(PdfReader(io.BytesIO(page)))
+        whole.add_metadata({"/Title": f"{trip.name} — Timeline"})
+        out = io.BytesIO()
+        whole.write(out)
+        return out.getvalue()
 
 
 def pdf_filename(trip: Trip) -> str:

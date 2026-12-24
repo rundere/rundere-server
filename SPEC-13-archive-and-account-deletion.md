@@ -964,13 +964,20 @@ An imported file is hostile until proven otherwise:
 How it is built (`app/archive_read.py`, shared by both imports):
 
 - **The upload** has its own limit, `TX_IMPORT_MAX_MB` (100). A trip file may also unpack to 17 MB,
-  hold 200,000 JSON values, 200 people and 400 items with 1,700 filled-in fields, 2,000 pins and
-  250,000 characters between them, and no more: what the trip page and the PDF can lay out in a few
-  seconds. The compression ratio is of the entries that are read. A road line has 2,000 points at most
-  and a trip's lines 50,000 together. Making a file thins a longer line and leaves out those past the
-  total.
-- **The PDF** of any trip draws 100 drive maps at most, and all its maps share one total of points. A
-  drive past that is printed without its map, and says so.
+  hold 300,000 JSON values, 200 people and 2,000 items with 15,000 filled-in fields, 8,000 pins and
+  1,000,000 characters between them. That is far past what anyone enters for one trip, so a trip
+  someone made always fits. The compression ratio is of the entries that are read. A road line has
+  2,000 points at most and a trip's lines 50,000 together. Making a file thins a longer line and
+  leaves out those past the total.
+- **The PDF** is where a full trip costs most, so its limits are there, for any trip:
+  - One PDF is made at a time on a server. The next few wait up to 8 seconds, then get 503 with
+    `Retry-After` and "try again in a moment". Nobody waits, draws or lays out while holding a
+    database connection.
+  - It draws 100 drive maps at most, and all its maps share one total of points. A drive past that is
+    printed without its map, and says so.
+  - All its map tiles together may take 20 seconds. After that its maps have the plain background.
+  - A trip several times longer than most is laid out in parts, each from a new page. Its pages are
+    numbered without the total.
 - **Folder entries** in the zip, which zip tools add, are ignored but counted.
 - **Dates** are from 1900 to 2199 and a trip is 5 years at most, on the trip, its items and their
   cancellations. A trip outside that can't be made into a file until its owner corrects it.

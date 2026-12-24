@@ -326,6 +326,27 @@ if DEPS:
             r = c.get(f"/trips/{tid}{page}")
             assert r.status_code == 200 and "9999" in r.text, page
 
+    def test_a_very_full_real_trip_goes_there_and_back(tmp_path):
+        """A trip someone made always fits: 1,500 items with every field filled in,
+        6,000 pins and a million characters."""
+        ana = _user("ana")
+        per_item = 1_000_000 // 1500 - 120                 # the rest of an item is about 120
+        items = []
+        for n in range(1500):
+            when = f"2027-05-{1 + n % 9:02d}T{n % 24:02d}:{n // 9 % 60:02d}"
+            values = {"when": when, "endWhen": when, "airline": "Kelp Air", "flightNumber": f"KA {n}",
+                      "from": "AAA", "to": "BBB", "confirmation": f"K{n:05}",
+                      "mapLink": "https://maps.apple.com/?q=Kelp", "sourceLink": "Your booking",
+                      "notes": _words(n, per_item)}
+            points = [_at("airport", n % 80 + k / 10, "AAA", "from") for k in range(4)]
+            items.append(("flight", values, _geo(*points)))
+        tf = _read(_make(ana, _trip(ana, items=items), notes=True, booking=True), tmp_path)
+        got = tf.trip["timeline"]
+        assert (len(got), sum(len(i["values"]) for i in got)) == (1500, 15_000)
+        assert sum(len(i["geo"]["points"]) for i in got) == 6000
+        assert sum(len(t) for i in got for t in i["values"].values()) > 900_000
+        assert archive_read.count_values(json.dumps(tf.trip).encode()) < trip_file.LIMITS.max_values / 1.5
+
     def test_a_file_made_here_is_never_one_we_would_refuse(tmp_path):
         ana = _user("ana")
         for wrong in ({"end_date": "9999-12-31"}, {"start_date": "2027-05-01", "end_date": "2127-05-01"},
@@ -851,6 +872,11 @@ if DEPS:
             "points": [], "complete": True, "route": {
                 "polyline": line, "distance_km": 1, "duration_minutes": 1, "provider": "osrm"}})
 
+    def _words(seed, length):
+        """Text that packs like text: a repeated word would stop at the zip's ratio."""
+        lines = [hashlib.sha256(f"{seed} {n}".encode()).hexdigest() for n in range(length // 65 + 1)]
+        return " ".join(lines)[:length].strip()
+
     def _raw(depth):
         return b'{"id": ' + b"[" * depth + b"]" * depth + b"}"
 
@@ -887,12 +913,12 @@ if DEPS:
                     "airline", "flightNumber", "from", "to", "confirmation", "notes", "sourceLink")}})
                 for n in range(trip_file.MAX_FIELDS // 8 + 1)]),
             "too much text": _doc(timeline=[
-                _item(id=f"a-{n}", values={"notes": f"{n:05} " * 3300}) for n in range(13)]),
-            "too many lines": _doc(notes="a\n" * (trip_file.MAX_TEXT // 80 + 1)),
+                _item(id=f"a-{n}", values={"notes": _words(n, 19_900)}) for n in range(51)]),
+            "too many lines": _doc(notes="a" + "\n" * 19_000 + "a"),
             "names on every item": _doc(
                 travellers=[{"ref": f"t{n}", "name": f"{n:064}", "is_me": False} for n in range(100)],
                 timeline=[_item(id=f"a-{n}", **{"for": [f"t{k}" for k in range(100)]})
-                          for n in range(40)]),
+                          for n in range(160)]),
             "too many stops": _doc(timeline=[_item(geo={
                 "points": [pin] * (trip_file.MAX_STOPS + 1), "route": None, "complete": True})]),
             "too many pins": _doc(timeline=[_item(id=f"a-{n}", geo={
@@ -944,7 +970,7 @@ if DEPS:
             "wrong format": _zip(manifest={"format": "something-else"}),
             "older than the first": _zip(manifest={"format_version": 0}),
             "a line break after the server": _zip(manifest={"server_id": OTHER_SERVER[:35] + "\n"}),
-            "too many fields": _zip({**good, **{f"k{n}": 0 for n in range(200_000)}}),
+            "too many fields": _zip({**good, **{f"k{n}": 0 for n in range(300_000)}}),
             "made up server": _zip(manifest={"server_id": "x" * 65}),
         }
         return out

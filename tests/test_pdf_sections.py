@@ -572,3 +572,149 @@ def test_a_long_note_without_spaces_is_laid_out_quickly(trip):
         began = time.monotonic()
         assert pdf.render_timeline_pdf(s, s.get(Trip, trip["trip"])).startswith(b"%PDF")
     assert time.monotonic() - began < 10
+
+
+def _pdf(ids):
+    with SessionLocal() as s:
+        return pdf.render_timeline_pdf(s, s.get(Trip, ids["trip"]))
+
+
+def _pages(data):
+    import io
+    from pypdf import PdfReader
+    return [p.extract_text() for p in PdfReader(io.BytesIO(data)).pages]
+
+
+def test_a_very_long_trip_is_laid_out_in_parts(trip, monkeypatch):
+    """Everything is printed once, in order, with the pages numbered through."""
+    _drives(trip, 4)
+    whole = _pages(_pdf(trip))
+    assert f"Page 1 of {len(whole)}" in whole[0]
+    monkeypatch.setattr(pdf, "PART_SIZE", 3)
+    parts = _pages(_pdf(trip))
+    assert len(parts) > len(whole)
+    for n, text in enumerate(parts, 1):
+        assert f"Page {n}" in text and "PDF sections test · Timeline" in text
+        assert " of " not in text.split("Page ")[-1]
+    text = "\n".join(parts)
+    assert text.count("Travellers:") == text.count("Shared from Run·dere") == 1
+    assert "(continued)" in text.lower()
+    at = [text.index(x) for x in ("Hotel Example", "Stop 1", "Stop 2", "Stop 3", "Stop 4",
+                                  "Example Bistro", "Example Cabs")]
+    assert at == sorted(at)
+
+
+def test_parts_keep_every_item_and_no_empty_day(monkeypatch):
+    monkeypatch.setattr(pdf, "PART_SIZE", 2)
+    days = [{"heading": f"D{d}", "activities": [
+        {"rows": [], "title": f"{d}{n}", "subtitle": ""} for n in range(k)]}
+        for d, k in enumerate((1, 1, 3, 1))]
+    parts = pdf._parts(days)
+    assert [[(d["heading"], [a["title"] for a in d["activities"]]) for d in p] for p in parts] == [
+        [("D0", ["00"])], [("D1", ["10"])], [("D2", ["20"])], [("D2 (continued)", ["21"])],
+        [("D2 (continued)", ["22"])], [("D3", ["30"])]]
+    assert pdf._parts([]) == [[]]
+
+
+@pytest.fixture
+def client(trip, monkeypatch):
+    """Ada, signed in on the web."""
+    from fastapi.testclient import TestClient
+    from app import authn
+    from app.config import settings
+    from app.main import app
+    monkeypatch.setattr(settings, "auth_required", True)
+    with SessionLocal() as s:
+        token = authn.issue_access_token(s.get(User, trip["a"]))
+    return TestClient(app, headers={"Cookie": f"{settings.auth_cookie_name}={token}"}), {
+        "Authorization": f"Bearer {token}"}
+
+
+def test_one_pdf_at_a_time_and_the_rest_of_the_app_goes_on(trip, client, monkeypatch):
+    import threading
+    from app.main import app
+    from fastapi.testclient import TestClient
+    web, bearer = client
+    began, go, answers = threading.Event(), threading.Event(), []
+    real = pdf._add_maps
+
+    def slow(days):
+        began.set()
+        assert go.wait(20)
+        return real(days)
+    monkeypatch.setattr(pdf, "_add_maps", slow)
+    monkeypatch.setattr(pdf, "WAIT_SECONDS", 0.1)
+    url = f"/trips/{trip['trip']}/timeline.pdf"
+    first = threading.Thread(target=lambda: answers.append(web.get(url)))
+    first.start()
+    try:
+        assert began.wait(20)
+        if engine.dialect.name != "sqlite":                # no connection kept for a PDF
+            assert engine.pool.checkedout() == 0
+        assert web.get(f"/trips/{trip['trip']}").status_code == 200
+        busy = web.get(url)
+        assert (busy.status_code, busy.headers["retry-after"]) == (503, str(pdf.RETRY_SECONDS))
+        assert pdf.BUSY in busy.text
+        api = TestClient(app).get(f"/api/v1/trips/{trip['trip']}/timeline.pdf", headers=bearer)
+        assert (api.status_code, api.json()["detail"]) == (503, pdf.BUSY)
+        assert api.headers["retry-after"] == str(pdf.RETRY_SECONDS)
+    finally:
+        go.set()
+        first.join(30)
+    assert answers[0].status_code == 200 and answers[0].content.startswith(b"%PDF")
+    assert web.get(url).status_code == 200                 # and the next one has its turn
+
+
+def test_only_a_few_wait_for_their_pdf(monkeypatch):
+    """Each one waiting holds a worker the rest of the app needs."""
+    monkeypatch.setattr(pdf, "WAIT_SECONDS", 60)
+    taken = 0
+    try:
+        while pdf._queue.acquire(blocking=False):
+            taken += 1
+        assert taken == pdf._MAX_WAITING + 1
+        with pytest.raises(pdf.Busy):
+            with pdf._one_at_a_time():
+                pass
+    finally:
+        for _ in range(taken):
+            pdf._queue.release()
+
+
+def test_an_error_in_one_pdf_doesnt_hold_up_the_next(trip, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(pdf, "timeline_context", lambda *a: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            _pdf(trip)
+    assert _pdf(trip).startswith(b"%PDF")
+
+
+def test_a_tile_server_that_hangs_costs_one_pdf_so_much(trip, monkeypatch):
+    """One limit for every map together, not one each."""
+    import threading
+    import time
+    from app.config import settings
+    from app.trips import maps
+    _drives(trip, 6)
+    release, asked = threading.Event(), []
+
+    def hangs(*a):
+        asked.append(a)
+        release.wait(30)
+    monkeypatch.setattr(settings, "map_tile_url", "http://tiles.example.test/{z}/{x}/{y}.png")
+    monkeypatch.setattr(maps, "_tile", hangs)
+    real = maps.TileTime
+    monkeypatch.setattr(maps, "TileTime", lambda: real(0.5))
+    began = time.monotonic()
+    try:
+        html = _html(trip)
+    finally:
+        release.set()
+    assert time.monotonic() - began < 5
+    assert html.count("data:image/png;base64,") == 8       # six drives, the trip, the flight: all drawn
+    assert 0 < len(asked) <= 6                             # the first map's; no other map asked
+
+
+def test_the_tile_limit_is_twenty_seconds():
+    from app.trips import maps
+    assert maps.TileTime().left == 20
