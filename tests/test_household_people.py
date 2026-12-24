@@ -922,6 +922,21 @@ def test_taking_them_off_and_adding_them_again_still_waits(w):
     assert sees(w, "sam", theirs) and sees(w, "sam", third)
 
 
+def test_off_the_only_trip_and_back_opens_nothing(w):
+    """With no trip left on which Ana sees Mia, there is nobody for her to add."""
+    mia = person(w)
+    theirs = trip(w, "cam", mia, w.travellers["ana"])
+    child_login(w, mia)
+    w.client.post(f"/trips/{theirs}/travelers/{mia}/remove", headers=w.heads["ana"])
+    w.client.post(f"/trips/{theirs}/travelers", headers=w.heads["ana"], data={"traveler_id": mia})
+    assert not sees(w, "sam", theirs)
+    with SessionLocal() as s:
+        assert s.get(m.TripTraveler, (theirs, mia)) is None
+        who_svc.add_to_roster(s, theirs, s.get(m.TravelerIdentity, mia))    # as a booking would
+        s.commit()
+    assert waits(theirs, mia) and not sees(w, "sam", theirs)
+
+
 def test_a_deleted_trip_and_a_new_owner_keep_the_answer_open(w):
     """Cam deletes the trip Mia waited on; later Cam's account goes, and Ada gets
     the trip that is left."""

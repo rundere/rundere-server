@@ -730,12 +730,6 @@ def _roster_travelers(session: Session, trip_id: str) -> list[TravelerOut]:
     return sorted(out, key=lambda t: who.order_key(t.id, t.display_name, with_login, me))
 
 
-def _traveler_ids_with_accounts(session: Session, traveler_ids: list[int]) -> set[int]:
-    """Which of these roster people have a Run·dere account (User.traveler_id, D-112)."""
-    from app.trips import who
-    return who.with_login(session, traveler_ids)
-
-
 def _activity_out(a: TripActivity, traveler_ids: list[int] | None = None, *,
                   sees: bool = False, names: dict[str, str] | None = None) -> ActivityOut:
     """`sees` = the caller may see proposals on this trip (scope.sees_proposals,

@@ -607,6 +607,9 @@ for admins. It is driven by the registry of §1.1, and these rules hold:
   still has a pending request whose date has come. A cancel takes the same
   lock, so a cancel and a purge of one account never interleave. Only the
   operator's `--now` skips the check (§3.6).
+- **One purge at a time on the whole server.** Two accounts deleted at the same
+  moment would hand trips and people to each other. The second waits for the
+  first to commit, before it reads anything.
 - **Guards count under a lock.** The last-admin guard (§3.1) locks the admin
   rows before it counts them, in the request, the purge and the admin's role
   and active switches, so two changes at once can't both pass it. Postgres
@@ -628,7 +631,8 @@ for admins. It is driven by the registry of §1.1, and these rules hold:
     are cleared. Their homes and profiles are deleted.
   - Otherwise the row is deleted with its homes and profiles.
   - Guests who were only on the leaver's deleted trips, are on no other trip
-    and are linked to no account are deleted too.
+    and are linked to no account are deleted too, unless they belong to another
+    account that still exists or are in a household (SPEC-16 §6).
   - *Since D-265 (5.1) a traveller has an owner (`owner_id`).* A guest the
     leaver owned that a surviving trip still lists passes to the owner of the
     earliest such trip, or to nobody (admins only), as a name only: aliases, travel
