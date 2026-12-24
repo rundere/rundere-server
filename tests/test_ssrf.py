@@ -98,6 +98,13 @@ def test_public_fetch_ignores_the_integration_allowlist(monkeypatch):
         netpolicy.vetted_addresses("airtrail", 3000, public_only=True)
 
 
+def test_the_old_private_ipv6_range_is_not_public():
+    """Python calls fec0::/10 global (RFC 3879 retired it, and some networks kept it)."""
+    for address in ("fec0::1", "feff::1", "fc00::1", "fe80::1"):
+        assert not _REAL_PUBLIC(ipaddress.ip_address(address)), address
+    assert _REAL_PUBLIC(ipaddress.ip_address("2606:4700::1111"))
+
+
 def test_nat64_and_mapped_addresses_are_judged_by_their_ipv4():
     pub = _REAL_PUBLIC
     assert not pub(ipaddress.ip_address("64:ff9b::a00:1"))       # NAT64 → 10.0.0.1

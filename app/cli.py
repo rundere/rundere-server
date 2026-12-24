@@ -138,7 +138,7 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
             user = authn.create_user(session, username, pw, email=_opt(args, "--email"),
                                      is_admin="--admin" in args,
                                      traveler_id=int(traveler_id) if traveler_id else None)
-        except authn.TravellerTaken as e:
+        except (authn.NotLinkable, authn.TravellerTaken) as e:
             print(e)
             return 1
         print(f"created user {username!r}"
@@ -198,14 +198,15 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
             print("usage: link-traveler <username> <traveler_id>")
             return 2
         tid = int(args[1])
-        if session.get(TravelerIdentity, tid) is None:
+        found = session.get(TravelerIdentity, tid)
+        if found is None or found.link_id is not None:      # a name on a linked trip
             print(f"no traveler with id {tid} (see /admin -> Travellers)")
             return 1
         if _in_household(session, tid):
             return 1
         try:
             authn.link_traveller(session, user, tid)
-        except authn.TravellerTaken as e:
+        except (authn.NotLinkable, authn.TravellerTaken) as e:
             print(e)
             return 1
         session.commit()

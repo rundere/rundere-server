@@ -124,15 +124,19 @@ class Here:
         self._was: dict[tuple[str, str], list[tuple[str, str]]] = {}
         for kind, origin, server, local in session.query(
                 Origin.kind, Origin.origin_id, Origin.server_id, Origin.local_id).filter(
-                Origin.user_id == user.id, Origin.via == VIA):
+                Origin.user_id == user.id, Origin.via == VIA):       # never a link's own
             self._was.setdefault((kind, origin), []).append((server, local))
         self._alive = {kind: {i for (i,) in session.query(model.id).filter(owner == user.id)}
                        for kind, (model, owner) in _KINDS.items()}
+        # A trip on another server that they joined is somebody else's (SPEC-14 §6.2).
+        self._alive["trip"] = {i for (i,) in session.query(Trip.id).filter(
+            Trip.owner_id == user.id, scope.not_linked())}
         # A file the retention job removed is a name without a file (D-196).
         self._alive["document"] = {i for (i,) in session.query(Document.id).filter(
             Document.owner_id == user.id, Document.purged_at.is_(None))}
         self._alive["activity"] = {i for (i,) in session.query(TripActivity.id).join(
-            Trip, Trip.id == TripActivity.trip_id).filter(Trip.owner_id == user.id)}
+            Trip, Trip.id == TripActivity.trip_id).filter(
+            Trip.owner_id == user.id, scope.not_linked())}
         # An archive from before 5.3 doesn't say which server it is from, but its
         # ids do: one of theirs in it, and it was this one.
         said = [(kind, self.server_id, i) for kind, rows in plan["ids"].items() for i in rows]
@@ -482,9 +486,10 @@ def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
 
 
 def _people_of(session: Session, user: User) -> list[TravelerIdentity]:
-    """Those without a login whom this person made or whose household they manage."""
+    """Those without a login whom this person made or whose household they manage.
+    Never a name that a joined trip came with (SPEC-14 §6.1)."""
     return session.query(TravelerIdentity).filter(
-        (TravelerIdentity.owner_id == user.id) & TravelerIdentity.household_id.is_(None)
+        scope.own_people(), (TravelerIdentity.owner_id == user.id) & TravelerIdentity.household_id.is_(None)
         | scope.managed_people(session, user), scope.no_account(),
         TravelerIdentity.kind != "self").all()
 
@@ -663,7 +668,7 @@ class Import:
         done = self.state["people"]      # person -> traveller: a stopped run's work
         living = {p.id for p in _people_of(self.s, user)}
         taken = {n for (n,) in self.s.query(TravelerIdentity.display_name)
-                 .filter(TravelerIdentity.owner_id == user.id)}
+                 .filter(TravelerIdentity.owner_id == user.id, scope.own_people())}
         household = []
         for p, m in zip(self.plan["people"], match_people(self.s, user, self.plan, self.here)):
             if done.get(p["person"]) in living:
@@ -722,7 +727,7 @@ class Import:
         elif not new:
             row = self.s.query(TravelerIdentity).filter(
                 TravelerIdentity.id == row.id, TravelerIdentity.owner_id == user.id,
-                TravelerIdentity.household_id.is_(None), scope.no_account(),
+                TravelerIdentity.household_id.is_(None), scope.no_account(), scope.own_people(),
             ).with_for_update().populate_existing().first()
         if not new:
             if row is None:

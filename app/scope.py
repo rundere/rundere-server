@@ -22,6 +22,14 @@ captures and batches, read-only, and never their journal. Admins edit only
 ownerless rows, which nobody else can clean up. This is an in-app policy, not
 encryption; the server operator can always read the database.
 
+**A linked trip** (SPEC-14 §6.2, D-272) is the copy of a trip on another server.
+Only the person whose copy it is sees it: no roster place, share, household,
+ownerless rule or support access opens one. Everyone's role on it is `viewer`, theirs
+too, with sign-in off as well, so every edit, delete, share and filing check refuses.
+What they may do with it (leave, refresh, attach a journal entry) has checks of its
+own. The test is the trip's `source`, asked before anything else, so a copy whose link
+row is missing is still nobody's to change.
+
 Every function is a **no-op with auth disabled** (`user is None`, the pre-4.0
 single-user world), so wiring these in changes nothing until TX_AUTH_REQUIRED
 is on. **With auth on, no user sees nothing** (YONDER-293): a route that skips
@@ -138,10 +146,56 @@ def note_support_view(user, owner_id) -> None:
 
 def _trip_by_support(session, user, trip, loaded=None) -> bool:
     """Is support access the only reason `user` sees this trip?"""
-    if user is None or not is_admin(user) or not trip.owner_id or trip.owner_id == user.id:
+    if (user is None or not is_admin(user) or not trip.owner_id or trip.owner_id == user.id
+            or is_linked(trip)):
         return False
     return not (_is_traveller(session, user, trip, loaded)
                 or _is_member(session, user, trip, loaded))
+
+
+# --------------------------------------------------------------------------- linked trips
+LINKED = "linked"                 # Trip.source of a copy (SPEC-14 §6.1)
+
+
+def is_linked(trip) -> bool:
+    """Is this the copy of a trip on another server?"""
+    return trip is not None and trip.source == LINKED
+
+
+def not_linked():
+    """`not is_linked`, for query(Trip)."""
+    return Trip.source != LINKED
+
+
+def _holds(user, trip) -> bool:
+    """Is this linked copy the person's own?"""
+    return user is not None and trip.owner_id is not None and trip.owner_id == user.id
+
+
+def linked_trip_or_none(session, user, trip_id):
+    """The person's own copy of a linked trip, for the few things they may do to one
+    (leave it, refresh it). None for any other trip, theirs or not."""
+    trip = session.get(Trip, trip_id)
+    return trip if is_linked(trip) and _holds(user, trip) else None
+
+
+def is_own_trip(user, trip) -> bool:
+    """Does this trip belong to them on this server? Never a linked copy: that is
+    somebody else's trip."""
+    return not is_linked(trip) and _holds(user, trip)
+
+
+def own_trips(user_id):
+    """`is_own_trip`, for query(Trip)."""
+    return and_(Trip.owner_id == user_id, not_linked())
+
+
+def own_people():
+    """For query(TravelerIdentity): people of this server, not the names a linked
+    trip came with (SPEC-14 §6.1). In every query that offers, lists or matches a
+    traveller."""
+    from app.models import TravelerIdentity
+    return TravelerIdentity.link_id.is_(None)
 
 
 # Trip access is two-tier (D-122):
@@ -216,39 +270,58 @@ def trip_filter(session, user, *, support: bool = True):
 
     `support=False` is an admin's own LIST (D-267): trips seen only through
     support access stay out of it unless the admin asks for them, though each
-    one still opens."""
+    one still opens.
+
+    A linked trip is in it for the person whose copy it is, and nobody else."""
     if unrestricted(user):
         return true()
     if user is None:
         return false()
-    cond = Trip.owner_id == user.id
+    others = []
     if is_admin(user):
-        cond = or_(cond, Trip.owner_id.is_(None))
+        others.append(Trip.owner_id.is_(None))
         if support:
-            cond = or_(cond, Trip.owner_id.in_(sharing_owner_ids()))
+            others.append(Trip.owner_id.in_(sharing_owner_ids()))
     extra = _member_trip_ids(session, user) | _roster_trip_ids(session, user)
-    return or_(cond, Trip.id.in_(extra)) if extra else cond
+    if extra:
+        others.append(Trip.id.in_(extra))
+    own = Trip.owner_id == user.id
+    return or_(own, and_(not_linked(), or_(*others))) if others else own
 
 
 def filing_trip_filter(session, user):
     """Trips a user's captures can be FILED into (4.1): their own and ones they
     travel on — never someone else's just because the user is an admin, and not
-    view-only shares. Ownerless trips: admins only. `true()` with auth off."""
+    view-only shares. Ownerless trips: admins only. Every trip with auth off.
+    Never a linked trip: what was filed there would be lost at its next refresh
+    (SPEC-14 §6.2)."""
     if unrestricted(user):
-        return true()
+        return not_linked()
     if user is None:
         return false()
     cond = Trip.owner_id == user.id
     if is_admin(user):
         cond = or_(cond, Trip.owner_id.is_(None))
     roster = _roster_trip_ids(session, user)
-    return or_(cond, Trip.id.in_(roster)) if roster else cond
+    return and_(not_linked(), or_(cond, Trip.id.in_(roster)) if roster else cond)
+
+
+def travel_filter(session, user):
+    """The trips a person is going on, for what follows their next one (D-259): those
+    they could file into, and the linked trips they joined."""
+    fileable = filing_trip_filter(session, user)
+    if user is None:
+        return true() if unrestricted(user) else fileable
+    return or_(fileable, and_(Trip.source == LINKED, Trip.owner_id == user.id))
 
 
 def _own_trip_ids(session, user) -> set[str]:
-    """Trips the user owns, is shared or travels on; never by support access."""
-    return ({row[0] for row in session.query(Trip.id).filter(Trip.owner_id == user.id)}
-            | _member_trip_ids(session, user) | _roster_trip_ids(session, user))
+    """Trips of this server the user owns, is shared or travels on; never by support
+    access, and never a linked trip, whose people nobody here knows by it."""
+    ids = _member_trip_ids(session, user) | _roster_trip_ids(session, user)
+    mine = Trip.owner_id == user.id
+    return {row[0] for row in session.query(Trip.id).filter(
+        not_linked(), or_(mine, Trip.id.in_(ids)) if ids else mine)}
 
 
 def _trip_people(session, trips) -> set[str]:
@@ -338,7 +411,7 @@ def acts_for_filter(session, user):
         may = or_(may, and_(TravelerIdentity.household_id.is_(None),
                             or_(traveler_filter(session, user, household=False),
                                 TravelerIdentity.owner_id.is_(None))))
-    return and_(may, TravelerIdentity.generic.is_(False), no_account())
+    return and_(may, TravelerIdentity.generic.is_(False), own_people(), no_account())
 
 
 def can_act_for(session, user, traveler_id: int) -> bool:
@@ -384,7 +457,7 @@ def visible_traveler_ids(session, user, *, household: bool = True,
             ids |= {row[0] for row in session.query(User.traveler_id)
                     .filter(User.id.in_(people), User.traveler_id.isnot(None))}
     ids |= {row[0] for row in session.query(TravelerIdentity.id)
-            .filter(TravelerIdentity.owner_id == user.id)}
+            .filter(TravelerIdentity.owner_id == user.id, own_people())}
     if household:
         ids |= {tid for _, tid in household_people(session, user) if tid is not None}
         ids |= {row[0] for row in session.query(TravelerIdentity.id)
@@ -397,7 +470,7 @@ def traveler_filter(session, user, *, household: bool = True):
     from app.models import TravelerIdentity
     ids = visible_traveler_ids(session, user, household=household)
     if ids is None:
-        return true()
+        return own_people()
     return TravelerIdentity.id.in_(ids) if ids else false()
 
 
@@ -432,6 +505,8 @@ def can_view_trip(session, user, trip) -> bool:
         return True
     if user is None:
         return False
+    if is_linked(trip):
+        return _holds(user, trip)
     if trip.owner_id is not None and trip.owner_id == user.id:
         return True
     if _admin_sees(session, user, trip.owner_id):         # ownerless, or support access
@@ -443,8 +518,9 @@ def can_edit_trip(session, user, trip, loaded=None) -> bool:
     """Full access: owner/traveller, or an admin for an ownerless trip. Explicit
     (non-traveller) shares and support access are view-only, so NOT editors
     (D-122, D-211). A demo server edits nothing (D-198): every edit check, and
-    the API's `can_edit`, follows from this one answer."""
-    if trip is None:
+    the API's `can_edit`, follows from this one answer. Nobody edits a linked trip
+    (SPEC-14 §6.2)."""
+    if trip is None or is_linked(trip):
         return False
     from app import demo
     if demo.read_only():
@@ -466,9 +542,13 @@ def trip_role(session, user, trip, loaded=None) -> str | None:
     without access. owner/traveller/admin are exactly the editors
     (`can_edit_trip`; admin = an ownerless trip); viewer is an explicit share for
     a non-traveller or an admin under support access, both view-only (D-122,
-    D-211). Auth off: owner (the single user owns everything)."""
+    D-211). Auth off: owner (the single user owns everything). A linked trip:
+    viewer for the person whose copy it is, whatever the host calls them, and
+    nothing for anyone else (SPEC-14 §6.2)."""
     if trip is None:
         return None
+    if is_linked(trip):
+        return "viewer" if can_view_trip(session, user, trip) else None
     if unrestricted(user):
         return "owner"
     if user is None:
@@ -521,7 +601,7 @@ def can_manage_trip(session, user, trip) -> bool:
 def can_share_trip(user, trip) -> bool:
     """Decide who sees the trip: its owner, or an admin for an ownerless trip
     (D-211). An admin who also travels on an ownerless trip still may."""
-    if user is None or trip is None:
+    if user is None or trip is None or is_linked(trip):
         return False
     return bool((trip.owner_id and trip.owner_id == user.id) or _admin_edits(user, trip.owner_id))
 
@@ -530,7 +610,9 @@ def has_manager(session, trip) -> bool:
     """Can somebody act for this trip today: sign in and take a share back? An
     ownerless one has the admins. One whose owner is deactivated, waiting to be
     deleted (D-242) or gone has nobody, so it isn't sent to other servers
-    meanwhile (SPEC-14 §5.4)."""
+    meanwhile (SPEC-14 §5.4). A linked trip's own host sends it, nobody else."""
+    if is_linked(trip):
+        return False
     if trip.owner_id is None:
         return True
     owner = session.get(User, trip.owner_id)
@@ -619,8 +701,11 @@ def same_owner_filter(item):
 def may_file_into(session, item, trip_id) -> bool:
     """Can this capture's owner still file into the trip it's linked to? Asked
     again when it's logged (D-270), because a link can outlive their place on
-    the trip. True for an ownerless capture (admins only) and with sign-in off."""
+    the trip. True for an ownerless capture (admins only) and with sign-in off,
+    but never into a linked trip."""
     from app.config import settings
+    if is_linked(session.get(Trip, trip_id)):
+        return False
     if not settings.auth_required or item.owner_id is None:
         return True
     owner = session.get(User, item.owner_id)

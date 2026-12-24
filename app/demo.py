@@ -40,7 +40,7 @@ READ_ONLY_MESSAGE = "Demo is read-only: the sample trips can be viewed but not c
 _WRITE_ALLOWED = {"/login", "/logout", "/api/v1/auth/login", "/api/v1/auth/refresh",
                   "/api/v1/auth/logout"}
 # Gone entirely on a demo server, whatever the method (404).
-_CLOSED_EXACT = {"/mcp", "/setup", "/register", "/forgot", "/join"}
+_CLOSED_EXACT = {"/mcp", "/setup", "/register", "/forgot", "/join", "/trips/join"}
 _CLOSED_PREFIX = ("/oauth/", "/oidc/", "/.well-known/oauth", "/ingest", "/reset/",
                   "/admin", "/users", "/settings/integrations", "/settings/mail",
                   "/settings/notifications", "/account/tokens", "/account/connected-apps",
@@ -49,7 +49,7 @@ _CLOSED_PREFIX = ("/oauth/", "/oidc/", "/.well-known/oauth", "/ingest", "/reset/
                   # D-242: nor account deletion.
                   "/account/delete",
                   # SPEC-14 §8: nor links to other servers.
-                  "/link/",
+                  "/link/", "/trips/join/", "/trips/linked/",
                   # D-276: nor importing a trip file (making one is refused as a write).
                   "/trips/import",
                   # D-275: nor a whole account's archive.

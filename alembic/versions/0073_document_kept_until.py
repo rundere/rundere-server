@@ -7,14 +7,14 @@ night. Empty for every file there is: the rule alone decides, as before.
 Safe to run again, and on a fresh database (the baseline is built from the
 current models, which already have it).
 
-Revision ID: 0072
-Revises: 0068
+Revision ID: 0073
+Revises: 0072
 """
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0072"
-down_revision = "0068"
+revision = "0073"
+down_revision = "0072"
 branch_labels = None
 depends_on = None
 

@@ -75,6 +75,8 @@ NOT_INCLUDED = (
     "The AI call log and Discovery run history.",
     "Server-wide data: the packing catalogue, the phrasebook, rules and settings.",
     "Who your trips are shared with.",
+    "Trips on other servers that you joined. They belong to the people who shared them. "
+    "Your own journal entries about them are in journal.json.",
     "Who else has an account in your household.",
     "Other people's data. On a trip shared with you, only what you added; other "
     "travellers appear as names. Costs on your own trips that you can't see are "
@@ -197,8 +199,8 @@ def people_section(session: Session, user: User, persons: _Persons | None = None
                    origins: _Origins | None = None) -> dict:
     """The people without a login this person looks after, in full (SPEC-13 §7.2):
     those of the household they manage (SPEC-16 §8), and the travellers they made
-    that no household has. Never anyone with an account, nor the preferences
-    someone entered themself while they had one (D-289)."""
+    that no household has. Never anyone with an account, nor a name on a linked trip,
+    nor the preferences someone entered themself while they had one (D-289)."""
     from app.trips import who
     persons = persons if persons is not None else _Persons()
     origins = origins or _Origins(session, user)
@@ -206,7 +208,7 @@ def people_section(session: Session, user: User, persons: _Persons | None = None
             .filter(or_(scope.managed_people(session, user),
                         and_(TravelerIdentity.owner_id == user.id,
                              TravelerIdentity.household_id.is_(None),
-                             TravelerIdentity.kind != "self",
+                             TravelerIdentity.kind != "self", scope.own_people(),
                              TravelerIdentity.generic.is_(False), scope.no_account())))
             .order_by(TravelerIdentity.display_name, TravelerIdentity.id).all())
     return {"people": [{
@@ -545,7 +547,7 @@ def trip_section(session: Session, user: User, trip: Trip,
     from app.trips import who as who_svc
 
     origins = origins or _Origins(session, user)
-    owned = trip.owner_id == user.id
+    owned = scope.is_own_trip(user, trip)
     role = "owner" if owned else scope.trip_role(session, user, trip)
     people = _People(session, user)
     roster: set[int] | None = None
@@ -630,18 +632,19 @@ def trips_for(session: Session, user: User) -> list[Trip]:
     """The trips in a person's archive: the ones they own, and the ones shared
     with them as a traveller or by an explicit share. Every one passes the
     app's own trip gate; a trip seen only as an admin (ownerless, or through
-    support access, D-211) is in nobody's archive, nor is a copy linked from
-    another server (SPEC-14): its owner there has it."""
+    support access, D-211) is in nobody's archive. Nor is a linked trip (SPEC-14
+    §6.2): it is somebody else's, on their server. The person's journal entries about
+    it are in journal.json like the rest."""
     mine = {row[0] for row in
             session.query(TripMember.trip_id).filter(TripMember.user_id == user.id).all()}
     if user.traveler_id is not None:
         mine |= {row[0] for row in session.query(TripTraveler.trip_id)
                  .filter(TripTraveler.traveler_id == user.traveler_id,
                          scope.open_roster()).all()}
-    visible = (session.query(Trip).filter(scope.trip_filter(session, user))
+    visible = (session.query(Trip).filter(scope.trip_filter(session, user), scope.not_linked())
                .order_by(Trip.start_date, Trip.id).all())
-    return [t for t in visible if t.source != "linked"
-            and (t.owner_id == user.id or (t.owner_id is not None and t.id in mine))]
+    return [t for t in visible
+            if t.owner_id == user.id or (t.owner_id is not None and t.id in mine)]
 
 
 # --------------------------------------------------------------------------- places.json

@@ -274,6 +274,12 @@ def run(session_factory, *, today: date | None = None, dry_run: bool = False,
         except Exception:
             log.exception("retention: the trip-link step failed; retried tomorrow")
         try:
+            from app import linked_trips
+            with session_factory() as session:
+                linked_trips.tidy(session)                     # SPEC-14 §6.1
+        except Exception:
+            log.exception("retention: the linked-trip step failed; retried tomorrow")
+        try:
             from app import households
             with session_factory() as session:
                 households.expire_due(session)                 # SPEC-16 §6

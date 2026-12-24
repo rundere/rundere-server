@@ -5,7 +5,7 @@ import rules as rules_module
 import wtforms
 from sqladmin import Admin, ModelView
 
-from app import models
+from app import models, scope
 from planning import catalog as _catalog
 from discover.resolvers.language import PHRASE_KEYS as _PHRASE_KEYS
 
@@ -144,6 +144,7 @@ def mount_admin(app, engine) -> None:
         column_details_list = column_list
         column_labels = {"display_name": "Name", "kind": "Kind",
                          "generic": "Placeholder guest"}
+
         form_columns = ["display_name", "kind", "generic"]
         # `kind` is a closed vocabulary (self | guest, D-35) — force the choice.
         form_overrides = {"kind": wtforms.SelectField}
@@ -161,20 +162,20 @@ def mount_admin(app, engine) -> None:
                         "an account. Untick it to make this a real traveller."},
         }
 
-        # Someone in a household is its managers' alone (SPEC-16 §4): not listed,
-        # and by id as missing as a wrong one, for the list, search, details,
-        # edit, rename and delete alike.
+        # Someone in a household is its managers' alone (SPEC-16 §4), and a name on a
+        # linked trip its joiner's (SPEC-14 §6.1): not listed, and by id as missing as a
+        # wrong one, for the list, search, details, edit, rename and delete alike.
         def list_query(self, request):
             return super().list_query(request).where(
-                models.TravelerIdentity.household_id.is_(None))
+                scope.own_people(), models.TravelerIdentity.household_id.is_(None))
 
         def count_query(self, request):
             return super().count_query(request).where(
-                models.TravelerIdentity.household_id.is_(None))
+                scope.own_people(), models.TravelerIdentity.household_id.is_(None))
 
         def _stmt_by_identifier(self, identifier):
             return super()._stmt_by_identifier(identifier).where(
-                models.TravelerIdentity.household_id.is_(None))
+                scope.own_people(), models.TravelerIdentity.household_id.is_(None))
 
         async def on_model_delete(self, model, request):
             from app.db import SessionLocal

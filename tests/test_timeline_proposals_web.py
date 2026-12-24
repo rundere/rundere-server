@@ -3,6 +3,7 @@ proposals — how each state renders, the Unscheduled and Notes groups, Move
 to…, lock / Lock all and their Undo, unlock, discard, the day-start setting,
 and that only the trip's editors get any of it. The API is tested in
 test_timeline_proposals_api.py. All names, places and times are invented."""
+import html
 import json
 import re
 import sys
@@ -151,6 +152,21 @@ if DEPS:
         row = _row(ids["late"])
         assert row.values["when"] == f"{DAY}T19:00" and row.values["endWhen"] == f"{DAY}T21:00"
         assert row.starts_at == f"{DAY}T19:00" and row.proposed_start == "2031-05-03T14:00"
+
+    @pytest.mark.parametrize("said, kept", [("owner", True), ("stranger", False), (7, False)])
+    def test_undo_keeps_who_proposed_it(world, said, kept):
+        """What the page sends back isn't trusted to name just anyone."""
+        ids, ck = world
+        _move(ids, ck, "late", day="2031-05-03", time="14:00")
+        assert _row(ids["late"]).proposed_by == ids["owner"]
+        r = client.post(_url(ids, "late", "lock"), cookies=ck["owner"])
+        undo = json.loads(html.unescape(re.search(r'name="undo" value="([^"]+)"', r.text).group(1)))
+        assert undo[0]["proposed_by"] == ids["owner"]
+        undo[0]["proposed_by"] = ids.get(said, said)
+        r = client.post(f"/trips/{ids['trip']}/lock/undo", data={"undo": json.dumps(undo)},
+                        cookies=ck["owner"])
+        assert "Undone." in r.text
+        assert _row(ids["late"]).proposed_by == (ids["owner"] if kept else None)
 
     def test_undo_leaves_an_item_changed_since(world):
         ids, ck = world

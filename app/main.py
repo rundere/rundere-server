@@ -422,6 +422,7 @@ from app.review.routes import inbox_router  # noqa: E402
 from app.review.routes import router as review_router  # noqa: E402
 from app.trips.routes import router as trips_router  # noqa: E402
 from app.trips.link_routes import router as trip_links_router  # noqa: E402
+from app.trips.linked_routes import router as linked_trips_router  # noqa: E402
 from app.trips.file_routes import router as trip_file_router  # noqa: E402
 from app.trips.packing_settings import router as packing_settings_router  # noqa: E402
 from app.trips.costs import router as costs_router  # noqa: E402
@@ -433,6 +434,7 @@ app.include_router(capture_router)
 # Before trips_router, so /{trip_id}/… patterns never meet the settings paths.
 app.include_router(packing_settings_router)
 app.include_router(trip_links_router)
+app.include_router(linked_trips_router)       # SPEC-14 §6: /trips/join and the copies
 app.include_router(trip_file_router)      # /trips/import
 app.include_router(trips_router)
 app.include_router(costs_router)
@@ -533,7 +535,11 @@ def ownerless_counts(session) -> dict[str, int]:
 def _warn_risky_auth_config() -> None:
     """Say so at start-up when the auth settings leave a server exposed
     (YONDER-293). Warnings, not refusals: a LAN-only install may mean it."""
-    from app import trip_links
+    from app import linked_trips, trip_links
+    if settings.links_join and not linked_trips.joining():
+        log.warning("TX_LINKS_JOIN is on but nobody here can join a trip on another server: "
+                    "that needs TX_AUTH_REQUIRED on and TX_SECRETS_KEY (or TX_SECRETS_KEYS), "
+                    "and never works on a demo server.")
     if settings.links_host and not trip_links.hosting():
         log.warning("TX_LINKS_HOST is on but trips can't be shared with other servers: that "
                     "needs TX_AUTH_REQUIRED on and TX_PUBLIC_BASE_URL starting with https://, "
@@ -613,6 +619,12 @@ def startup() -> None:
         retention.start(SessionLocal)
     except Exception:                       # pragma: no cover
         log.exception("retention job failed to start; nothing is removed until it does")
+    try:
+        # SPEC-14 §6.3: keep the copies of trips on other servers up to date.
+        from app import linked_trips
+        linked_trips.start(SessionLocal)
+    except Exception:                       # pragma: no cover
+        log.exception("linked trips are refreshed only when they are opened")
     try:
         # YONDER-253 (D-197): the health monitor behind admin notifications.
         from app.notify import monitor

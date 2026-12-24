@@ -192,7 +192,10 @@ def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int
     too. A booking that names them, or picking them again, isn't agreeing.
 
     - Waiting on any trip of the owner's, or when taken off one (RosterWait).
-    - Or on every trip of someone else's where the owner sees them."""
+    - Or on every trip of someone else's where the owner sees them.
+
+    A trip the owner joined on another server says nothing either way: its host put
+    them there (SPEC-14 §6.1)."""
     from app import scope
     from app.models import Trip, User
     ids = {int(t) for t in traveler_ids}
@@ -203,7 +206,7 @@ def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int
         return set()
     rows = (session.query(TripTraveler.traveler_id, TripTraveler.awaiting_owner)
             .join(Trip, Trip.id == TripTraveler.trip_id)
-            .filter(TripTraveler.traveler_id.in_(ids)))
+            .filter(TripTraveler.traveler_id.in_(ids), scope.not_linked()))
     waits = {t for t, _ in rows.filter(TripTraveler.awaiting_owner.is_(True),
                                        Trip.owner_id == owner_id)}
     waits |= {t for (t,) in session.query(RosterWait.traveler_id).filter(
@@ -312,6 +315,15 @@ def remove_from_roster(session: Session, trip_id: str, traveler_id: int) -> bool
 # D-289, amending D-251: being put on a trip by someone else isn't agreeing that
 # your diet, allergies, budget and mobility shape it.
 
+def _elsewhere(session: Session, trip_id: str) -> bool:
+    """Is this the copy of a trip on another server (SPEC-14 §6.2)? That server plans it.
+    Joining it here says nothing about preferences, there or here, so nobody on it is
+    asked, counted or listed as missing, and there is no answer to give."""
+    from app import scope
+    from app.models import Trip
+    return scope.is_linked(session.get(Trip, trip_id))
+
+
 def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
     """(who counts, who doesn't) on a trip, each by name. The one place that
     decides whose preferences are read for anyone but themself.
@@ -332,7 +344,7 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
     from app.models import TravelerIdentity
     rows = {r.traveler_id: r for r in
             session.query(TripTraveler).filter(TripTraveler.trip_id == trip_id).all()}
-    if not rows:
+    if not rows or _elsewhere(session, trip_id):
         return [], []
     asking = settings.auth_required
     logins = with_login(session, rows) if asking else set()
@@ -359,7 +371,7 @@ def my_answer(session: Session, trip_id: str, ident) -> dict | None:
     and when. None when there is nothing to ask them. For the person alone:
     never build it for someone else."""
     row = (session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id})
-           if _can_be_asked(session, ident) else None)
+           if _can_be_asked(session, ident) and not _elsewhere(session, trip_id) else None)
     if row is None or row.awaiting_owner:      # not on the trip until let in (SPEC-16 §6)
         return None
     at = row.prefs_no_at or row.prefs_yes_at           # both set reads as no, everywhere
@@ -387,7 +399,8 @@ def answer(session: Session, trip_id: str, user, include: bool) -> bool:
     from app.models import TravelerIdentity, User
     ident = (session.get(TravelerIdentity, user.traveler_id)
              if user is not None and user.traveler_id is not None else None)
-    if not _can_be_asked(session, ident) or not _still_linked(session, user.id, ident.id):
+    if (not _can_be_asked(session, ident) or _elsewhere(session, trip_id)
+            or not _still_linked(session, user.id, ident.id)):
         return False
     said, other = TripTraveler.prefs_yes_at, TripTraveler.prefs_no_at
     if not include:
@@ -413,7 +426,10 @@ def unanswered_trips(session: Session, ident) -> set[str]:
     """The trips this person hasn't answered on, for Home's question."""
     if not _can_be_asked(session, ident):
         return set()
+    from app import scope
+    from app.models import Trip
     return {t for (t,) in session.query(TripTraveler.trip_id)
+            .join(Trip, Trip.id == TripTraveler.trip_id).filter(scope.not_linked())
             .filter(TripTraveler.traveler_id == ident.id, TripTraveler.awaiting_owner.is_(False),
                     TripTraveler.prefs_yes_at.is_(None),
                     TripTraveler.prefs_no_at.is_(None))}

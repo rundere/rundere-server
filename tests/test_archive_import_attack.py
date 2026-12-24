@@ -4,10 +4,13 @@ never a page, the job or the server.
 
 The helpers are tests/test_archive_import.py's. Run: pytest tests/test_archive_import_attack.py
 """
+import hashlib
+import io
 import json
 import sys
 import tempfile
 import threading
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,7 +28,7 @@ from app import (account_purge, archive_import, authn, documents, import_jobs,  
                  import_store, retention, trip_file)
 from app import models as m  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
-from test_archive_import import (THERE, _change, _counts, _files, _import, _lofoten, _offer,  # noqa: E402,F401
+from test_archive_import import (THERE, _change, _counts, _export, _files, _import, _lofoten, _offer,  # noqa: E402,F401
                                  _trip, _upload, _user, _web, env, sent)
 
 HUGE = 10 ** 400                         # no float holds it
@@ -410,3 +413,147 @@ def test_an_archive_whose_traveller_has_no_name(sent):
     data = _change(sent["zip"], edit={
         "profile/traveller.json": lambda d: d["traveller"].update(name=None)})
     assert _import(ada, data)["status"] == "done"
+
+
+# --------------------------------------------------------------------------- trips they joined (SPEC-14 §6.2)
+JOINED = "99999999-2222-4333-8444-555555555555"      # the server of the trip's owner
+
+
+def _joined(user, trip_id: str, names=("Petra Example",)) -> None:
+    """A trip on another server that `user` joined, as app/linked_trips.py keeps it,
+    with a journal entry of theirs about it."""
+    with SessionLocal() as s:
+        link = m.LinkedTrip(user_id=user.id, trip_id=trip_id, host_url="https://host.test",
+                            host_server_id=JOINED, state="ok", name="Joined elsewhere")
+        s.add_all([link, m.Trip(id=trip_id, name="Joined elsewhere", source="linked",
+                                owner_id=user.id, start_date="2031-05-01")])
+        s.flush()
+        act = m.TripActivity(id=_uuid(1), trip_id=trip_id, type="tour", starts_at="2031-05-02",
+                             values={"name": "Joined walk"})
+        s.add(act)
+        said = [("trip", "host-trip", trip_id), ("activity", "host-act", act.id)]
+        for n, name in enumerate(names):
+            person = m.TravelerIdentity(display_name=name, kind="guest", owner_id=user.id,
+                                        link_id=link.id)
+            s.add(person)
+            s.flush()
+            s.add(m.TripTraveler(trip_id=trip_id, traveler_id=person.id))
+            said.append(("person", f"host-person-{n}", str(person.id)))
+        s.add_all([m.Origin(user_id=user.id, via="link", server_id=JOINED, kind=k, origin_id=o,
+                            local_id=i) for k, o, i in said])
+        s.add(m.JournalEntry(owner_id=user.id, entry_date="2031-05-02", body="About the joined one",
+                             captured_at=datetime(2031, 5, 2, tzinfo=timezone.utc),
+                             trip_id=trip_id, source="web"))
+        s.commit()
+
+
+def _uuid(n: int) -> str:
+    return f"{n:08d}-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+
+
+def _of_the_link(user) -> list:
+    """Every row of the joined trip, with every value."""
+    def rows(s, model, *where):
+        return sorted(repr(tuple(r)) for r in s.query(*model.__table__.columns).filter(*where))
+    with SessionLocal() as s:
+        links = [i for (i,) in s.query(m.LinkedTrip.trip_id).filter_by(user_id=user.id)]
+        return [rows(s, m.LinkedTrip, m.LinkedTrip.user_id == user.id),
+                rows(s, m.Trip, m.Trip.id.in_(links)),
+                rows(s, m.TripActivity, m.TripActivity.trip_id.in_(links)),
+                rows(s, m.TripTraveler, m.TripTraveler.trip_id.in_(links)),
+                rows(s, m.TripExpense, m.TripExpense.trip_id.in_(links)),
+                rows(s, m.TravelerIdentity, m.TravelerIdentity.owner_id == user.id,
+                     m.TravelerIdentity.link_id.isnot(None)),
+                rows(s, m.Origin, m.Origin.user_id == user.id, m.Origin.via == "link")]
+
+
+@pytest.fixture
+def _no_links():
+    yield
+    with SessionLocal() as s:
+        for model in (m.LinkedTrip, m.Trip, m.TripActivity):
+            s.query(model).filter(model.id.in_([_uuid(1), _uuid(2)])).delete()
+        s.query(m.LinkedTrip).filter_by(host_server_id=JOINED).delete()
+        s.commit()
+
+
+def test_a_joined_trip_is_not_exported_and_its_journal_entry_comes_without_it(env, sent, _no_links):
+    ada, bea = _user(), _user("bea")
+    _joined(ada, _uuid(2))
+    files = _files(_export(ada, env))
+    text = b"".join(files.values())
+    for never in (b"Petra Example", b"Joined walk", b"host.test", b"host-", JOINED.encode()):
+        assert never not in text
+    assert not [n for n in files if n.startswith("trips/")]
+    assert all(row["origins"] == [] for row in json.loads(files["journal.json"])["entries"])
+    # On another server, and again on this one where the joined trip still is.
+    doc = _import(bea, _change(_export(ada, env), manifest={"server_id": THERE}))
+    assert doc["did"]["journal"] == {"added": 1, "loose": 1}
+    with SessionLocal() as s:
+        entry, = _all(s, m.JournalEntry, bea)
+        assert entry.body == "About the joined one" and entry.trip_id is None
+        assert not _all(s, m.Trip, bea)
+
+
+def test_an_import_never_finds_or_changes_a_joined_trip(sent, _no_links):
+    """The file names the joined trip, its item and its person every way it can."""
+    ada = _user()
+    head = json.loads(_files(sent["zip"])["people.json"])["people"][0]
+    _joined(ada, _uuid(2), names=(head["name"], "Petra Example"))
+    before = _of_the_link(ada)
+
+    def claim(d):
+        d["origins"] = [{"server_id": JOINED, "id": "host-trip"}]
+        d["timeline"][0].update(id=_uuid(1), origins=[{"server_id": JOINED, "id": "host-act"}])
+        for e in d["expenses"] + d["planned_costs"]:
+            e["activity_id"] = _uuid(1)
+    data = _change(sent["zip"], edit={
+        **_lofoten(claim),
+        "people.json": lambda d: d["people"][0].update(
+            origins=[{"server_id": JOINED, "id": "host-person-0"}]),
+        "journal.json": lambda d: d["entries"][0].update(trip_id=_uuid(2)),
+        "documents/index.json": lambda d: [x.update(trip_id=_uuid(2)) for x in d["documents"]],
+        "places.json": lambda d: [f.update(trip_id=_uuid(2))
+                                  for p in d["places"] for f in p["filed_to"]]})
+    c = _web(ada)
+    _, page, _ = _offer(c, data)
+    assert "The same person as" not in page and "Already here" not in page
+    doc = _import(ada, data, c, again="1")
+    assert doc["status"] == "done" and not doc["failed"]
+    assert _of_the_link(ada) == before
+    with SessionLocal() as s:
+        # A person of that name of their own, and nothing filed under the joined trip.
+        assert s.query(m.TravelerIdentity).filter_by(
+            owner_id=ada.id, display_name=head["name"], link_id=None).count() == 1
+        assert not s.query(m.SavedPlaceFiling).filter_by(trip_id=_uuid(2)).count()
+        assert not s.query(m.Document).filter_by(owner_id=ada.id, trip_id=_uuid(2)).count()
+        assert [e.body for e in _all(s, m.JournalEntry, ada) if e.trip_id == _uuid(2)] \
+            == ["About the joined one"]
+    assert _trip(ada) is not None
+
+
+def test_an_archive_whose_trip_has_the_joined_ones_id_is_a_trip_of_its_own(sent, _no_links):
+    ada = _user()
+    _joined(ada, _uuid(2))
+    before = _of_the_link(ada)
+    old = next(json.loads(b)["id"] for n, b in _files(sent["zip"]).items()
+               if n.startswith("trips/") and json.loads(b)["name"] == "Lofoten by ferry")
+    data = _renamed(sent["zip"], old, _uuid(2))
+    assert _import(ada, data)["status"] == "done"
+    mine = _trip(ada)
+    assert mine is not None and mine.id != _uuid(2) and _of_the_link(ada) == before
+
+
+def _renamed(data: bytes, old: str, new: str) -> bytes:
+    """The archive with one id for another, in the names of its files too."""
+    files = {n.replace(old, new): b.replace(old.encode(), new.encode())
+             for n, b in _files(data).items()}
+    manifest = json.loads(files.pop("manifest.json"))
+    for f in manifest["files"]:
+        f["sha256"] = hashlib.sha256(files[f["path"]]).hexdigest()
+        f["bytes"] = len(files[f["path"]])
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        for n, b in {**files, "manifest.json": json.dumps(manifest).encode()}.items():
+            zf.writestr(n, b)
+    return out.getvalue()
