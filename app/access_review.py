@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import or_
 
-from app.models import (Household, HouseholdMember, OAuthGrant, PersonalApiToken, Trip, TripLink,
+from app.models import (Household, HouseholdMember, OAuthGrant, PersonalApiToken, Trip,
                         TripMember, TripTraveler, User, UserMfa)
 
 PATH = "/account/access"
@@ -26,6 +26,7 @@ def _now() -> datetime:
 
 
 def _trips(session, user) -> dict[str, Trip]:
+    # Only their own, also for an admin: narrower than `scope.trip_filter`.
     return {t.id: t for t in session.query(Trip).filter(Trip.owner_id == user.id)}
 
 

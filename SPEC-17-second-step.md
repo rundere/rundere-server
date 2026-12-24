@@ -184,11 +184,12 @@ What was given away with only a password doesn't outlive the person's second ste
   at most twice in any 30 days, or whoever reads the mailbox could guess for ever. The 30 days
   themselves run on, and remembered browsers get nothing back.
   *(build)* **What a guesser gets**, with the password, any number of addresses and even
-  remembered cookies: at most **80 tries in an hour, 130 in a day and 200 in any 30 days**. Whoever
-  can also read the mailbox, and so reset the password: **220 in a day and 320 in any 30 days**. A
+  remembered cookies: at most **80 tries in an hour and 200 in any 30 days**. Whoever can also
+  read the mailbox, and so reset the password: **120 in an hour and 320 in any 30 days**. Most of a
+  month's can fall on one day, where one allowance ends and the next begins. A
   code is one of a million and three are good at a time, so a month of guessing gets in with a
   chance below **1 in 1,000**. (200 is the end of one allowance and the start of the next, 100
-  each; two resets add 60 each.) The hour and the day assume the default `TX_LOGIN_RATE_LIMIT`, and the
+  each; two resets add 60 each.) The hour assumes the default `TX_LOGIN_RATE_LIMIT`, and the
   waits are in memory, for each server process; the 30 days depend on neither.
 - **Confirming it's you** (SPEC-13 §3.2), and changing the password, the email or the second
   step, ask for a code too.

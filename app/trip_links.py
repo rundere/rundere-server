@@ -298,7 +298,8 @@ def owner_mail(session: Session, link, trip, *, joined: bool) -> tuple[str, str,
             "Someone joined your trip from another server" if joined
             else "Your trip was shared with another server",
             f"{what}\n\nAccount: {person.username}\n\nIf this wasn't you, remove it on the trip's "
-            "Sharing tab and change your password.")
+            "Sharing tab and change your password"
+            f"{'' if person.auth_source == 'local' else ' at your sign-in provider'}.")
 
 
 def tell(mail: tuple[str, str, str]) -> None:

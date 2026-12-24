@@ -1836,12 +1836,14 @@ def test_remembered_browsers_share_one_ceiling_apart_from_the_rest():
     assert _typing_code().post("/second-step", data={"code": codes[0]}).status_code == 303
 
 
-@pytest.mark.parametrize("wait_days", [0, 26])
-@pytest.mark.parametrize("resets", [False, True], ids=["", "resetting the password"])
+@pytest.mark.parametrize("wait_days", [0, 26, 29.98])
+@pytest.mark.parametrize("resets", [None, 1, 20, 60], ids=[
+    "no reset", "reset at once", "reset at the ceiling", "reset when used up"])
 def test_a_month_of_guessing(monkeypatch, mail, wait_days, resets):
     """The number in SPEC-17 §4. A new address every time, and with several
     remembered browsers, trying again the moment it is let, for three months:
-    at once, or saving the first month's tries up for the start of the second."""
+    at once, or saving the first month's tries up for the start of the second, a few
+    days or minutes before it. And with a reset at every moment that may pay."""
     from starlette.requests import Request
     from starlette.responses import Response
     uid = _user("st-ana")
@@ -1876,10 +1878,10 @@ def test_a_month_of_guessing(monkeypatch, mail, wait_days, resets):
             guess(None), guess(cookies[1])               # starts both months
             clock[0] += wait_days * 86400
         while clock[0] < start + 90 * 86400:
-            # Whoever reads the mailbox too: a reset each time it is worth most.
-            if resets and s.query(UserMfa.wrong).filter_by(user_id=uid).scalar() >= 60:
-                second_step.give_back(s, user)
-            for cookie in cookies:
+            # Whoever reads the mailbox too resets the password when it may help.
+            for cookie in cookies * (4 if resets else 1):
+                if resets and s.query(UserMfa.wrong).filter_by(user_id=uid).scalar() >= resets:
+                    second_step.give_back(s, user)
                 n += 1
                 while guess(cookie):
                     n += 1
@@ -1889,8 +1891,8 @@ def test_a_month_of_guessing(monkeypatch, mail, wait_days, resets):
     def most(seconds):
         return max(sum(t <= u < t + seconds for u in tried) for t in sorted(set(tried)))
     print("tries in an hour, a day, 30 days:", most(3600), most(86400), most(30 * 86400))
-    assert most(3600) <= 80 and most(86400) <= (220 if resets else 130)
-    assert most(30 * 86400) <= 320
+    assert most(3600) <= (120 if resets else 80)
+    assert most(30 * 86400) <= (320 if resets else 200)
     assert 1 - (1 - 3e-6) ** 320 < 1 / 1000              # three codes in a million are good
     told = [m for m in mail if "refused" in m[2]]
     assert {m[0] for m in told} >= {"st-ana@example.test", "st-boss@example.test"}
@@ -2494,6 +2496,13 @@ def test_every_other_admin_hears_of_a_new_one(monkeypatch, mail):
     monkeypatch.setattr(settings, "oidc_auto_create", True)
     _sso(monkeypatch, "st-sso", groups=["admins"], email="st-sso@example.test")
     assert any("st-sso" in b for _, b in told())
+    monkeypatch.setattr(settings, "auth_proxy_auto_admin", True)
+    monkeypatch.setattr(settings, "auth_proxy_header_trust", True)
+    from starlette.requests import Request
+    name = settings.auth_proxy_header.lower().encode()
+    with SessionLocal() as s:
+        authn.proxy_account(s, Request({"type": "http", "headers": [(name, b"st-proxy")]}))
+    assert any("st-proxy" in b for _, b in told())
 
 
 def _reset(uid, c=None, pw="only mine 1"):
@@ -2565,6 +2574,12 @@ def test_someone_with_only_sso_reads_words_that_fit(monkeypatch, mail):
     body = next(b for to, _, b in mail if to == "st-ana@example.test")
     assert "right password" not in body and "under Account, with a code" not in body
     assert "at that provider" in body and "authenticator app again" in body
+    page = " ".join(c.get("/account/access").text.split())
+    assert "your password alone" not in page
+    trip, _ = _hosted_trip(monkeypatch, uid)
+    with SessionLocal() as s:
+        mailed = trip_links.owner_mail(s, TripLink(), s.get(Trip, trip), joined=True)
+    assert "change your password at your sign-in provider." in mailed[2]
     # What it advises works: a new key ends the pause.
     with SessionLocal() as s:
         user = s.get(User, uid)

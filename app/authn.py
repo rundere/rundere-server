@@ -460,6 +460,9 @@ def proxy_account(session, request, *, create: bool = True) -> User | None:
                     share_with_admins=False)                     # private (D-220)
         session.add(user)
         session.commit()
+        if user.is_admin:
+            from app import second_step
+            second_step.admin_made(session, user, None)
         user.just_created = True
     # A deactivated account stays out even when the proxy vouches for the name
     # (YONDER-293): every other sign-in path checks is_active too.

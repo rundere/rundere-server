@@ -8,7 +8,7 @@
   {% if error %}<div class="violations">{{ error }}</div>{% endif %}
   <div style="padding:16px;max-width:680px">
     {% if due %}
-    <p class="why">Until your second step was set up, your password alone was enough to share a trip or
+    <p class="why">Until your second step was set up, {{ "your password" if u.auth_source == "local" else "your sign-in provider" }} alone was enough to share a trip or
       make a token. Look through what's here, and remove anything you don't recognise.</p>
     {% else %}
     <p class="why">Everything that can open your trips besides you. Remove what you no longer want.</p>
