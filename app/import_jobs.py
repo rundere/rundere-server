@@ -147,7 +147,7 @@ def launch(user_id: str, token: str, choices: archive_import.Choices) -> bool:
             _done_with(user_id)
             return False
         doc = {"token": token, "status": RUNNING, "choices": choices.dump(),
-               "started": int(time.time()), "trips_to_do": len(choices.trips), "did": {},
+               "started": int(time.time()), "trips_to_do": len(choices.trips | choices.copies), "did": {},
                "people": {}, "trips": [], "failed": [], "notes": [], "totals": {}, "values": [],
                "from": {k: plan[k] for k in ("username", "exported_at")}}
         import_store.hold(token)
@@ -181,7 +181,7 @@ def carry_on(user_id: str) -> bool:
         doc.update(status=RUNNING, failed=[], notes=[],
                    # What was made stays counted. Everything else is looked at again.
                    did={kind: {k: n for k, n in row.items()
-                               if kind == "in_trips" or k in ("added", "matched", "household")}
+                               if kind == "in_trips" or k in ("added", "matched", "household", "copied")}
                         for kind, row in doc["did"].items()})
         _save(user_id, doc)
         _EXECUTOR.submit(_execute, user_id, taken, plan, doc)
@@ -255,8 +255,10 @@ def _run(user_id: str, taken: Path, plan: dict, doc: dict) -> None:
 def tally(session: Session, user: User, plan: dict, doc: dict) -> dict:
     """What the archive holds and what of it is here now, asked of the database
     and not of what the import thinks it did."""
-    here = archive_import.Here(session, user, plan["server_id"], plan["ids"])
-    trips = {local: t for t in plan["trips"] if (local := here.find("trip", t["id"])[0])}
+    here = archive_import.Here(session, user, plan)
+    # Where they have a second copy, that is the one made from this archive (D-295).
+    trips = {local: t for t in plan["trips"]
+             if (local := here.copy("trip", t["id"]) or here.find("trip", t["id"])[0])}
     ids = list(trips)
 
     def count(model, *where) -> int:

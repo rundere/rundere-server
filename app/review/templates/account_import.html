@@ -63,14 +63,20 @@
     {% for t in offer.trips %}
     <li>
       {% if t.local %}
-      <div><a href="/trips/{{ t.local }}">{{ t.name }}</a></div><p class="why">Already here, and it stays as it is.</p>
+      <div><a href="/trips/{{ t.local }}">{{ t.here or t.name }}</a></div>
+      <p class="why">Already here{% if t.here and t.here != t.name %} (“{{ t.name }}” in the archive){% endif %}, and it stays as it is.
+        {% if t.copied %}So is <a href="/trips/{{ t.copied }}">the second copy</a> you brought over.{% endif %}</p>
+      {% if not t.copied and not t.problem %}
+      <div class="sub"><label><input type="checkbox" name="copy-{{ loop.index0 }}" value="1">
+        <span>Changed it on the other server? Bring the archive's version too, as a second copy</span></label></div>
+      {% endif %}
       {% elif t.problem %}
       <div>{{ t.name }}</div><p class="why">Can't be brought over. {{ t.problem }}. Correct it on the other server and export again.</p>
       {% else %}
       <label><input type="checkbox" name="trip-{{ loop.index0 }}" value="1"{% if not t.gone %} checked{% endif %}>
         <span>{{ t.name }}{% if t.cancelled %} (cancelled){% endif %}</span></label>
       <p class="why">{% if t.start or t.end %}{{ fmt_date(t.start) or "—" }} – {{ fmt_date(t.end) or "—" }} · {% endif %}{{ t["items"] }} items{% if t.expenses %} · {{ t.expenses }} expenses{% endif %}{% if t.gone %}
-        · <b>You deleted this one here. Tick it to bring it back.</b>{% endif %}</p>
+        · <b>It was here and isn't any more. Tick it to bring it back.</b>{% endif %}</p>
       {% endif %}
     </li>
     {% endfor %}
@@ -79,14 +85,16 @@
 
   {% if offer.people %}
   <h3 style="margin-top:20px">People ({{ offer.people | length }})</h3>
-  <p class="why">Each becomes someone without a login, among your people. Nobody is told, and nobody gets an account.</p>
+  <p class="why">Each new one becomes someone without a login, among your people. Nobody is told, and nobody gets an account.</p>
   <ul class="imp-pick">
     {% for p in offer.people %}
     <li><div>{{ p.name }}</div>
       {% if p.local %}<p class="why">Already among your people.</p>
       {% else %}
-        {% if p.known %}<div class="sub"><label><input type="checkbox" name="same-{{ loop.index0 }}" value="1"{% if p.same %} checked{% endif %}> <span>The same person as {{ p.name }} in my people</span></label></div>{% endif %}
-        {% if p.in_household and offer.manager and not p.known %}<div class="sub"><label><input type="checkbox" name="household-{{ loop.index0 }}" value="1"> <span>Add to my household, so its other managers can look after them too</span></label></div>{% endif %}
+        {% if p.known %}<div class="sub"><label><input type="checkbox" name="same-{{ loop.index0 }}" value="1"{% if p.same %} checked{% endif %}> <span>The same person as {{ p.known }} in my people</span></label></div>
+        <p class="why">{% if p.came %}They came from here or were imported before. If you don't tick this, a trip you bring over that names them adds <b>another person</b> of this name.{% else %}If you don't tick this, <b>another person</b> of this name is added.{% endif %}</p>
+        {% elif p.gone %}<p class="why">Was here and isn't among your people any more. Added again only if a trip you bring over names them.</p>{% endif %}
+        {% if p.in_household and offer.manager and not p.known and not p.gone %}<div class="sub"><label><input type="checkbox" name="household-{{ loop.index0 }}" value="1"> <span>Add to my household, so its other managers can look after them too</span></label></div>{% endif %}
       {% endif %}</li>
     {% endfor %}
   </ul>
@@ -112,14 +120,17 @@
         ("capture", "Captures, back in review"), ("inventory", "Packing inventory"),
         ("template", "Packing templates"), ("bag", "Bags")] %}
     {% set k = offer.kinds[kind] %}
-    {% if k.all %}<li>{{ label }}: {{ k.all }}{% if k.here %} ({{ k.here }} already here){% endif %}</li>{% endif %}
+    {% if k.all %}<li>{{ label }}: {{ k.all }}{% if k.here %} ({{ k.here }} already here){% endif %}
+      {% if kind == "journal" and offer.rewritten %}<div style="margin-top:6px"><label><input type="checkbox" name="journal-copies" value="1">
+        {{ offer.rewritten }} of them read{{ 's' if offer.rewritten == 1 else '' }} differently here. Bring the archive's version too, as a second copy</label></div>{% endif %}</li>{% endif %}
     {% endfor %}
     {% if plan["count"].stored %}<li>Files: {{ plan["count"].stored }} ({{ stored_size }}){% if offer.kinds.document.here %}, {{ offer.kinds.document.here }} already here{% endif %}.
       {% if offer.documents %}<b>They will be skipped:</b> this server can't take files right now.{% else %}Each is checked like an upload.{% endif %}
       {% if no_room and not offer.documents %}<b>There isn't room for all of them</b> in your storage here. Those that don't fit are left out.{% endif %}</li>{% endif %}
   </ul>
+  <p class="why">What is already here stays as it is, also if you changed it on the other server.</p>
   {% if gone %}
-  <p><label><input type="checkbox" name="again" value="1"> Bring back {{ gone }} thing{{ '' if gone == 1 else 's' }} I deleted here, besides trips</label></p>
+  <p><label><input type="checkbox" name="again" value="1"> Bring back {{ gone }} thing{{ '' if gone == 1 else 's' }} that {{ 'was' if gone == 1 else 'were' }} here before and {{ "isn't" if gone == 1 else "aren't" }} now, besides trips</label></p>
   {% endif %}
 
   <h3 style="margin-top:20px">What isn't imported</h3>

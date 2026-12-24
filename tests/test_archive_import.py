@@ -130,10 +130,12 @@ if DEPS:
     def _change(data, **kw):
         """The archive with its files changed, and checksums that say it's fine.
         `manifest`: fields of it. `edit`: {path or start of it: fn(document)}.
-        `drop`: paths to leave out."""
+        `without`: fields the manifest doesn't have. `drop`: paths to leave out."""
         files = _files(data)
         manifest = json.loads(files.pop("manifest.json"))
         manifest.update(kw.get("manifest", {}))
+        for key in kw.get("without", ()):
+            del manifest[key]
         for start, fn in kw.get("edit", {}).items():
             for path in [p for p in files if p.startswith(start) and p.endswith(".json")]:
                 doc = json.loads(files[path])
@@ -318,7 +320,7 @@ if DEPS:
             s.query(m.InventoryItem).filter_by(user_id=ada.id).delete()
             s.commit()
         at, page, form = _offer(c, sent["zip"])
-        assert "You deleted this one here" in page and "I deleted here" in page
+        assert "It was here and isn't any more" in page and "here before and" in page
         assert "trip-0" not in form and "again" not in form
         _import(ada, sent["zip"], c)
         assert _trip(ada) is None
@@ -386,6 +388,256 @@ if DEPS:
         _import(ada, sent["zip"])
         assert _trip(ada) is None
 
+    # ------------------------------------------------------------------ and back again (D-295)
+    HOSTED, THIRD = (f"{n * 8}-2222-4333-8444-555555555555" for n in "23")
+
+    @pytest.fixture
+    def at(monkeypatch):
+        """Be on another server. Each has its own person in the same database, so a
+        look at anyone else's rows would find them."""
+        return lambda server: monkeypatch.setattr(server_identity, "server_id", lambda: server)
+
+    def _native(user):
+        """As if they had always been here: nothing says where it came from."""
+        with SessionLocal() as s:
+            s.query(m.Origin).filter_by(user_id=user.id).delete()
+            s.commit()
+
+    def _same_counts(doc):
+        assert doc["status"] == "done" and not doc["failed"], doc
+        assert doc["counts"]["rows"][0][2] and doc["counts"]["totals"]
+        # A trip others share isn't recreated, so it isn't in these.
+        assert {(label, there, here) for label, there, here in doc["counts"]["rows"]
+                if there != here} == set()
+        assert all(there == here for _, there, here in doc["counts"]["totals"])
+
+    def _at_home(sent, at):
+        """Ada, whose account has always been on THERE. Its rows come from an
+        archive only because that is the quickest way to make them."""
+        at(HOSTED)
+        ada = _user()
+        _import(ada, sent["zip"])
+        _native(ada)
+        at(THERE)
+        assert _trip(ada) is not None
+        return ada
+
+    def _purge(user):
+        with SessionLocal() as s:
+            account_purge.purge(s, user.id)
+            s.commit()
+
+    def _sql(fn):
+        with SessionLocal() as s:
+            out = fn(s)
+            s.commit()
+            return out
+
+    def _hop(at, env, source, server, user, **ticked):
+        """`source`'s archive into `user`'s account on `server`."""
+        data = _export(source, env)
+        at(server)
+        return _import(user, data, **ticked)
+
+    def test_home_hosted_home_doubles_nothing_and_the_counts_match(env, sent, at):
+        ada = _at_home(sent, at)
+        bea, cy = _user("bea"), _user("cy")
+        _same_counts(_hop(at, env, ada, HOSTED, bea))
+        before = _counts()
+        _same_counts(_hop(at, env, bea, THERE, ada))
+        assert _counts() == before
+        _same_counts(_hop(at, env, bea, THERE, ada, again="1"))
+        assert _counts() == before
+        # One more server in between, which never heard of the first.
+        _same_counts(_hop(at, env, bea, THIRD, cy))
+        before = _counts()
+        _same_counts(_hop(at, env, cy, THERE, ada))
+        _same_counts(_hop(at, env, cy, HOSTED, bea))
+        assert _counts() == before
+
+    def test_what_was_new_there_comes_home_with_its_people(env, sent, at):
+        ada = _at_home(sent, at)
+        bea = _user("bea")
+        _hop(at, env, ada, HOSTED, bea)
+
+        def new(s):
+            wren = s.query(m.TravelerIdentity).filter_by(owner_id=bea.id, display_name="Wren Vale").one()
+            wren.display_name = "Wren V."                # another name there, the same person
+            trip = m.Trip(name="Imx new there", owner_id=bea.id)
+            s.add(trip)
+            s.flush()
+            s.add(m.TripTraveler(trip_id=trip.id, traveler_id=wren.id))
+            s.add(m.JournalEntry(owner_id=bea.id, entry_date="2031-01-01", body="Written there",
+                                 captured_at=datetime.now(timezone.utc), trip_id=trip.id))
+        _sql(new)
+        people = _counts()["traveler_identities"]
+        _hop(at, env, bea, THERE, ada)
+        assert _counts()["traveler_identities"] == people
+        trip = _trip(ada, "Imx new there")
+        with SessionLocal() as s:
+            assert s.query(m.JournalEntry).filter_by(owner_id=ada.id, trip_id=trip.id).count() == 1
+            assert [n for (n,) in s.query(m.TravelerIdentity.display_name).join(
+                m.TripTraveler, m.TripTraveler.traveler_id == m.TravelerIdentity.id).filter(
+                m.TripTraveler.trip_id == trip.id)] == ["Wren Vale"]
+
+    def test_what_changed_there_is_said_and_comes_only_as_a_second_copy(env, sent, at):
+        ada = _at_home(sent, at)
+        bea = _user("bea")
+        _hop(at, env, ada, HOSTED, bea)
+
+        def change(s):
+            trip = s.query(m.Trip).filter_by(owner_id=bea.id, name="Lofoten by ferry").one()
+            trip.name = "Lofoten by bus"
+            s.add(m.TripActivity(trip_id=trip.id, type="note", values={"title": "New there"}))
+            entry = s.query(m.JournalEntry).filter_by(owner_id=bea.id, trip_id=trip.id).first()
+            entry.body = "Rewritten there"
+        _sql(change)
+        data, before, mine = _export(bea, env), _counts(), _trip(ada)
+        at(THERE)
+        c = _web(ada)
+        _, page, form = _offer(c, data)
+        assert f'<a href="/trips/{mine.id}">Lofoten by ferry</a>' in page
+        assert "“Lofoten by bus” in the archive" in page and "1 of them reads differently here" in page
+        assert not [k for k in form if k.startswith("copy-") or k == "journal-copies"]
+        _import(ada, data, c)
+        assert _counts() == before
+
+        n = re.search(r'“Lofoten by bus”.*?name="copy-(\d+)"', page, re.S)[1]
+        ticked = {f"copy_{n}": "1", "journal_copies": "1"}
+        doc = _import(ada, data, c, **ticked)
+        _same_counts(doc)
+        second = _trip(ada, "Lofoten by bus (second copy)")
+        assert second is not None and _trip(ada).id == mine.id
+        with SessionLocal() as s:
+            assert s.query(m.TripActivity).filter_by(trip_id=second.id, type="note").filter(
+                m.TripActivity.values["title"].as_string() == "New there").count() == 1
+            copy = s.query(m.JournalEntry).filter_by(owner_id=ada.id, body="Rewritten there").one()
+            first = s.get(m.JournalEntry, copy.duplicated_from)
+            assert first.owner_id == ada.id and first.trip_id == copy.trip_id == mine.id
+        after = _counts()
+        _, page, _ = _offer(c, data)
+        assert "the second copy</a> you brought over" in page and "reads differently" not in page
+        _import(ada, data, c, **ticked)                  # a made-up tick, or a restart
+        assert _counts() == after
+        # From here on it is a trip like any other: it goes along as its own.
+        _hop(at, env, ada, HOSTED, bea)
+        assert _trip(bea, "Lofoten by bus (second copy)") is not None
+
+    def test_what_they_deleted_at_home_stays_deleted_when_it_comes_back(env, sent, at):
+        ada = _at_home(sent, at)
+        bea = _user("bea")
+        _hop(at, env, ada, HOSTED, bea)
+        _delete_trip(_web(ada), _trip(ada).id)
+
+        def forget(s):
+            s.query(m.TravelerIdentity).filter_by(owner_id=ada.id, display_name="Wren Vale").delete()
+        _sql(forget)
+        people = _counts()["traveler_identities"]
+        _hop(at, env, bea, THERE, ada)
+        assert _trip(ada) is None and _counts()["traveler_identities"] == people
+
+    def test_a_new_account_at_home_gets_it_all_back(env, sent, at):
+        """They deleted the old one there, as the guide says. The new one never had
+        these trips, so nothing of them is "deleted here"."""
+        ada = _at_home(sent, at)
+        bea = _user("bea")
+        _hop(at, env, ada, HOSTED, bea)
+        _purge(ada)
+        new = _user("new", created_at=datetime(2032, 1, 1, tzinfo=timezone.utc))
+        _same_counts(_hop(at, env, bea, THERE, new))
+        with SessionLocal() as s:
+            assert s.query(m.TravelerIdentity).filter_by(owner_id=new.id, display_name="Wren Vale").count()
+
+    def test_an_archive_from_5_2_1_goes_on_and_comes_back_home(env, sent, at):
+        """Its rows say "" for the server they were on."""
+        ada = _at_home(sent, at)
+        old = _change(_export(ada, env), without=["server_id"])
+        bea, cy = _user("bea"), _user("cy")
+        at(HOSTED)
+        _same_counts(_import(bea, old))
+        before = _counts()
+        _same_counts(_hop(at, env, bea, THERE, ada))
+        assert _counts() == before
+        # The same from the archive 5.2.1 itself wrote, on to a third server and back.
+        _purge(bea)
+        bea = _user("bea")
+        at(HOSTED)
+        _import(bea, OLD.read_bytes())
+        _same_counts(_hop(at, env, bea, THIRD, cy))
+        before = _counts()
+        _same_counts(_hop(at, env, cy, HOSTED, bea))
+        at(THIRD)
+        _import(cy, OLD.read_bytes())
+        assert _counts() == before
+
+    def test_a_forged_past_reaches_nobody_else_and_only_hides_their_own(env, sent, at):
+        ada = _at_home(sent, at)
+        eve = _user("eve")
+        with SessionLocal() as s:
+            own = m.Trip(name="Imx Eve's own", owner_id=eve.id)
+            s.add(own)
+            s.commit()
+            own_id = own.id
+        hers = _trip(ada)
+
+        def past(origins):
+            def edit(d):
+                if d["name"] == "Lofoten by ferry":
+                    d["origins"] = [{"server_id": sid, "id": i} for sid, i in origins]
+            return _change(sent["zip"], manifest={"server_id": HOSTED}, edit={"trips/": edit})
+        c = _web(eve)
+        # Someone else's id gets the answer an id of nobody's gets.
+        pages = [_offer(c, past([(THERE, i)]))[1] for i in (hers.id, "0" * 8 + hers.id[8:])]
+        plain = [re.sub(r"/account/import/[\w-]+", "", p) for p in pages]
+        assert plain[0] == plain[1] and hers.id not in pages[0]
+        # Her own is only "already here", by its name, and nothing is written to it.
+        _, page, _ = _offer(c, past([(THERE, own_id), (HOSTED, "x"), ("bad id!", "\n"), ("", "")]))
+        assert "Imx Eve&#39;s own</a>" in page
+        _import(eve, past([(THERE, own_id)]), c)
+        assert _trip(eve) is None and _trip(eve, "Imx Eve's own").id == own_id
+        with SessionLocal() as s:
+            assert s.query(m.TripActivity).filter_by(trip_id=own_id).count() == 0
+            assert s.get(m.Trip, hers.id).owner_id == ada.id
+
+    def test_two_trips_that_claim_one_past_both_come_once(sent, at):
+        at(THERE)
+        ada = _user()
+
+        def same(d):
+            d["origins"] = [{"server_id": THIRD, "id": "one"}] * 2
+            for a in d["timeline"]:
+                a["origins"] = [{"server_id": THIRD, "id": "item"}]
+        data = _change(sent["zip"], manifest={"server_id": HOSTED}, edit={"trips/": same})
+        doc = _import(ada, data)
+        assert doc["status"] == "done" and not doc["failed"]
+        trips = _counts()["trips"]
+        assert next(r for r in doc["counts"]["rows"] if r[0] == "Trips you own")[1] == len(doc["trips"])
+        _import(ada, data)
+        assert _counts()["trips"] == trips
+
+    def test_a_past_that_is_too_long_is_refused(sent):
+        ada = _user()
+        many = [{"server_id": THIRD, "id": str(n)} for n in range(51)]
+        r = _upload(_web(ada), _change(sent["zip"], edit=_lofoten(lambda d: d.update(origins=many))))
+        assert r.status_code == 400
+
+    def test_the_preview_says_when_a_same_name_becomes_another_person(env, sent, at):
+        def twins(d):
+            d["people"].append({**copy.deepcopy(d["people"][0]), "person": "p99", "nationality": "SE"})
+        data = _change(sent["zip"], edit={"people.json": twins})
+        ada = _user()
+        c = _web(ada)
+        with SessionLocal() as s:
+            s.add(m.TravelerIdentity(display_name="Wren Vale", owner_id=ada.id, kind="guest"))
+            s.commit()
+        _, page, _ = _offer(c, sent["zip"])
+        assert "If you don't tick this, <b>another person</b> of this name is added." in page
+        _import(ada, data, c)
+        _delete_trip(c, _trip(ada).id)
+        _, page, form = _offer(c, data)
+        assert "a trip you bring over that names them adds <b>another person</b>" in page
+        assert not [k for k in form if k.startswith("same-")]
+
     # ------------------------------------------------------------------ someone else's rows
     def test_an_archive_that_claims_someone_elses_ids_reaches_none_of_them(env, sent):
         """The server id and every id in a file are claims. Ben alters his own copy
@@ -402,7 +654,7 @@ if DEPS:
         c = _web(ben)
         _, page, form = _offer(c, hers)
         # Every trip in it, hers or invented, is "deleted here": this server's id, not his row.
-        assert page.count("You deleted this one here") == 2 and "Already here" not in page
+        assert page.count("It was here and isn't any more") == 2 and "Already here" not in page
         assert "/trips/" + trip.id not in page
         _import(ben, hers, c, again="1", trip_0="1", trip_1="1")
         mine = _trip(ben)

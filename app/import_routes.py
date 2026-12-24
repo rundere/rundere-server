@@ -68,8 +68,8 @@ _REMARKS = {
     ("trip", "left"): ("trip you didn't choose", "trips you didn't choose"),
     ("trip", "unfit"): ("trip that can't be brought over, as the preview said",
                         "trips that can't be brought over, as the preview said"),
-    ("trip", "gone"): ("trip you deleted here before stays deleted",
-                       "trips you deleted here before stay deleted"),
+    ("trip", "gone"): ("trip that was here before wasn't brought back",
+                       "trips that were here before weren't brought back"),
     ("person", "unfit"): ("person whose details weren't in the form Run·dere uses: only the name came",
                           "people whose details weren't in the form Run·dere uses: only the names came"),
     ("journal", "loose"): ("journal entry came without its trip, which isn't here",
@@ -97,7 +97,7 @@ def _remarks(did: dict) -> list[str]:
             if (kind, what) in _REMARKS:
                 out.append(_n(count, *_REMARKS[kind, what]))
             elif what == "gone" and kind in _THINGS:
-                out.append(_n(count, *_THINGS[kind]) + " you deleted here before: not brought back")
+                out.append(_n(count, *_THINGS[kind]) + " from before, not here any more and not brought back")
             elif what == "unfit" and kind in _THINGS:
                 out.append(_n(count, *_THINGS[kind]) + " left out: not in the form Run·dere uses")
     return out
@@ -178,7 +178,7 @@ def preview(token: str, request: Request, user: User = Depends(confirm.web_user)
     if plan is None:
         return _gone(request, user)
     person = session.get(User, user.id)
-    here = archive_import.Here(session, person, plan["server_id"], plan["ids"])
+    here = archive_import.Here(session, person, plan)
     offer = archive_import.offer(session, person, plan, here)
     me = session.get(TravelerIdentity, person.traveler_id) if person.traveler_id else None
     theirs = (plan["me"] or {}).get("name") or ""
@@ -219,7 +219,9 @@ def _start(request: Request, user: User, token: str, form: dict[str, str]):
         trips={n for n in range(len(plan["trips"])) if f"trip-{n}" in form},
         same=persons("same"), household=persons("household"),
         values={k for k in archive_import.VALUES if form.get(f"value-{k}") == "archive"},
-        again=form.get("again") == "1")
+        again=form.get("again") == "1",
+        copies={n for n in range(len(plan["trips"])) if f"copy-{n}" in form},
+        journal=form.get("journal-copies") == "1")
     try:
         if not import_jobs.launch(user.id, token, choices):
             return _gone(request, user)

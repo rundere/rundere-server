@@ -750,6 +750,7 @@ def _check_trip(doc: dict, path: str, plan: dict, people: dict[str, dict]) -> No
     except Unfit as why:
         problem, left_out = str(why), Counter()
     plan["trips"].append({**head, "id": doc["id"], "path": path, "problem": problem,
+                          "created": doc["created_at"],
                           "left_out": dict(left_out), "hidden": doc["hidden_costs"],
                           "totals": {c: str(t) for c, t in totals.items()}})
 

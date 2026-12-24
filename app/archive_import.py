@@ -22,7 +22,10 @@ which do some of that. Nobody's yes to sharing preferences is written (D-289).
 **Again.** `origins` remembers each row's id on the server it came from, so a second
 import adds nothing, whatever was edited here since, and what they deleted stays
 deleted unless they ask (§7.4). The kinds `trip` and `activity` are the trip
-file's own (D-276), so a trip that came as a file isn't doubled by an archive.
+file's own (D-276), so a trip that came as a file isn't doubled by an archive. An
+archive also says where its rows were before that, so what moved away and comes back
+is known too. Those are claims like any other: they are looked up among this
+person's own rows and nowhere else (D-295).
 """
 from __future__ import annotations
 
@@ -42,8 +45,8 @@ from app import authn, scope, server_identity, themes
 from app import documents as documents_svc
 from app import places as places_svc
 from app.archive_read import MB, Reader
-from app.archive_rows import (EXTRACTORS, UUID, Links, TripRows, Unfit, a_day, bad_payload,
-                              coordinates, home_rows, iso, make, new_id, one_of, place_columns,
+from app.archive_rows import (EXTRACTORS, UUID, Links, TripRows, Unfit, a_day, bad_payload, claims,
+                              coordinates, home_rows, iso, journal_text, make, new_id, one_of, place_columns,
                               profile_row, traveller_values, trip_rows, when)
 from app.clock import valid_zone
 from app.models import (AccountEvent, Bag, DiscoveryProfile, Document, HomeProfile, InventoryItem,
@@ -55,6 +58,7 @@ from app.trip_outgoing import day
 from app.trips import proposals, who
 from app.trips.types import TRIP_ACTIVITY_TYPES
 
+SECOND = " (second copy)"                # on the name of a trip they asked to have twice
 CHUNK = 500                              # rows in one transaction, outside a trip
 
 
@@ -68,12 +72,25 @@ _KINDS = {"trip": (Trip, Trip.owner_id), "place": (SavedPlace, SavedPlace.owner_
 ME = "me"                                # origins.kind of "their own profile came over once"
 
 
-_MANY = "\0many"                         # no name holds this
+def _person_id(name: str, nth: int = 0) -> str:
+    """People have no id outside their server, so a name stands in for one. Of two
+    with one name each has a number, which says that they came and not who is who."""
+    digest = hashlib.sha256(name.casefold().encode("utf-8")).hexdigest()
+    return f"{_MANY}{nth}-{digest[:50]}" if nth else digest
 
 
-def _person_id(name: str) -> str:
-    """People have no id outside their server, so a name stands in for one."""
-    return hashlib.sha256(name.casefold().encode("utf-8")).hexdigest()
+_MANY = "many-"
+_COPY = "-copy"                          # origins.kind of a second copy: trip-copy, journal-copy
+
+
+def _moment(text: str) -> datetime:
+    """A trip's `created_at`. One that can't be read says nothing."""
+    try:
+        at = when(text)
+    except Unfit:
+        at = None
+    at = at or datetime.max
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
 class Here:
@@ -81,8 +98,10 @@ class Here:
     their own: an id that belongs to someone else here gets the same answer as
     one that belongs to nobody."""
 
-    def __init__(self, session: Session, user: User, server_id: str, ids: dict[str, list[str]]):
-        self.server_id = server_id
+    def __init__(self, session: Session, user: User, plan: dict):
+        self.server_id, self._claims = plan["server_id"], plan["origins"]
+        self._me = plan["me_origins"]
+        self._server = server_identity.server_id()
         self._was: dict[tuple[str, str], list[tuple[str, str]]] = {}
         for kind, origin, server, local in session.query(
                 Origin.kind, Origin.origin_id, Origin.server_id, Origin.local_id).filter(
@@ -92,39 +111,81 @@ class Here:
                        for kind, (model, owner) in _KINDS.items()}
         self._alive["activity"] = {i for (i,) in session.query(TripActivity.id).join(
             Trip, Trip.id == TripActivity.trip_id).filter(Trip.owner_id == user.id)}
-        # Their own server's archive: what isn't here any more, they deleted. One
-        # from before 5.3 doesn't say, but its ids do.
-        self.same = server_id == server_identity.server_id() or (not server_id and any(
-            i in self._alive[kind] for kind, rows in ids.items() for i in rows if UUID.fullmatch(i)))
+        # An archive from before 5.3 doesn't say which server it is from, but its
+        # ids do: one of theirs in it, and it was this one.
+        said = [(kind, self.server_id, i) for kind, rows in plan["ids"].items() for i in rows]
+        said += [("trip", self.server_id, t["id"]) for t in plan["trips"]]
+        said += [(kind, server, i) for kind, rows in self._claims.items()
+                 for pairs in rows.values() for server, i in pairs]
+        self._blank = any(not server and UUID.fullmatch(i) and i in self._alive.get(kind, ())
+                          for kind, server, i in said)
+        # The same for an earlier import, when only one of the two archives says.
+        self._older = any(server == self.server_id and UUID.fullmatch(i) and any(
+            s != server and "" in (s, server) for s, _ in self._was.get((kind, i), ()))
+            for kind, server, i in said)
+        # Someone who deleted their account here and starts again in a new one: it is
+        # younger than every trip said to be from here, so it never had any of them.
+        self._young = False
+        made = [t["created"] for t in plan["trips"]
+                if any(self.home(s) for s, _ in ((self.server_id, ""), *self.claims("trip", t["id"])))]
+        if made and user.created_at is not None:
+            since = user.created_at
+            since = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
+            self._young = all(on and since > _moment(on) for on in made)
+        # Their own server's archive: what isn't here any more, they deleted.
+        self.same = self.home(self.server_id)
 
-    def find(self, kind: str, origin: str) -> tuple[str | None, bool]:
-        """(their row for it, whether they had one that is gone)."""
+    def home(self, server: str) -> bool:
+        """Does this name the server we are on, and an account that was there?"""
+        return not self._young and (server == self._server or not server and self._blank)
+
+    def claims(self, kind: str, origin: str) -> list[list[str]]:
+        return self._claims.get(kind, {}).get(origin, [])
+
+    def _one(self, kind: str, server_id: str, origin: str) -> tuple[str | None, bool]:
         random = UUID.fullmatch(origin) is not None
         was = [local for server, local in self._was.get((kind, origin), [])
                # An archive from before 5.3 has no server id. A uuid is enough.
-               if server == self.server_id or random and "" in (server, self.server_id)]
+               if server == server_id or random and "" in (server, server_id)]
         alive = self._alive.get(kind, set())
         for local in was:
             if local in alive:
                 return local, False
         if random and origin in alive:
             return origin, False
-        return None, bool(was) or self.same
+        return None, bool(was) or self.home(server_id)
 
-    def person(self, name: str) -> str | None:
-        """The traveller an earlier import made for this name."""
-        return next((local for server, local in self._was.get(("person", _person_id(name)), [])
-                     if server == self.server_id), None)
+    def find(self, kind: str, origin: str) -> tuple[str | None, bool]:
+        """(their row for it, whether they had one that is gone). By its id on the
+        server the archive is from, or by one it says it had before that."""
+        gone = False
+        for server, known_as in ((self.server_id, origin), *self.claims(kind, origin)):
+            local, was = self._one(kind, server, known_as)
+            if local is not None:
+                return local, False
+            gone = gone or was
+        return None, gone
+
+    def persons(self, server_id: str, origin: str) -> list[str]:
+        """The travellers an earlier import made for a name."""
+        return [local for server, local in self._was.get(("person", origin), [])
+                if server == server_id or self._older and "" in (server, server_id)]
 
     def profile_came(self) -> bool:
-        return any(server == self.server_id for server, _ in self._was.get((ME, ME), []))
+        return (any(server == self.server_id for server, _ in self._was.get((ME, ME), []))
+                or any(self.home(server) for server, _ in self._me))
+
+    def copy(self, kind: str, origin: str) -> str | None:
+        """The second copy they asked for earlier, while they have it."""
+        return next((local for server, local in self._was.get((kind + _COPY, origin), [])
+                     if server == self.server_id and self.alive(kind, local)), None)
 
     def added(self, kind: str, origin: str, local: str) -> None:
         self._was.setdefault((kind, origin), []).insert(0, (self.server_id, local))
-        self._alive.setdefault(kind, set()).add(local)
+        self._alive.setdefault(kind.removesuffix(_COPY), set()).add(local)
 
     def alive(self, kind: str, local: str) -> bool:
-        return local in self._alive.get(kind, set())
+        return local in self._alive.get(kind.removesuffix(_COPY), set())
 
 
 class Maps:
@@ -146,6 +207,85 @@ def candidates(session: Session, user: User) -> dict[str, TravelerIdentity]:
     for p in session.query(TravelerIdentity).filter(scope.managed_people(session, user)).all():
         out.setdefault(p.display_name.casefold(), p)
     return out
+
+
+@dataclass
+class Match:
+    """Someone in the archive, next to the people this person has."""
+    id: str                              # what `origins` calls them
+    local: TravelerIdentity | None = None    # an earlier import made or matched them
+    row: TravelerIdentity | None = None  # who they may be, for the person to say
+    sure: bool = False                   # so likely that the box starts ticked
+    came: bool = False                   # they are here, or were
+    gone: bool = False                   # they were
+    ours: bool = False                   # `row` is where the archive's one came from
+
+
+def match_people(session: Session, user: User, plan: dict, here: Here) -> list[Match]:
+    """One for each of plan["people"], and each of theirs for one at most. Someone
+    with a login is never among them (D-199)."""
+    living = {p.id: p for p in sorted(_people_of(session, user), key=lambda p: p.id)}
+    names: dict[str, list[TravelerIdentity]] = {}
+    for person in living.values():
+        names.setdefault(person.display_name.casefold(), []).append(person)
+    mine: dict[str, TravelerIdentity] = {}
+    for name, rows in names.items():
+        mine[_person_id(name)] = rows[0]
+        if len(rows) > 1:
+            mine |= {_person_id(name, n): row for n, row in enumerate(rows, start=1)}
+    often = Counter(p["name"].casefold() for p in plan["people"])
+    nth: Counter = Counter()
+    used: set[int] = set()
+    out = []
+    for p in plan["people"]:
+        name = p["name"].casefold()
+        nth[name] += 1
+        m = Match(_person_id(name, nth[name] if often[name] > 1 else 0))
+        for server, origin in ((plan["server_id"], m.id), *p["origins"]):
+            one = not origin.startswith(_MANY)
+            before = here.persons(server, origin)
+            m.came = m.came or bool(before) or here.home(server)
+            for local in before:
+                person = living.get(int(local)) if local.isdigit() else None
+                if person is None or person.id in used:
+                    continue
+                if one:
+                    m.local = m.local or person
+                else:
+                    m.row = m.row or person
+            person = mine.get(origin) if here.home(server) else None
+            if person is not None and person.id not in used and m.row is None:
+                m.row, m.ours = person, True
+                m.sure = one and len(names[person.display_name.casefold()]) == 1
+        if m.local is not None:
+            m.row, m.sure = None, False
+        used |= {p.id for p in (m.local, m.row) if p is not None}
+        out.append(m)
+    known = candidates(session, user)
+    for p, m in zip(plan["people"], out):
+        person = known.get(p["name"].casefold())
+        if m.local is None and m.row is None and person is not None and person.id not in used:
+            m.row = person
+            used.add(person.id)
+        m.gone = m.came and m.local is None and m.row is None
+    return out
+
+
+def rewritten(session: Session, plan: dict, here: Here) -> set[str]:
+    """The archive's journal entries that are here and say something else, except
+    those whose second copy they have (D-295)."""
+    theirs = {}
+    for origin, text in zip(plan["ids"]["journal"], plan["journal_text"]):
+        local = here.find("journal", origin)[0]
+        if local is not None and here.copy("journal", origin) is None:
+            theirs[origin] = (local, text)
+    ids, texts = list({local for local, _ in theirs.values()}), {}
+    for at in range(0, len(ids), CHUNK):
+        for i, on, body, values in session.query(
+                JournalEntry.id, JournalEntry.entry_date, JournalEntry.body, JournalEntry.values
+                ).filter(JournalEntry.id.in_(ids[at:at + CHUNK])):
+            texts[i] = journal_text({"entry_date": on, "body": body or "", "values": values or {}})
+    return {origin for origin, (local, text) in theirs.items() if texts.get(local) != text}
 
 
 # --------------------------------------------------------------------------- the preview's choices
@@ -211,7 +351,13 @@ def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
     trips = []
     for t in plan["trips"]:
         local, gone = here.find("trip", t["id"])
-        trips.append({**t, "local": local, "gone": gone and local is None})
+        trips.append({**t, "local": local, "gone": gone and local is None,
+                      "copied": here.copy("trip", t["id"])})
+    ids = [t["local"] for t in trips if t["local"]]
+    names = {i: name for at in range(0, len(ids), CHUNK) for i, name in session.query(
+        Trip.id, Trip.name).filter(Trip.id.in_(ids[at:at + CHUNK]))}
+    for t in trips:                      # theirs may have another name than the file's
+        t["here"] = names.get(t["local"])
     mine, theirs, values = _mine(session, user), _theirs(plan), []
     if mine:
         came = here.same or here.profile_came()
@@ -226,16 +372,9 @@ def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
             empty = not a                # never the theme: a default looks like a choice
             values.append({"key": key, "label": label, "mine": a, "theirs": b, "has": not empty,
                            "use": empty and not came})
-    known, people = candidates(session, user), []
-    living = {p.id for p in _people_of(session, user)}
-    for p in plan["people"]:
-        same = known.get(p["name"].casefold())
-        people.append({**p, "local": _living(here.person(p["name"]), living),
-                       "known": same is not None, "same": here.same and same is not None})
-    names = Counter(p["name"].casefold() for p in people)
-    for p in people:                     # two Mums: a name doesn't say which this is
-        if names[p["name"].casefold()] > 1:
-            p["local"] = None
+    people = [{**p, "local": m.local is not None, "known": m.row and m.row.display_name,
+               "same": m.sure, "came": m.came, "gone": m.gone}
+              for p, m in zip(plan["people"], match_people(session, user, plan, here))]
     kinds = {}
     for kind, ids in plan["ids"].items():
         found = [here.find(kind, i) for i in ids]
@@ -246,14 +385,10 @@ def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
         1 for i, k in zip(plan["ids"]["place"], plan["place_keys"])
         if k in keys or here.find("place", i)[0])
     return {"trips": trips, "values": values, "people": people, "kinds": kinds,
+            "rewritten": len(rewritten(session, plan, here)),
             "manager": scope.is_household_manager(session, user),
             "documents": documents_svc.status(session)[1],
             "room": documents_svc.quota_bytes(user) - documents_svc.used_bytes(session, user)}
-
-
-def _living(local: str | None, living: set[int]) -> int | None:
-    """An earlier import's person, while this person still looks after them."""
-    return int(local) if local is not None and local.isdigit() and int(local) in living else None
 
 
 def _people_of(session: Session, user: User) -> list[TravelerIdentity]:
@@ -278,6 +413,8 @@ class Choices:
     household: set[str] = field(default_factory=set)     # persons to bring into it
     values: set[str] = field(default_factory=set)        # their own values to replace
     again: bool = False                  # bring back what they deleted, besides trips
+    copies: set[int] = field(default_factory=set)        # trips here already, to have twice
+    journal: bool = False                # a second copy of entries that say something else
 
     def dump(self) -> dict:
         return {k: sorted(v) if isinstance(v, set) else v for k, v in vars(self).items()}
@@ -297,7 +434,7 @@ class Import:
         self.s, self.r, self.plan, self.choices = session, reader, plan, choices
         self.user_id, self.state, self._step = user_id, state, step
         self.user = self._begin()
-        self.here = Here(session, self.user, plan["server_id"], plan["ids"])
+        self.here = Here(session, self.user, plan)
         self.maps = Maps(self.here)
         # Local ids made by this import, before it stopped too if it did.
         self.new_trips = {t["id"] for t in state["trips"]}
@@ -322,20 +459,30 @@ class Import:
         self.s.expunge_all()             # or a large account would all stay in memory
         self._step()
 
-    def _remember(self, kind: str, pairs: list[tuple[str, str]]) -> None:
-        """The `origins` rows for what was just made. A row that says the same id
-        is something of theirs that still exists is left alone: another file can
-        carry the same ids."""
-        for at in range(0, len(pairs), CHUNK):
-            some = dict(pairs[at:at + CHUNK])
-            known = {o.origin_id: o for o in self.s.query(Origin).filter(
+    def _remember(self, kind: str, pairs: list[tuple[str, str]],
+                  claims: dict[str, list[list[str]]] | None = None) -> None:
+        """The `origins` rows for what was just made: its id there, and the ones it
+        had before that, so a third server can still tell. A row that says the same
+        id is something of theirs that still exists is left alone: another file can
+        carry the same ids, and two rows of one file can too."""
+        rows: dict[tuple[str, str], str] = {}
+        for origin, local in pairs:
+            rows.setdefault((self.plan["server_id"], origin), local)
+        for origin, local in pairs:
+            for server, i in (self.here.claims(kind, origin) if claims is None
+                              else claims.get(origin, ())):
+                rows.setdefault((server, i), local)
+        todo = list(rows.items())
+        for at in range(0, len(todo), CHUNK):
+            some = todo[at:at + CHUNK]
+            known = {(o.server_id, o.origin_id): o for o in self.s.query(Origin).filter(
                 Origin.user_id == self.user_id, Origin.via == VIA, Origin.kind == kind,
-                Origin.server_id == self.plan["server_id"], Origin.origin_id.in_(list(some)))}
-            for origin, local in some.items():
-                row = known.get(origin)
+                Origin.origin_id.in_({i for (_, i), _ in some}))}
+            for (server, i), local in some:
+                row = known.get((server, i))
                 if row is None:
-                    self.s.add(Origin(user_id=self.user_id, via=VIA, kind=kind, origin_id=origin,
-                                      server_id=self.plan["server_id"], local_id=local))
+                    self.s.add(Origin(user_id=self.user_id, via=VIA, kind=kind, origin_id=i,
+                                      server_id=server, local_id=local))
                 elif not self.here.alive(kind, row.local_id):
                     row.local_id = local
 
@@ -376,7 +523,7 @@ class Import:
         did = self.state["did"]
         self.s.add(AccountEvent(
             user_id=self.user_id, actor_id=self.user_id, action="archive_imported",
-            detail=", ".join(f"{did.get(k, {}).get('added', 0)} {label}" for k, label in (
+            detail=", ".join(f"{did.get(k, {}).get('added', 0) + did.get(k, {}).get('copied', 0)} {label}" for k, label in (
                 ("trip", "trips"), ("journal", "journal entries"), ("place", "places"),
                 ("document", "files")))))
         self._commit()
@@ -390,33 +537,24 @@ class Import:
         user = self._begin()
         done = self.state["people"]      # person -> traveller: a stopped run's work
         living = {p.id for p in _people_of(self.s, user)}
-        known = candidates(self.s, user)
         taken = {n for (n,) in self.s.query(TravelerIdentity.display_name)
                  .filter(TravelerIdentity.owner_id == user.id)}
-        names = Counter(p["name"].casefold() for p in self.plan["people"])
-        household, marked = [], set()
-        for p in self.plan["people"]:
+        household = []
+        for p, m in zip(self.plan["people"], match_people(self.s, user, self.plan, self.here)):
             if done.get(p["person"]) in living:
                 continue
-            once = names[p["name"].casefold()] == 1
-            # Two of a name can't be told apart later, so `origins` only knows that
-            # they came: a trip that needs one of them asks again.
-            key = p["name"] if once else p["name"] + _MANY
-            before = self.here.person(key)
-            back = _living(before, living) if once else None
-            needed = any(n in self.choices.trips for n in p["trips"])
-            if back is not None:
-                done[p["person"]] = back
+            if m.local is not None:
+                done[p["person"]] = m.local.id
                 self._count("person", "here")
                 continue
-            if not needed and (not p["full"] or before is not None and not (
-                    self.choices.again and _living(before, living) is None)):
+            needed = any(n in self.choices.trips or n in self.choices.copies for n in p["trips"])
+            # A trip that needs one of two who share a name asks again.
+            if not needed and (not p["full"] or m.came and not (self.choices.again and m.gone)):
                 continue
-            # Each of theirs once: two Mums stay two people.
-            row = known.pop(p["name"].casefold(), None) if p["person"] in self.choices.same else None
+            row = m.row if p["person"] in self.choices.same else None
             if row is not None:
                 self._count("person", "matched")
-                if p["full"] and not self.here.same:
+                if p["full"] and not m.ours:             # or what they emptied here comes back
                     self._fill(user, row, doc[p["person"]])
             else:
                 row = make(TravelerIdentity, display_name=_free_name(p["name"], taken), kind="guest",
@@ -430,10 +568,8 @@ class Import:
                     if p["person"] in self.choices.household:
                         household.append(row.id)
             done[p["person"]] = row.id
-            if once or key not in marked:
-                marked.add(key)
-                self._remember("person", [(_person_id(key), str(row.id))])
-                self.s.flush()
+            self._remember("person", [(m.id, str(row.id))], {m.id: p["origins"]})
+            self.s.flush()
         self._commit()
         self._to_household(household)
 
@@ -530,10 +666,12 @@ class Import:
     # ------------------------------------------------------------------ trips
     def _trip(self, n: int, head: dict) -> None:
         local, gone = self.here.find("trip", head["id"])
-        if local is not None:
+        copy = local is not None and n in self.choices.copies and not head["problem"] \
+            and self.here.copy("trip", head["id"]) is None
+        if local is not None and not copy:
             self._count("trip", "here")
             return
-        if n not in self.choices.trips or head["problem"]:
+        if not copy and n not in self.choices.trips or head["problem"]:
             self._count("trip", "unfit" if head["problem"] else "gone" if gone else "left")
             return
         doc = self.r.json(head["path"], "trip")
@@ -544,7 +682,9 @@ class Import:
             refs = {p["ref"]: user.traveler_id if p["is_me"] else people[p["person"]]
                     for p in doc["travellers"]}
             made = trip_rows(doc, user, refs, me, self.maps.get)
-            self._write_trip(user, doc, made, refs, me)
+            if copy:
+                made.trip.name = made.trip.name[:200 - len(SECOND)] + SECOND
+            self._write_trip(user, doc, made, refs, me, copy)
         except Stopped:
             raise
         except _Already:
@@ -561,31 +701,41 @@ class Import:
             self.state["failed"].append({"n": n, "name": head["name"], "why": type(ex).__name__})
             self._step()
             return
-        self.here.added("trip", doc["id"], made.trip.id)
-        for origin, act in made.activities:
-            self.here.added("activity", origin, act.id)
-        self.new_trips.add(made.trip.id)
-        self._count("trip", "added")
+        if copy:                         # what else the archive has stays with their first
+            self.here.added("trip" + _COPY, doc["id"], made.trip.id)
+        else:
+            self.here.added("trip", doc["id"], made.trip.id)
+            for origin, act in made.activities:
+                self.here.added("activity", origin, act.id)
+            self.new_trips.add(made.trip.id)
+        self._count("trip", "copied" if copy else "added")
         for key, count in made.here.items():
             self._count("in_trips", key, count)
         for currency, total in made.totals.items():
             totals = self.state["totals"]
             totals[currency] = str(Decimal(totals.get(currency, "0")) + Decimal(total))
-        self.state["trips"].append({"id": made.trip.id, "name": head["name"]})
+        self.state["trips"].append({"id": made.trip.id, "name": made.trip.name})
         self._commit()
 
     def _write_trip(self, user: User, doc: dict, made: TripRows, refs: dict[str, int],
-                    me: str | None) -> None:
+                    me: str | None, copy: bool) -> None:
         self.s.add(made.trip)
         self.s.flush()
         # From that flush on nobody else writes. A trip file imported since the
         # first look shows now.
-        ids = {doc["id"]} if self.plan["server_id"] else set()
-        if ids and self.s.query(Origin.local_id).join(Trip, Trip.id == Origin.local_id).filter(
-                Origin.user_id == user.id, Origin.via == VIA, Origin.kind == "trip",
-                Origin.server_id == self.plan["server_id"], Origin.origin_id.in_(ids),
-                Trip.owner_id == user.id).first() is not None:
-            raise _Already
+        kind = "trip" + _COPY if copy else "trip"
+        names = {(self.plan["server_id"], doc["id"])}
+        if not copy:
+            names |= {(server, i) for server, i in self.here.claims("trip", doc["id"])}
+        names = {(server, i) for server, i in names if server}
+        for server, i, local in self.s.query(
+                Origin.server_id, Origin.origin_id, Origin.local_id).join(
+                Trip, Trip.id == Origin.local_id).filter(
+                Origin.user_id == user.id, Origin.via == VIA, Origin.kind == kind,
+                Origin.origin_id.in_({i for _, i in names}), Trip.owner_id == user.id):
+            # One this run made can only be another trip of the same file.
+            if (server, i) in names and local not in self.new_trips:
+                raise _Already
         for p in doc["travellers"]:
             if p["on_trip"] is not False:
                 # No `by`: importing is nobody's yes to sharing preferences (D-289).
@@ -606,8 +756,10 @@ class Import:
                 flag_modified(act, "updated_at")         # it wasn't changed now
         self.s.add_all(made.rows)
         self.s.flush()                   # so what fails after this is about `origins`
-        self._remember("trip", [(doc["id"], made.trip.id)])
-        self._remember("activity", [(origin, act.id) for origin, act in made.activities])
+        self._remember(kind, [(doc["id"], made.trip.id)])
+        if not copy:                     # a second copy is a trip of its own from here on
+            self._remember("activity", [(origin, act.id) for origin, act in made.activities],
+                           {a["id"]: claims(a) for a in doc["timeline"]})
         try:
             self.s.commit()
         except IntegrityError:
@@ -724,9 +876,11 @@ class Import:
     def _journal(self) -> None:
         entries, links = self.r.json("journal.json", "journal")["entries"], Links()
         self._attach(JournalEntry, "journal", entries)
-        rows, ids = [], {}
+        again = rewritten(self.s, self.plan, self.here) if self.choices.journal else set()
+        self.s.commit()
+        rows, second, ids = [], [], {}
         for e in entries:
-            if not self._wanted("journal", e["id"]):
+            if e["id"] not in again and not self._wanted("journal", e["id"]):
                 continue
             try:
                 entry_date = a_day(e["entry_date"])
@@ -743,6 +897,10 @@ class Import:
                 continue
             if e["trip_id"] and row.trip_id is None:
                 self._count("journal", "loose")
+            if e["id"] in again:
+                row.duplicated_from = self.maps.get("journal", e["id"])
+                second.append((e["id"], [row]))
+                continue
             ids[e["id"]] = row
             rows.append((e["id"], [row]))
         for e in entries:
@@ -751,6 +909,7 @@ class Import:
                 ids[e["id"]].duplicated_from = (
                     twin.id if twin else self.maps.get("journal", e["duplicated_from"]))
         self._add_all("journal", rows)
+        self._add_all("journal" + _COPY, second)
 
     # ------------------------------------------------------------------ captures
     def _captures(self) -> None:
@@ -895,7 +1054,7 @@ class Import:
             user.ui_theme, user.scenery = look["theme"], look["scenery"]
             user.theme_every, user.theme_fallback = look["theme_every"], look["theme_fallback"]
         self.state["values"] = [VALUES[k] for k in VALUES if k in want]
-        self._remember(ME, [(ME, str(user.traveler_id))])
+        self._remember(ME, [(ME, str(user.traveler_id))], {ME: self.plan["me_origins"]})
         self._commit()
 
 
