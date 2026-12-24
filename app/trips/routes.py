@@ -1093,13 +1093,15 @@ def assign_owner(trip_id: str, request: Request, user_id: str = Form(""),
         return HTMLResponse("", status_code=404)
     if not me.is_admin:
         return HTMLResponse("<p>Only an admin can assign a trip's owner.</p>", status_code=403)
+    from app import trip_links, trip_sharing
+    if trip_links.lock(session, trip.id):
+        session.refresh(trip)            # another admin may have been first
     if trip.owner_id is not None:
         return HTMLResponse("<p>This trip already has an owner.</p>", status_code=409)
     from app.models import User
     target = session.get(User, user_id) if user_id else None
     if target is None or not target.is_active:
         return HTMLResponse("<p>Pick an active user.</p>", status_code=400)
-    from app import trip_links, trip_sharing
     trip.owner_id = target.id
     trip_sharing.drop_for_trip(session, trip.id)
     trip_links.owner_changed(session, trip.id)

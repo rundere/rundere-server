@@ -72,6 +72,14 @@ the plain setting, and an unreadable one stops the server from starting.
   `rundere-strip-ident` middleware). Nobody outside may assert who they are.
 - **Exposure:** only the reverse proxy should reach the app (`expose:`, not
   `ports:`). That's what makes `TX_FORWARDED_ALLOW_IPS: "*"` safe.
+- **`X-Forwarded-For`:** the limits on wrong passwords, invitation codes and link
+  credentials count by address, and Run·dere takes the **last** address in this header. So
+  the proxy next to it must add the address that connected to it, or replace the header with
+  it, as Traefik, Caddy and nginx's `$proxy_add_x_forwarded_for` do. Passing on what the
+  client sent lets anyone pretend to be any address. With a second proxy in front (a CDN or
+  tunnel), have the inner one replace the header with the visitor's address it got from the
+  outer one. Otherwise all visitors count as one address, and one of them can use up the
+  limit for everyone.
 
 ## 5. Optional services
 
@@ -81,7 +89,7 @@ Everything works without them (D-146). Each is a setting in the example:
 - **Email-forward capture:** a mailbox read over IMAP. See [email-forward.md](email-forward.md).
 - **File capture and attachment scanning:** a `clamav-rest` container (`TX_CLAMAV_URL`).
 - **AI** (Ollama or any OpenAI-compatible API; off by default, SPEC-12), **geocoding** (Photon), **search** (SearXNG), **road routing** (Valhalla, openrouteservice or OSRM).
-- **Sharing trips with other Run·dere servers:** off by default (`TX_LINKS_HOST`, SPEC-14). The other server must be able to reach this one over https. If a proxy asks for a login first, let `/join`, `/link/v1/` and `/.well-known/rundere` through without one, with `/brand/` and `/review/static/` for the page's styles and script.
+- **Sharing trips with other Run·dere servers:** off by default (`TX_LINKS_HOST`, SPEC-14). The other server must be able to reach this one over https. If a proxy asks for a login first, let `/join`, `/link/v1/` and `/.well-known/rundere` through without one, with `/brand/` and `/review/static/` for the page's styles and script. The limits on guessing go by the address your proxy reports: see `X-Forwarded-For` under [Sign-in](#4-sign-in).
 - **AirTrail / AdventureLog:** optional per-person connections, under Settings → Connections.
 
 ## 6. Backups
@@ -102,6 +110,12 @@ after 7 days; a backup that copied it would keep it for as long as the backup
 lives. Nothing is lost by skipping it: a person can build a new one at any
 time. The folder is readable by the server's user only; don't serve it from a
 web server or share it.
+
+**After a restore, look at who your trips are shared with.** Sharing goes back to what it
+was when the backup was made. A share, or a link to another server, that was removed since
+then works again. Each trip's owner should check its Sharing tab. If you share trips with
+other servers, restore with `TX_LINKS_HOST` off, have people check, and then turn it on:
+links can be removed while it is off.
 
 **Running a copy beside the real server?** A restored backup keeps the server's id
 (shown at `/.well-known/rundere`), as it should. If you fill a second server, such as a

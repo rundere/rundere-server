@@ -363,6 +363,11 @@ async def shed_load(request, call_next):
         _inflight -= 1
 
 
+from app.link_routes import guard as _link_guard  # noqa: E402
+
+app.middleware("http")(_link_guard)             # SPEC-14 §5.2: /join and /link/
+
+
 @app.middleware("http")
 async def demo_guard(request, call_next):
     """D-198 (YONDER-181): on a demo server, closed surfaces (MCP, OAuth, SSO,

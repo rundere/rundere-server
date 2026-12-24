@@ -251,11 +251,12 @@ def _trips(session: Session, uid: str, tid: int | None, choices: dict | None,
     for trip in session.query(Trip).filter(Trip.owner_id == uid).order_by(Trip.id).all():
         action, heir = decide(session, trip, choices, leaver_id=uid)
         if action == HAND:
+            from app import trip_links
+            trip_links.lock(session, trip.id)
             trip.owner_id = heir.id
             # An owner needs no view-only share of their own trip.
             _delete(session, res, TripMember, TripMember.trip_id == trip.id,
                     TripMember.user_id == heir.id)
-            from app import trip_links
             trip_links.owner_changed(session, trip.id)
             res.trips_handed += 1
             res.handed.append((trip.id, heir.id))
@@ -288,8 +289,11 @@ def _surviving_trips(session: Session, uid: str, tid: int | None, res: Result) -
     _delete(session, res, TripShareRequest, TripShareRequest.requested_by == uid)
     session.query(TripShareRequest).filter(TripShareRequest.user_id == uid).update(
         {"user_id": None}, synchronize_session=False)       # D-285: see app/ownership.py
+    # Invitations the leaver made on trips they don't own (an admin, for an ownerless
+    # one) stop with them; a link somebody joined goes on (SPEC-14 §5.4).
+    _delete(session, res, TripLink, TripLink.created_by == uid, TripLink.joined_at.is_(None))
     session.query(TripLink).filter(TripLink.created_by == uid).update(
-        {"created_by": None}, synchronize_session=False)    # the new owner's now (SPEC-14 §5.4)
+        {"created_by": None}, synchronize_session=False)
     _delete(session, res, TripExpenseComment, TripExpenseComment.author_id == uid)
     # A planned cost the leaver entered for themself alone means nothing to
     # anyone else; one that others are on stays, with no link to the leaver.

@@ -33,6 +33,7 @@ def purge_trip(session: Session, trip) -> None:
     expenses_svc.purge_trip(session, tid)
     documents.purge_trip(session, tid)          # its files go at once (D-196)
     from app import trip_links
+    trip_links.lock(session, tid)               # or an invitation could slip in after this
     trip_links.end(session, TripLink.trip_id == tid)
     who.clear_activities(session, [a.id for a in session.query(TripActivity.id)
                                    .filter(TripActivity.trip_id == tid).all()])

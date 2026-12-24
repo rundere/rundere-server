@@ -2038,12 +2038,14 @@ def api_trip_links(trip_id: str, user=Depends(authn.current_user),
                                     for t in trip_links.travellers(session, trip)] if on else [])
 
 
-@router.post("/trips/{trip_id}/links", response_model=TripLinkMadeOut, status_code=201)
+@router.post("/trips/{trip_id}/links", response_model=TripLinkMadeOut, status_code=201,
+             dependencies=[Depends(authn.refuse_connected_apps)])
 def api_invite_link(trip_id: str, body: TripLinkIn, response: Response,
                     user=Depends(authn.current_user), session: Session = Depends(get_session)):
     """Invite someone on another server. The answer holds the link once. Inviting the
     same person again replaces their unused invitation. Tell the owner that what
-    reaches the other server can't be called back. Capability `trip_invites`."""
+    reaches the other server can't be called back. Capability `trip_invites`. 403 for
+    the token of a connected assistant or third-party app."""
     from app import trip_links
     trip = _require_manager(session, user, trip_id, "share it")
     try:
@@ -2057,7 +2059,8 @@ def api_invite_link(trip_id: str, body: TripLinkIn, response: Response,
                            emailed=trip_links.send(session, to, trip, link, code) if to else None)
 
 
-@router.patch("/trips/{trip_id}/links/{link_id}", response_model=TripLinksOut)
+@router.patch("/trips/{trip_id}/links/{link_id}", response_model=TripLinksOut,
+              dependencies=[Depends(authn.refuse_connected_apps)])
 def api_change_link(trip_id: str, link_id: str, body: TripLinkPatch,
                     user=Depends(authn.current_user), session: Session = Depends(get_session)):
     """Send a viewer item notes and booking references, or stop. Stopping takes them
@@ -2089,12 +2092,14 @@ def api_assign_trip_owner(trip_id: str, body: OwnerIn, user=Depends(authn.curren
     trip = scope.require_trip(session, user, trip_id)
     if not user.is_admin:
         raise HTTPException(status_code=403, detail="Only an admin can assign a trip's owner.")
+    from app import trip_links, trip_sharing
+    if trip_links.lock(session, trip.id):
+        session.refresh(trip)            # another admin may have been first
     if trip.owner_id is not None:
         raise HTTPException(status_code=409, detail="This trip already has an owner.")
     target = session.get(User, body.user_id)
     if target is None or not target.is_active:
         raise HTTPException(status_code=422, detail="user_id: pick an active user")
-    from app import trip_links, trip_sharing
     trip.owner_id = target.id
     trip_sharing.drop_for_trip(session, trip.id)
     trip_links.owner_changed(session, trip.id)

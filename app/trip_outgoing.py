@@ -173,13 +173,21 @@ class Pins:
     """Where a trip's items are, as far as the file may say. A pin, label or
     address leaves only if the field it came from does (SPEC-13 §7.6)."""
 
-    def __init__(self, items: list[TripActivity], values: dict[str, dict]):
+    def __init__(self, items: list[TripActivity], values: dict[str, dict], *,
+                 booking: bool = False):
+        """`booking`: booking references are sent, so no link is kept back and no
+        copied pin needs holding back either."""
+        self._booking = booking
         self._values = values            # activity id -> what the file says of it
         self._road_left = MAX_LINES
-        # Where the links that stay behind lead. Another item that names the same
-        # place was given its pin (source "trip"), so that copy stays too.
-        self._hidden = {(p["lat"], p["lon"]) for a in items for p in self._of(a)
-                        if self._from_hidden_link(a, p)}
+        # Where the items that are sent lead by themselves. A pin with source "trip"
+        # was copied from another item that names the same place, and nothing
+        # recorded which: a withheld link may have led there. So it goes only if one
+        # of these is at the same spot. Asking instead whether a withheld link leads
+        # there would send the pin once that item is deleted or its link changes.
+        self._sent = {(p["lat"], p["lon"]) for a in items if a.id in values
+                      for p in self._of(a)
+                      if p.get("source") != "trip" and not self._from_hidden_link(a, p)}
 
     @staticmethod
     def _of(a: TripActivity) -> list[dict]:
@@ -216,8 +224,8 @@ class Pins:
         the owner chose to leave out."""
         points = []
         for p in self._of(a):
-            if self._from_hidden_link(a, p) or (p.get("source") == "trip"
-                                                and (p["lat"], p["lon"]) in self._hidden):
+            if self._from_hidden_link(a, p) or (not self._booking and p.get("source") == "trip"
+                                                and (p["lat"], p["lon"]) not in self._sent):
                 continue
             label, address = self._label(a, p)
             points.append({"role": p["role"], "label": label, "lat": p["lat"], "lon": p["lon"],

@@ -21,9 +21,10 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+import unicodedata
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -106,6 +107,15 @@ def travellers(session: Session, trip) -> list[TravelerIdentity]:
             .order_by(TravelerIdentity.display_name, TravelerIdentity.id).all())
 
 
+def lock(session: Session, trip_id: str) -> bool:
+    """Hold the trip until the caller commits, so that inviting, counting to the
+    limit, a new owner and a deletion happen one after another. False when the trip
+    is gone. An UPDATE, because SQLite has no row locks and ignores FOR UPDATE; it
+    changes nothing, `updated_at` included."""
+    return bool(session.execute(text("UPDATE trips SET id = id WHERE id = :id"),
+                                {"id": trip_id}).rowcount)
+
+
 def _name(typed) -> str:
     name = " ".join((typed or "").split())
     if not name or len(name) > NAME_MAX or not name.isprintable():
@@ -160,6 +170,11 @@ def invite(session: Session, user, trip, *, role: str, name: str | None = None,
         raise Refused(f"A trip shared with another server can have {MAX_ITEMS} timeline "
                       "items at most.")
     try:
+        gone = not lock(session, trip.id)
+        if not gone:
+            session.refresh(trip)        # it may have got an owner while this waited
+        if gone or not can_control(user, trip):
+            raise Refused("You can't share this trip any more.")
         unused = [r for r in session.query(TripLink).filter(
             TripLink.trip_id == trip.id, TripLink.joined_at.is_(None)).all()]
         if role == TRAVELLER:
@@ -196,11 +211,12 @@ def url(code: str) -> str:
 
 
 def _one_address(to: str) -> bool:
-    """One plain address: nothing that could add a second recipient or a header."""
+    """One plain address: nothing that adds a recipient or a header, and nothing a
+    mail header reads as a comment, a group, a quoted name or an encoded word."""
     name, at, host = to.partition("@")
-    return (len(to) <= 254 and to.isprintable() and not any(c in " ,;<>\"" for c in to)
-            and bool(name and at) and "@" not in host and "." in host.strip(".")
-            and not host.endswith("."))
+    return (len(to) <= 254 and to.isprintable() and not any(c in ' ,;:<>"()[]\\' for c in to)
+            and "=?" not in to and bool(name and at) and "@" not in host
+            and "." in host and all(host.split(".")))
 
 
 def check_email(user, to: str) -> str:
@@ -218,13 +234,29 @@ def check_email(user, to: str) -> str:
     return to
 
 
+# What a mail app may turn into something to press: a scheme, a host name, an email
+# address, a phone number. Tested on compatibility-normalised text, where "．" is ".".
+_PRESSABLE = re.compile(r"://|//|[^\W\d_]:\S|@|[.\u3002]\w|(?:\d[\s().+-]{0,3}){9}")
+
+
+def _for_mail(name: str | None) -> str | None:
+    """A name someone typed, for a mail this server sends to a stranger in its own
+    name. None, so left out, when it holds anything that looks like an address: taken
+    apart it would still be somebody else's message."""
+    shown = " ".join("".join(c if c.isprintable() else " " if c.isspace() else ""
+                             for c in name or "").split())
+    return None if _PRESSABLE.search(unicodedata.normalize("NFKC", shown)) else shown or None
+
+
 def send(session: Session, to: str, trip, link, code: str) -> bool:
     """Email the invitation: the link, who invites and the trip's name (§3). The
-    address isn't kept."""
+    address isn't kept. The subject is always the same."""
     from app.email import send_email
-    who, name = inviter(session, trip, link) or "Someone", " ".join(trip.name.split())
+    from app.link_payload import header
+    who = _for_mail(inviter(session, trip, link)) or "Someone"
+    name = _for_mail(header(trip)["name"])
     return send_email(to, "You're invited to a trip on Run·dere", (
-        f"{who} invites you to the trip \"{name}\".\n\n"
+        f"{who} invites you to " + (f"the trip \"{name}\"" if name else "a trip") + ".\n\n"
         f"Open this link to see it on your own Run·dere server:\n\n{url(code)}\n\n"
         f"It works once, for {CODE_DAYS} days. If you weren't expecting it, ignore this email."))
 
@@ -313,11 +345,14 @@ def open_trip(session: Session, link) -> Trip | None:
 
 
 def _usable(session: Session, link) -> Trip | None:
-    """The trip an invitation leads to. Not when its traveller was given an account
-    here meanwhile: they sign in instead."""
+    """The trip an unused invitation leads to. Not when whoever made it no longer
+    decides who sees the trip (an admin who isn't one any more, a closed account), nor
+    when its traveller was given an account here meanwhile: they sign in instead."""
     from app.trips import who
     trip = open_trip(session, link)
-    if trip is None or (link.traveler_id is not None
+    maker = session.query(User).filter(User.id == link.created_by,
+                                       scope.usable_account()).one_or_none()
+    if trip is None or not scope.can_share_trip(maker, trip) or (link.traveler_id is not None
                         and who.with_login(session, [link.traveler_id])):
         return None
     return trip
@@ -335,10 +370,15 @@ def preview(session: Session, code: str) -> tuple[TripLink, Trip] | None:
 def join(session: Session, code: str, credential: str, *, name: str | None,
          server_id: str, server: str | None) -> tuple[TripLink, Trip] | None:
     """Trade a code for a credential. One conditional UPDATE decides who gets it, so
-    of two requests at once one wins, on Postgres and SQLite. It comes first, before
-    any read, so SQLite never has to refuse it for a stale snapshot. The same code
-    with the same credential succeeds again: the answer to the first may be lost."""
+    of two requests at once one wins, on Postgres and SQLite. The same code with the
+    same credential succeeds again: the answer to the first may be lost."""
     now, code_hash, credential_hash = _now(), digest(code), digest(credential)
+    # A guess is only a read: it never waits for, or takes, SQLite's one write lock.
+    # The rollback lets go of what was read, which the UPDATE must not depend on.
+    known = session.query(TripLink.id).filter(TripLink.code_hash == code_hash).first()
+    session.rollback()
+    if known is None:
+        return None
     try:
         first = session.query(TripLink).filter(
             TripLink.code_hash == code_hash, TripLink.credential_hash.is_(None),
