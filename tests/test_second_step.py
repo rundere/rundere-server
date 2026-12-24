@@ -2281,6 +2281,16 @@ def _link_rows(trip):
         return [(r.name, r.made_with) for r in s.query(TripLink).filter_by(trip_id=trip)]
 
 
+@pytest.mark.parametrize("off_site", ["https://evil.example/x", "//evil.example",
+                                      "/\\evil.example", "/ok\r\nX: 1"])
+def test_the_review_page_never_leads_off_the_site(off_site):
+    uid = _user("st-ana")
+    _enrol(uid)
+    ana = _signed_in(uid, mfa=True)
+    assert "evil" not in ana.get("/account/access", params={"next": off_site}).text
+    assert _all_right(ana, next=off_site).headers["location"] == "/"
+
+
 @pytest.mark.parametrize("answer", ["keep", "remove"])
 def test_links_a_password_made_wait_for_the_person(answer, monkeypatch, mail):
     uid = _user("st-ana")
