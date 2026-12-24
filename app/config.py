@@ -260,6 +260,11 @@ class Settings(BaseSettings):
     # Run·dere server. Needs public_base_url and sign-in; never on a demo server.
     # Off: no invitations, and existing links stop answering until it is on again.
     links_host: bool = False
+    # SPEC-14 §8 (D-272): let people here join a trip on another Run·dere server.
+    # Needs sign-in and a secrets key (their credentials are stored encrypted, D-151);
+    # never on a demo server. Off: nobody can join, and the copies people have stay
+    # as they are, no longer refreshed.
+    links_join: bool = False
 
     # OIDC / external SSO (Phase 1b, D-118). Yonder is an OAuth2/OIDC *client*
     # (Authorization Code + PKCE) against Authentik/Keycloak/etc. First login

@@ -941,8 +941,12 @@ def _yonder_trip_context(session: Session, item: TravelItem,
                      "start_date": t.start_date or "", "end_date": t.end_date or "",
                      "contains": _contains(t), "selected": t.id == selected})
     opts.sort(key=lambda o: 0 if o["contains"] else 1)
+    # A linked trip on these dates isn't offered, so say why (SPEC-14 §6.2).
+    elsewhere = [t.name for t in session.query(Trip).filter(
+        Trip.source == scope.LINKED, scope.trip_filter(session, user, support=False))
+        if _contains(t)]
     return {"trips": opts, "selected": selected, "selected_name": selected_name,
-            "have_trips": bool(opts)}
+            "have_trips": bool(opts), "elsewhere": elsewhere}
 
 
 def _reresolve(session: Session, item: TravelItem) -> None:

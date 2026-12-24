@@ -68,6 +68,7 @@ _STEPS: dict[str, str] = {
     "trip_budget_travelers": "trips",
     "trip_members": "surviving_trips", "trip_links": "surviving_trips",
     "trip_share_requests": "surviving_trips",
+    "linked_trips": "linked",
     "trip_expenses": "surviving_trips", "roster_waits": "surviving_trips",
     "trip_expense_comments": "surviving_trips", "trip_budget_items": "surviving_trips",
     "trip_rates": "surviving_trips",
@@ -123,6 +124,8 @@ class Result:
     files: list[Path] = field(default_factory=list)       # other people's files on deleted trips
     folders: list[Path] = field(default_factory=list)     # the leaver's own folders
     mail_ids: list[str] = field(default_factory=list)     # Captured mail to move to Trash
+    # Hosts to tell once this is committed, each with its credential (SPEC-14 §6.2).
+    farewells: list = field(default_factory=list, repr=False)
     traveller: str = ""                                    # "", "guest" or "deleted"
 
     def add(self, table: str, n: int | None) -> None:
@@ -214,6 +217,7 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
             User.traveler_id == tid, User.id != uid).count():
         tid = None
 
+    _linked(session, uid, res)
     doomed_guests = _trips(session, uid, tid, choices, res)
     _surviving_trips(session, uid, tid, res)
     _per_person(session, uid, res)
@@ -259,6 +263,24 @@ def _delete(session: Session, res: Result, model, *where) -> int:
     return n or 0
 
 
+# --- trips on other servers (SPEC-14 §6.2) ---------------------------------------------
+def _linked(session: Session, uid: str, res: Result) -> None:
+    """Their copies go, with the credentials: never handed over, whoever else is on
+    the trip, because it isn't the leaver's to give. The hosts are told after the
+    commit (`app/account_deletion.py`)."""
+    from app import linked_trips
+    from app.models import LinkedTrip
+    from app.trips.purge import purge_trip
+    linked_trips.let_go(session, uid)
+    res.farewells = linked_trips.farewells(session, uid)
+    copies = session.query(Trip).filter(Trip.owner_id == uid, ~scope.not_linked()).all()
+    res.add("linked_trips", session.query(LinkedTrip).filter(LinkedTrip.user_id == uid).count())
+    for trip in copies:
+        purge_trip(session, trip)
+    session.flush()
+    _delete(session, Result(), LinkedTrip, LinkedTrip.user_id == uid)
+
+
 # --- trips (§3.4) ---------------------------------------------------------------------
 def _trips(session: Session, uid: str, tid: int | None, choices: dict | None,
            res: Result) -> set[int]:
@@ -267,7 +289,7 @@ def _trips(session: Session, uid: str, tid: int | None, choices: dict | None,
     from app.trips import who
     from app.trips.purge import purge_trip
     doomed_guests: set[int] = set()
-    for trip in session.query(Trip).filter(Trip.owner_id == uid).order_by(Trip.id).all():
+    for trip in session.query(Trip).filter(scope.own_trips(uid)).order_by(Trip.id).all():
         action, heir = decide(session, trip, choices, leaver_id=uid)
         if action == HAND:
             from app import trip_links

@@ -61,7 +61,9 @@ def oidc_login(request: Request, next: str = "/"):
     state_token = authn.jwt_encode({"typ": "oidc_state", "st": state, "no": nonce,
                                     "vf": verifier, "nx": _safe_next(next),
                                     "exp": int(time.time()) + _STATE_TTL})
-    resp = RedirectResponse(auth_url, status_code=HTTP_303_SEE_OTHER)
+    # The empty "#" keeps a browser from adding the one of the page it came from, which can
+    # be an invitation (SPEC-14 §3).
+    resp = RedirectResponse(f"{auth_url}#", status_code=HTTP_303_SEE_OTHER)
     resp.set_cookie(_STATE_COOKIE, state_token, max_age=_STATE_TTL, httponly=True,
                     secure=settings.auth_cookie_secure, samesite="lax", path="/")
     return resp

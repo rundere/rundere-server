@@ -109,6 +109,8 @@ services:
       TX_PUBLIC_BASE_URL: https://rundere.example.com
       # Let people here share a trip with someone on another Run·dere server (SPEC-14).
       # TX_LINKS_HOST: "true"
+      # Let people here join trips on other Run·dere servers. Needs TX_SECRETS_KEY.
+      # TX_LINKS_JOIN: "true"
     volumes:
       # Content-addressed originals of every capture (D-15). Back this up.
       - /srv/rundere/artifacts:/data/artifacts

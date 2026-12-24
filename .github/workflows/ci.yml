@@ -79,6 +79,8 @@ jobs:
         run: TX_DATABASE_URL=$PG/tests uv run pytest -q
       - name: upgrade the last release's database
         run: bash scripts/check_upgrade.sh "$PG"
+      - name: two servers share a trip (SPEC-14 §11)
+        run: uv run python scripts/check_links.py "$PG"
 
   # YONDER-287: the pre-publish check (scripts/prepublish.py). A gate since
   # YONDER-295: the tree is clean, so any blocking finding fails the build. The

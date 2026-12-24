@@ -117,6 +117,10 @@ _ENTRIES: tuple[Entry, ...] = (
     Entry("origins", ACCOUNT, EXPORT_NO, DELETE, _u("user_id"),
           export_note="which rows came from another server (SPEC-14 §6.1); means nothing "
                       "on a third one"),
+    Entry("linked_trips", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id"),
+          export_note="a credential for a trip on another server (SPEC-14 §6.1)",
+          deletion_note="ciphertext and copy included; the host is told after the commit, "
+                        "and one that can't be reached doesn't hold it up"),
     Entry("households", ACCOUNT, EXPORT_OWN, CONDITIONAL,
           parent="household_members.household_id",
           export_note="the name of the person's own household (D-280)",
