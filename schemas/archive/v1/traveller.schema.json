@@ -6,7 +6,8 @@
   "additionalProperties": false,
   "required": [
     "traveller",
-    "homes"
+    "homes",
+    "origins"
   ],
   "properties": {
     "traveller": {
@@ -130,6 +131,26 @@
               "string",
               "null"
             ]
+          }
+        }
+      }
+    },
+    "origins": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "server_id",
+          "id"
+        ],
+        "properties": {
+          "server_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
           }
         }
       }

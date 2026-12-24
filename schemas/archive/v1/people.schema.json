@@ -24,7 +24,8 @@
           "in_household",
           "homes",
           "discovery",
-          "packing"
+          "packing",
+          "origins"
         ],
         "properties": {
           "person": {
@@ -202,6 +203,26 @@
                   "null"
                 ],
                 "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+              }
+            }
+          },
+          "origins": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "server_id",
+                "id"
+              ],
+              "properties": {
+                "server_id": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                }
               }
             }
           }

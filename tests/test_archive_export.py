@@ -613,7 +613,7 @@ if DEPS:
         own = _json(zf, f"trips/{mine}.json")
         assert {(p["name"], p["is_me"]) for p in own["travellers"]} == {
             ("Arx Ana", True), ("Arx Benedikt", False)}
-        assert set(own["travellers"][0]) == {"ref", "name", "is_me", "person", "on_trip"}
+        assert set(own["travellers"][0]) == {"ref", "name", "is_me", "person", "on_trip", "origins"}
 
         # The trip Ana owns, in full as far as she can see it.
         titles = {a["values"]["title"] for a in own["timeline"]}
@@ -655,6 +655,29 @@ if DEPS:
         assert bodies == {"ANA-JOURNAL-Arx Coast", "ANA-JOURNAL-Arx Hills"}
         names = {d["filename"] for d in _json(zf, "documents/index.json")["documents"]}
         assert names == {"ANA-FILE-Arx Coast.pdf", "ANA-FILE-Arx Hills.pdf"}
+
+    def test_only_their_own_imports_say_where_a_row_came_from(env):
+        """D-275: a trip they imported says where it was, in their own archive and
+        nowhere else."""
+        from app import trip_file
+        ana, ben, mine, theirs = _two_people()
+        with SessionLocal() as s:
+            for user, via, origin, trip in ((ana, "import", "ANA-WAS", mine),
+                                            (ana, "link", "ANA-LINKED", mine),
+                                            (ben, "import", "BEN-WAS", mine),
+                                            (ana, "import", "ANA-SHARED-WAS", theirs)):
+                s.add(m.Origin(user_id=user.id, via=via, server_id="other", kind="trip",
+                               origin_id=origin, local_id=trip))
+            s.commit()
+        zf = _zip_for(ana)
+        _validate(zf)
+        assert _json(zf, f"trips/{mine}.json")["origins"] == [{"server_id": "other", "id": "ANA-WAS"}]
+        for needle in (b"ANA-LINKED", b"BEN-WAS", b"ANA-SHARED-WAS"):
+            assert needle not in _all_bytes(zf)
+        with SessionLocal() as s:
+            data = trip_file.build(s, s.get(m.User, ana.id), s.get(m.Trip, mine), notes=True)
+        with zipfile.ZipFile(io.BytesIO(data)) as sent:
+            assert all(b"ANA-WAS" not in sent.read(n) for n in sent.namelist())
 
     def test_a_view_only_share_gets_a_header_and_nothing_more(env):
         ana, ben, mine, theirs = _two_people()     # Ben also has a share row on Ana's trip

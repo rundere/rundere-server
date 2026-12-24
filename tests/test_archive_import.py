@@ -201,6 +201,12 @@ if DEPS:
         assert r.status_code in (200, 303), r.status_code
 
     # ------------------------------------------------------------------ §7.8: there and back
+    def _unmoved(value):
+        """Without where each row came from, which is what an import adds."""
+        if isinstance(value, dict):
+            return {k: _unmoved(v) for k, v in value.items() if k != "origins"}
+        return [_unmoved(v) for v in value] if isinstance(value, list) else value
+
     def _plain(data) -> dict:
         """An archive with what must differ taken out: ids and import dates."""
         uuid4 = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -237,6 +243,7 @@ if DEPS:
                 for p in doc["places"]:                  # worked out offline from the pin
                     for key in ("locality", "region", "country_code", "locality_source"):
                         del p[key]
+            doc = _unmoved(doc)
             text = uuid4.sub("ID", json.dumps(doc, sort_keys=True))
             out[path] = json.loads(re.sub(r'"(person|ref|payer|traveller)": "\w+"', r'"\1": "P"', text))
         return out

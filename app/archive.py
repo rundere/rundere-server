@@ -53,7 +53,7 @@ from app.config import settings
 from app.models import (AccountEvent, Bag, DiscoveryExclusion, DiscoveryFinding,
                         DiscoveryItem, DiscoveryProfile, Document, HomeProfile, Household,
                         HouseholdMember,
-                        InventoryItem, JournalEntry, PackingItem, PackingPlan,
+                        InventoryItem, JournalEntry, Origin, PackingItem, PackingPlan,
                         PackingProfile, PackingTemplate, PackingTemplateItem, PlaceList,
                         PlaceListMember, SavedPlace, SavedPlaceFiling, TravelItem,
                         TravelerIdentity, Trip, TripActivity, TripBudgetItem,
@@ -61,6 +61,7 @@ from app.models import (AccountEvent, Bag, DiscoveryExclusion, DiscoveryFinding,
 
 FORMAT = "rundere-archive"
 FORMAT_VERSION = 1
+MAX_ORIGINS = 50                         # as the schemas say; a move adds one
 
 # What an archive never holds (SPEC-13 §2.6), in plain words, for the manifest
 # and the README, so a reader isn't left guessing.
@@ -183,19 +184,24 @@ def _homes(session: Session, traveler_id: int | None) -> list[dict]:
     } for h in rows]
 
 
-def traveller_section(session: Session, user: User) -> dict:
+def traveller_section(session: Session, user: User,
+                      origins: _Origins | None = None) -> dict:
+    origins = origins or _Origins(session, user)
     me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
     return {"traveller": _traveller(me) if me is not None else None,
-            "homes": _homes(session, me.id if me is not None else None)}
+            "homes": _homes(session, me.id if me is not None else None),
+            "origins": origins.of("me", me.id) if me is not None else []}
 
 
-def people_section(session: Session, user: User, persons: _Persons | None = None) -> dict:
+def people_section(session: Session, user: User, persons: _Persons | None = None,
+                   origins: _Origins | None = None) -> dict:
     """The people without a login this person looks after, in full (SPEC-13 §7.2):
     those of the household they manage (SPEC-16 §8), and the travellers they made
     that no household has. Never anyone with an account, nor the preferences
     someone entered themself while they had one (D-289)."""
     from app.trips import who
     persons = persons if persons is not None else _Persons()
+    origins = origins or _Origins(session, user)
     rows = (session.query(TravelerIdentity)
             .filter(or_(scope.managed_people(session, user),
                         and_(TravelerIdentity.owner_id == user.id,
@@ -209,6 +215,7 @@ def people_section(session: Session, user: User, persons: _Persons | None = None
         "discovery": (None if who.profile_hidden(t, None)
                       else _profile(session, DiscoveryProfile, t.id)),
         "packing": _profile(session, PackingProfile, t.id),
+        "origins": origins.of("person", t.id),
     } for t in rows]}
 
 
@@ -238,7 +245,9 @@ def _own(session: Session, model, user: User):
                                        model.user_id == user.id)
 
 
-def packing_section(session: Session, user: User) -> dict:
+def packing_section(session: Session, user: User,
+                    origins: _Origins | None = None) -> dict:
+    origins = origins or _Origins(session, user)
     inventory = _own(session, InventoryItem, user).order_by(
         InventoryItem.category, InventoryItem.label, InventoryItem.id).all()
     templates = _own(session, PackingTemplate, user).order_by(
@@ -260,22 +269,41 @@ def packing_section(session: Session, user: User) -> dict:
             "enabled": bool(i.enabled), "kind": _s(i.kind), "usage_rate": i.usage_rate,
             "reorder_threshold": i.reorder_threshold, "reorder_url": _s(i.reorder_url),
             "created_at": _z(i.created_at), "updated_at": _z(i.updated_at),
+            "origins": origins.of("inventory", i.id),
         } for i in inventory],
         "templates": [{
             "id": t.id, "type_key": t.type_key, "name": t.name, "keyword": _s(t.keyword),
             "created_at": _z(t.created_at), "updated_at": _z(t.updated_at),
+            "origins": origins.of("template", t.id),
             "items": [{"inventory_item_id": line.inventory_item_id,
                        "quantity": line.quantity} for line in lines.get(t.id, [])],
         } for t in templates],
         "bags": [{
             "id": b.id, "label": b.label, "kind": b.kind, "capacity": _s(b.capacity),
             "enabled": bool(b.enabled), "created_at": _z(b.created_at),
-            "updated_at": _z(b.updated_at),
+            "updated_at": _z(b.updated_at), "origins": origins.of("bag", b.id),
         } for b in bags],
     }
 
 
 # --------------------------------------------------------------------------- trips/
+class _Origins:
+    """Where a row of theirs came from when it was imported, so the server it
+    first came from knows it again (D-275, SPEC-13 §7.4). Their own imports only:
+    never a linked copy's, and never what another person's import wrote."""
+
+    def __init__(self, session: Session, user: User):
+        self._rows: dict[tuple[str, str], list[dict]] = {}
+        for kind, local, server, origin in session.query(
+                Origin.kind, Origin.local_id, Origin.server_id, Origin.origin_id).filter(
+                Origin.user_id == user.id, Origin.via == "import").order_by(
+                Origin.created_at, Origin.server_id, Origin.origin_id):
+            self._rows.setdefault((kind, local), []).append({"server_id": server, "id": origin})
+
+    def of(self, kind: str, local) -> list[dict]:
+        return self._rows.get((kind, str(local)), [])[:MAX_ORIGINS]
+
+
 class _Persons:
     """One ref per traveller for a whole archive, so an import can tell that the
     Mum on two trips is the Mum in people.json, and that two people who share a
@@ -317,12 +345,14 @@ class _People:
                  "is_me": tid == self._me}
                 for tid, ref in self._refs.items()]
 
-    def with_persons(self, persons: _Persons, roster: set[int] | None) -> list[dict]:
+    def with_persons(self, persons: _Persons, roster: set[int] | None,
+                     origins: _Origins) -> list[dict]:
         """`listing()` for an archive. `on_trip` is false for someone who left the
         trip but still has a cost on it; null on a shared trip, whose roster is
         its owner's to export."""
         return [{**row, "person": persons.ref(tid),
-                 "on_trip": None if roster is None else tid in roster}
+                 "on_trip": None if roster is None else tid in roster,
+                 "origins": [] if row["is_me"] else origins.of("person", tid)}
                 for tid, row in zip(self._refs, self.listing())]
 
 
@@ -351,7 +381,7 @@ def _cancelled(row, user: User, *, owned: bool) -> dict:
 
 
 def _activity(a: TripActivity, people: _People, who: dict, user: User, *,
-              owned: bool, sees: bool) -> dict:
+              owned: bool, sees: bool, origins: _Origins) -> dict:
     """`sees`: whether the file's reader sees proposals (D-252)."""
     from app.trips import proposals
     return {
@@ -364,6 +394,7 @@ def _activity(a: TripActivity, people: _People, who: dict, user: User, *,
         "for": people.refs(who.get(a.id, [])),
         "from_capture": a.source_item_key is not None,
         "created_at": _z(a.created_at), "updated_at": _z(a.updated_at),
+        "origins": origins.of("activity", a.id) if owned else [],
     }
 
 
@@ -506,13 +537,14 @@ def _my_preferences(session: Session, trip_id: str, user: User) -> dict | None:
 
 
 def trip_section(session: Session, user: User, trip: Trip,
-                 persons: _Persons | None = None) -> dict:
+                 persons: _Persons | None = None, origins: _Origins | None = None) -> dict:
     """One trip file. A trip the person owns is written in full, as far as
     they can see it themselves; a trip shared with them carries a header and
     only what they added (SPEC-13 §2.4)."""
     from app import expenses as costs
     from app.trips import who as who_svc
 
+    origins = origins or _Origins(session, user)
     owned = trip.owner_id == user.id
     role = "owner" if owned else scope.trip_role(session, user, trip)
     people = _People(session, user)
@@ -567,7 +599,7 @@ def trip_section(session: Session, user: User, trip: Trip,
         "source": trip.source if owned else None,
         "created_at": _z(trip.created_at) if owned else None,
         "updated_at": _z(trip.updated_at) if owned else None,
-        "timeline": [_activity(a, people, who, user, owned=owned, sees=sees)
+        "timeline": [_activity(a, people, who, user, owned=owned, sees=sees, origins=origins)
                      for a in activities],
         "expenses": [_expense(e, share_map.get(e.id, []), people, user) for e in expenses],
         "planned_costs": [_planned(b, budget_for.get(b.id, []), people, user)
@@ -586,10 +618,11 @@ def trip_section(session: Session, user: User, trip: Trip,
         "discover": _discover(session, trip.id, user),
         "packing": _packing(session, trip.id, user),
         "my_preferences": _my_preferences(session, trip.id, user),
+        "origins": origins.of("trip", trip.id) if owned else [],
     }
     # Last, so it lists exactly the people the file refers to.
     doc["travellers"] = people.with_persons(
-        persons if persons is not None else _Persons(), roster)
+        persons if persons is not None else _Persons(), roster, origins)
     return doc
 
 
@@ -612,7 +645,9 @@ def trips_for(session: Session, user: User) -> list[Trip]:
 
 
 # --------------------------------------------------------------------------- places.json
-def places_section(session: Session, user: User) -> dict:
+def places_section(session: Session, user: User,
+                   origins: _Origins | None = None) -> dict:
+    origins = origins or _Origins(session, user)
     from app import places as places_svc
     # Removed places are tombstones (D-169): exported and marked, so a later
     # import doesn't bring them back.
@@ -644,6 +679,7 @@ def places_section(session: Session, user: User) -> dict:
             "filed_to": [{"trip_id": f.trip_id, "activity_id": _s(f.activity_id),
                           "filed_at": _z(f.created_at)} for f in filings.get(p.id, [])],
             "created_at": _z(p.created_at), "updated_at": _z(p.updated_at),
+            "origins": origins.of("place", p.id),
         } for p in rows],
         "lists": [{
             "id": lst.id, "name": lst.name, "emoji": _s(lst.emoji),
@@ -652,15 +688,18 @@ def places_section(session: Session, user: User) -> dict:
             "places": [{"place_id": m.place_id, "position": m.position,
                         "added_at": _z(m.added_at)} for m in members.get(lst.id, [])],
             "created_at": _z(lst.created_at), "updated_at": _z(lst.updated_at),
+            "origins": origins.of("list", lst.id),
         } for lst in lists],
     }
 
 
 # --------------------------------------------------------------------------- journal.json
-def journal_section(session: Session, user: User) -> dict:
+def journal_section(session: Session, user: User,
+                    origins: _Origins | None = None) -> dict:
     """Every entry of theirs, wherever it's attached; never anyone else's
     (D-134). The own-only filter, then this person's rows alone (an admin's
     view of ownerless entries isn't theirs)."""
+    origins = origins or _Origins(session, user)
     rows = (session.query(JournalEntry)
             .filter(scope.journal_filter(user), JournalEntry.owner_id == user.id)
             .order_by(JournalEntry.entry_date, JournalEntry.captured_at,
@@ -671,6 +710,7 @@ def journal_section(session: Session, user: User) -> dict:
         "values": dict(e.values or {}), "place": _place(e), "source": e.source,
         "duplicated_from": _s(e.duplicated_from),
         "created_at": _z(e.created_at), "updated_at": _z(e.updated_at),
+        "origins": origins.of("journal", e.id),
     } for e in rows]}
 
 
@@ -684,7 +724,8 @@ _PAYLOAD = ("item_type", "booking_status", "booking_reference", "provider", "tra
 _CHANNELS = ("gmail", "gcal", "web", "email", "maps", "file", "manual")
 
 
-def captures_section(session: Session, user: User) -> dict:
+def captures_section(session: Session, user: User,
+                     origins: _Origins | None = None) -> dict:
     """The person's own captures that still need a decision (SPEC-13 §7.2): what
     was read from each, and never the email, page or file it was read from.
 
@@ -695,6 +736,7 @@ def captures_section(session: Session, user: User) -> dict:
     says nothing about another server. `reasons` keeps the known codes, since the
     pipeline also puts sentences there. A capture nothing could be read from has
     only its raw original, which never leaves, so those are a number."""
+    origins = origins or _Origins(session, user)
     from app.review.reasons import REASON_TEXT
     from app.review.routes import _is_logged
     rows = (session.query(TravelItem)
@@ -732,6 +774,7 @@ def captures_section(session: Session, user: User) -> dict:
             "reasons": [r for r in review.get("reasons") or []
                         if r in REASON_TEXT and r != "from_archive"],
             "created_at": _z(i.created_at), "updated_at": _z(i.updated_at),
+            "origins": origins.of("capture", i.id),
         })
     return {"captures": out, "not_read": unread}
 
@@ -744,10 +787,12 @@ def _doc_path(doc: Document) -> str:
     return f"documents/{doc.sha256}.{_EXT.get(doc.content_type, 'bin')}"
 
 
-def documents_section(session: Session, user: User) -> tuple[dict, list[tuple[str, Path]]]:
+def documents_section(session: Session, user: User, origins: _Origins | None = None,
+                      ) -> tuple[dict, list[tuple[str, Path]]]:
     """(the index, the stored files as (path in the zip, path on disk)). Only
     its owner ever sees a file (D-196)."""
     from app import documents as store
+    origins = origins or _Origins(session, user)
     rows = (session.query(Document).filter(Document.owner_id == user.id)
             .order_by(Document.created_at, Document.id).all())
     index, files = [], []
@@ -763,6 +808,7 @@ def documents_section(session: Session, user: User) -> tuple[dict, list[tuple[st
             "source": d.source, "uploaded_at": _z(d.created_at),
             "remove_on": remove_on, "removed_at": _z(d.purged_at),
             "path": _doc_path(d) if stored else None,
+            "origins": origins.of("document", d.id),
         })
         if stored:
             files.append((_doc_path(d), on_disk))
@@ -801,7 +847,8 @@ def readme(user: User, exported_at: str) -> str:
         "",
         "Times are UTC and end in Z. Dates are YYYY-MM-DD. Money is a decimal string",
         "next to its currency. Everyone else appears only as a name, in each trip",
-        "file's \"travellers\" list.",
+        "file's \"travellers\" list. \"origins\" says which row of another server",
+        "something was imported from.",
         "",
         "What is not in it",
         "-----------------",
@@ -839,22 +886,23 @@ def sections(session: Session, user: User) -> tuple[list[tuple[str, str, dict, i
                                                     list[tuple[str, Path]]]:
     """Every JSON file of the archive as (path, section, document, count), and
     the stored files to copy in."""
-    packing = packing_section(session, user)
+    origins = _Origins(session, user)
+    packing = packing_section(session, user, origins)
     persons = _Persons()                 # the same refs in people.json and every trip
-    people = people_section(session, user, persons)
-    places = places_section(session, user)
-    journal = journal_section(session, user)
-    captures = captures_section(session, user)
-    index, files = documents_section(session, user)
+    people = people_section(session, user, persons, origins)
+    places = places_section(session, user, origins)
+    journal = journal_section(session, user, origins)
+    captures = captures_section(session, user, origins)
+    index, files = documents_section(session, user, origins)
     out = [
         ("profile/account.json", "account", account_section(session, user), 1),
-        ("profile/traveller.json", "traveller", traveller_section(session, user), 1),
+        ("profile/traveller.json", "traveller", traveller_section(session, user, origins), 1),
         ("profile/discovery.json", "discovery", discovery_section(session, user), 1),
         ("profile/packing.json", "packing", packing, len(packing["inventory"])),
         ("people.json", "people", people, len(people["people"])),
     ]
     for trip in trips_for(session, user):
-        doc = trip_section(session, user, trip, persons)
+        doc = trip_section(session, user, trip, persons, origins)
         # A trip id is a server-made uuid; the path never comes from user text.
         out.append((f"trips/{trip.id}.json", "trip", doc, len(doc["timeline"])))
     out += [

@@ -14,6 +14,7 @@ left out and named, and the rest still comes over. Nothing is cut to fit.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -65,6 +66,7 @@ _TRIP = re.compile(r"trips/([A-Za-z0-9_-]{1,64})\.json")
 _DOCUMENT = re.compile(r"documents/([0-9a-f]{64})\.(pdf|ics|eml|bin)")
 UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _SERVER = re.compile(r"[A-Za-z0-9_-]{1,36}")
+_ID = re.compile(r"[!-~]{1,64}")
 # path -> schema. The last two are missing before 5.3.
 _FILES = {"profile/account.json": "account", "profile/traveller.json": "traveller",
           "profile/discovery.json": "discovery", "profile/packing.json": "packing",
@@ -83,6 +85,13 @@ def _known(path: str) -> bool:
 
 
 # --------------------------------------------------------------------------- older archives (§7.4)
+# schema -> the lists whose rows say where they came from before (§7.4). A trip
+# and the traveller's own file say it themselves too.
+_MOVED = {"traveller": (), "people": ("people",), "trip": ("timeline", "travellers"),
+          "places": ("places", "lists"), "journal": ("entries",), "captures": ("captures",),
+          "documents": ("documents",), "packing": ("inventory", "templates", "bags")}
+
+
 class _Older:
     """What 5.3 added to format 1, filled in for an archive from before it, which
     is one with no `server_id`. Runs before the schema and sees anything at all, so
@@ -94,6 +103,11 @@ class _Older:
         self._people: dict = {}
 
     def __call__(self, name: str, doc) -> None:
+        if isinstance(doc, dict) and name in _MOVED:
+            for row in [*([doc] if name in ("trip", "traveller") else []), *(
+                    r for key in _MOVED[name] if isinstance(doc.get(key), list) for r in doc[key])]:
+                if isinstance(row, dict):
+                    row.setdefault("origins", [])
         if name == "manifest" and isinstance(doc, dict) and "server_id" not in doc:
             self.old = True
             doc["server_id"] = ""
@@ -575,8 +589,23 @@ def _packing_rows(doc, user, trip, find: Find, links, stamps, out: TripRows) -> 
 
 
 # --------------------------------------------------------------------------- the check, once, on upload
+def claims(row: dict) -> list[list[str]]:
+    """Where a row says it was before: [server, id there]. Only ever a claim, and
+    one that isn't an id is no claim."""
+    out = [[o["server_id"], o["id"]] for o in row["origins"]
+           if (not o["server_id"] or _SERVER.fullmatch(o["server_id"])) and _ID.fullmatch(o["id"])]
+    return [c for n, c in enumerate(out) if c not in out[:n]]
+
+
+def journal_text(entry: dict) -> str:
+    """What an entry says, short. The same on both servers while nobody edits it."""
+    said = [entry["entry_date"], entry["body"], Links().loose(entry["values"], dict)]
+    return hashlib.sha256(json.dumps(said, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def _lines(doc: dict) -> int:
-    return (sum(1 + len(e["shares"]) for e in doc["expenses"])
+    return (sum(len(r["origins"]) for r in (doc, *doc["timeline"], *doc["travellers"]))
+            + sum(1 + len(e["shares"]) for e in doc["expenses"])
             + sum(1 + len(b["for"]) for b in doc["planned_costs"])
             + sum(1 + len(f["items"]) for f in doc["discover"]["findings"])
             + len(doc["discover"]["excluded_places"]) + len(doc["my_comments"]) + len(doc["rates"])
@@ -613,16 +642,24 @@ def check(path: Path, max_upload: int) -> dict:
         plan: dict = {
             "server_id": manifest["server_id"], "username": manifest["username"][:64],
             "exported_at": manifest["exported_at"], "ids": {}, "count": {}, "trips": [],
-            "shared": [], "people": []}
+            "shared": [], "people": [], "origins": {}}
+
+        def moved(kind: str, rows: list[dict]) -> int:
+            """Keep what they say of where they were before. Returns how much."""
+            said = {r["id"]: c for r in rows if (c := claims(r))}
+            plan["origins"].setdefault(kind, {}).update(said)
+            return sum(map(len, said.values()))
         account = read("profile/account.json")
         plan["look"] = {k: account[k] for k in ("theme", "scenery", "theme_every", "theme_fallback")}
         me = read("profile/traveller.json")
         plan["me"], plan["homes"] = me["traveller"], len(me["homes"])
+        plan["me_origins"] = claims(me)
         plan["discovery"] = bool((read("profile/discovery.json")["profile"] or {}).get("values"))
-        packing = read("profile/packing.json")
+        packing, lines = read("profile/packing.json"), 0
         plan["packing"] = bool((packing["profile"] or {}).get("values"))
         for kind, key in (("inventory", "inventory"), ("template", "templates"), ("bag", "bags")):
             plan["ids"][kind] = _ids(packing[key])
+            lines += moved(kind, packing[key])
         del packing
         people: dict[str, dict] = {}
         if "people.json" in paths:
@@ -630,8 +667,9 @@ def check(path: Path, max_upload: int) -> dict:
                 if p["person"] in people or not _name(p["name"]):
                     raise BadArchive(DAMAGED)
                 people[p["person"]] = {"person": p["person"], "name": _name(p["name"]), "full": True,
-                                       "in_household": p["in_household"], "trips": []}
-        items = lines = 0
+                                       "in_household": p["in_household"], "trips": [],
+                                       "origins": claims(p)}
+        items = 0
         for name in trips:
             doc = r.json(name, "trip")
             items += len(doc["timeline"])
@@ -639,21 +677,33 @@ def check(path: Path, max_upload: int) -> dict:
             if items > MAX_ALL_ITEMS or lines > MAX_ALL_LINES or len(people) > MAX_PERSONS:
                 raise BadArchive(TOO_BIG)
             _check_trip(doc, name, plan, people)
+            if not doc["shared_with_me"]:
+                moved("trip", [doc])
         if len(people) > MAX_PERSONS:
             raise BadArchive(TOO_BIG)
         plan["people"] = list(people.values())
         places = read("places.json")
         plan["ids"]["place"], plan["ids"]["list"] = _ids(places["places"]), _ids(places["lists"])
+        lines += moved("place", places["places"]) + moved("list", places["lists"])
         plan["place_keys"] = [p["place_key"] for p in places["places"]]
         plan["count"]["dismissed"] = sum(p["dismissed"] for p in places["places"])
         del places
-        plan["ids"]["journal"] = _ids(read("journal.json")["entries"])
-        _check_documents(r, read("documents/index.json")["documents"], plan)
+        journal = read("journal.json")["entries"]
+        plan["ids"]["journal"] = _ids(journal)
+        plan["journal_text"] = [journal_text(e) for e in journal]
+        lines += moved("journal", journal)
+        del journal
+        documents = read("documents/index.json")["documents"]
+        _check_documents(r, documents, plan)
+        lines += moved("document", documents)
         plan["ids"]["capture"], plan["count"]["not_read"] = [], 0
         if "captures.json" in paths:
             captures = read("captures.json")
             plan["ids"]["capture"] = _ids(captures["captures"])
             plan["count"]["not_read"] = captures["not_read"]
+            lines += moved("capture", captures["captures"])
+        if lines > MAX_ALL_LINES:
+            raise BadArchive(TOO_BIG)
         plan["unknown"] = r.unknown
     return plan
 
@@ -683,7 +733,8 @@ def _check_trip(doc: dict, path: str, plan: dict, people: dict[str, dict]) -> No
         if not name:
             raise BadArchive(DAMAGED)
         entry = people.setdefault(p["person"], {"person": p["person"], "name": name, "full": False,
-                                                "in_household": False, "trips": []})
+                                                "in_household": False, "trips": [],
+                                                "origins": claims(p)})
         entry["trips"].append(n)
     totals: dict[str, Decimal] = {}
     for e in doc["expenses"]:

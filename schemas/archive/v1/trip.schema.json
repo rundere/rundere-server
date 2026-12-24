@@ -29,7 +29,8 @@
     "cancelled_at",
     "cancelled_by",
     "cancel_reason",
-    "hidden_costs"
+    "hidden_costs",
+    "origins"
   ],
   "properties": {
     "id": {
@@ -109,7 +110,8 @@
           "name",
           "is_me",
           "person",
-          "on_trip"
+          "on_trip",
+          "origins"
         ],
         "properties": {
           "ref": {
@@ -133,6 +135,26 @@
               "boolean",
               "null"
             ]
+          },
+          "origins": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "server_id",
+                "id"
+              ],
+              "properties": {
+                "server_id": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }
@@ -156,7 +178,8 @@
           "proposal",
           "cancelled_at",
           "cancelled_by",
-          "cancel_reason"
+          "cancel_reason",
+          "origins"
         ],
         "properties": {
           "id": {
@@ -263,6 +286,26 @@
               "string",
               "null"
             ]
+          },
+          "origins": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "server_id",
+                "id"
+              ],
+              "properties": {
+                "server_id": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }
@@ -1178,6 +1221,26 @@
         "planned_costs": {
           "type": "integer",
           "minimum": 0
+        }
+      }
+    },
+    "origins": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "server_id",
+          "id"
+        ],
+        "properties": {
+          "server_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
         }
       }
     }
