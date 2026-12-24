@@ -879,6 +879,19 @@ def test_a_new_account_sets_it_up_as_part_of_being_created(monkeypatch, mail):
     assert again.post("/second-step/setup/key").status_code == 403
 
 
+def test_naming_who_looks_after_them_is_no_way_past_it(monkeypatch, mail):
+    """Signing up with a household's manager (SPEC-16 §6) opens nothing by itself."""
+    monkeypatch.setattr(settings, "auth_registration_open", True)
+    _user("st-ana")
+    _require()
+    for name in ("Mia", ""):
+        c = _browser()
+        r = c.post("/register", data={"username": f"st-kid{name}", "password": PW,
+                                      "email": f"kid{name}@example.test", "new_traveler": name,
+                                      "household_manager": "st-ana"})
+        assert r.headers["location"].startswith("/second-step/setup") and not _inside(c), name
+
+
 def test_setup_asks_everyone_only_once_the_admins_own_works(monkeypatch):
     monkeypatch.setattr(authn, "user_count", lambda session: 0)
     c = _browser()
@@ -2294,6 +2307,29 @@ def test_links_a_password_made_wait_for_the_person(answer, monkeypatch, mail):
     assert "/account/access" not in ana.get("/").text
     # What they make themselves, from here on, waits for nothing.
     assert _guest_gets(_linked(ana, trip, "Zoe")) == 200
+
+
+def test_someone_the_owner_hasnt_let_in_is_not_said_to_see_the_trip(monkeypatch, mail):
+    """They can't (SPEC-16 §6), and the page lists who can."""
+    uid, kid = _user("st-ana"), _user("st-kid")
+    trip, _ = _hosted_trip(monkeypatch, uid)
+    with SessionLocal() as s:
+        mia = TravelerIdentity(display_name="St Mia", kind="guest", owner_id=uid)
+        s.add(mia)
+        s.flush()
+        s.get(User, kid).traveler_id = mia.id
+        s.add(TripTraveler(trip_id=trip, traveler_id=mia.id, awaiting_owner=True))
+        s.commit()
+        _enrol(uid)
+        ana, key = _signed_in(uid, mfa=True), f"roster:{trip}:{mia.id}"
+        assert key not in _access(ana)[0]
+        s.query(TripTraveler).filter_by(traveler_id=mia.id).update({"awaiting_owner": False})
+        s.commit()
+        assert key in _access(ana)[0]
+        s.query(TripTraveler).filter_by(traveler_id=mia.id).delete()
+        s.get(User, kid).traveler_id = None
+        s.delete(mia)
+        s.commit()
 
 
 def test_links_pause_while_a_step_is_required_and_the_owner_has_none(monkeypatch, mail):

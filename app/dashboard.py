@@ -248,7 +248,7 @@ def _capture_activity(session: Session, today: str, user=None) -> dict:
 
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, session: Session = Depends(get_session)):
-    from app import access_review, clock, households
+    from app import access_review, clock, demo, households
     from app.trips import nextup
     from app.trips.routes import preference_questions, share_requests
     user = scope.user_of(request)
@@ -267,6 +267,9 @@ def dashboard(request: Request, session: Session = Depends(get_session)):
         "preference_questions": preference_questions(session, user, trips),    # D-289
         "household_invites": ([] if scope.household_of(session, user) is not None
                               else households.incoming(session, user)),    # SPEC-16 §6
+        "link_requests": (
+            households.link_requests(session, scope.household_of(session, user).household_id)
+            if scope.is_household_manager(session, user) and not demo.read_only() else []),
         "next_trip": _next_trip(trips, today, statuses),
         "next_up": _next_up(session, trips, today, user, now=nextup.now_key(now),
                             statuses=statuses),

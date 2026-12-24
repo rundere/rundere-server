@@ -135,7 +135,7 @@ if DEPS:
         assert tid not in _my_trip_ids(me)
         # the page shows the wait, and the request can be cancelled
         page = client.get("/account/traveller", headers=_h(me)).text
-        assert "Waiting for an admin to link you to Lr Robin Example" in page
+        assert "Waiting to be linked to Lr Robin Example" in page
         client.post("/account/traveller/request/cancel", headers=_h(me))
         assert _get(me.id).requested_traveler_id is None
 

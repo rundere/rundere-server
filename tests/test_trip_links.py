@@ -501,6 +501,24 @@ def test_a_travellers_link_is_for_someone_without_an_account(w):
     assert kid.preview().status_code == kid.join().status_code == 404
 
 
+def test_a_name_two_people_have_is_not_guessed(w):
+    """Ana's own Kim, and the household's Kim whom she added (SPEC-16 §6)."""
+    name = f"Kim {w.tag}"
+    with SessionLocal() as s:
+        kims = [m.TravelerIdentity(display_name=name, kind="guest", owner_id=w.ids["ana"],
+                                   household_id=h) for h in (None, f"h-{w.tag}")]
+        s.add_all(kims)
+        s.commit()
+        ids = [k.id for k in kims]
+    assert w.invite(role="traveller", name=name).status_code == 422
+    with SessionLocal() as s:
+        assert not s.query(m.TripTraveler).filter(m.TripTraveler.traveler_id.in_(ids)).count()
+        s.add_all([m.TripTraveler(trip_id=w.trip, traveler_id=i) for i in ids])
+        s.commit()
+    assert w.invite(role="traveller", name=name).status_code == 422
+    assert w.invite(role="traveller", name=None, traveler_id=ids[1]).status_code == 201
+
+
 def test_joining_says_nothing_about_preferences(w):
     """D-289: a yes is the person's own, on this server. Mum used to have a login, so
     without one she can't be asked here; Nan is only a name; Tess hasn't answered."""

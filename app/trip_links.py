@@ -201,12 +201,18 @@ def _traveller(session: Session, user, trip, traveler_id: int | None, name) -> T
             raise Refused("Choose someone from the list or type a new name, not both.")
         return free[traveler_id]
     name = _name(name)
-    for t in free.values():
-        if t.display_name == name:
-            return t
-    # Names are unique among a person's own people (D-265).
-    ident = session.query(TravelerIdentity).filter_by(owner_id=user.id,
-                                                      display_name=name).one_or_none()
+    # Names are unique among a person's own people (D-265), but someone in their
+    # household can have the same one (SPEC-16 §6). A guess could invite the wrong one.
+    several = f"There is more than one {name}. Put the right one on the trip and pick them here."
+    here = [t for t in free.values() if t.display_name == name]
+    if len(here) > 1:
+        raise Refused(several)
+    if here:
+        return here[0]
+    mine = session.query(TravelerIdentity).filter_by(owner_id=user.id, display_name=name).all()
+    if len(mine) > 1:
+        raise Refused(several)
+    ident = mine[0] if mine else None
     if ident is not None:
         on_trip = session.get(TripTraveler, {"trip_id": trip.id, "traveler_id": ident.id})
         if on_trip is not None or ident.kind == "self" or who.with_login(session, [ident.id]):

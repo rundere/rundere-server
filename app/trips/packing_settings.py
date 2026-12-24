@@ -189,14 +189,13 @@ async def save_packing_profile(request: Request, session: Session = Depends(get_
             request, session, error="Pick a clothing style and a footwear answer."))
     prefs = preference_values({key: form.get(key) for key, *_ in PREFERENCES})
 
-    from app.acting import acting_for, audit_if_other
-    acting = acting_for(session, request)          # self, or an admin acting for someone
+    from app.acting import acting_for
+    acting = acting_for(session, request, write=True)   # self, or someone they look after
     traveler_id = acting.traveler.id if acting.traveler else None
     if traveler_id is None and not acting.owner_mode:
         # Signed in but no traveller linked: nowhere of their own to save it.
         return templates.TemplateResponse(request, "packing_profile.html",
                                           _profile_ctx(request, session))
-    audit_if_other(session, request, acting, "packing profile")
     _, uid = _owner(request)
     # The inventory is the account's (§6.6): acting for someone never seeds it.
     added, bags_added = save_questionnaire(
@@ -281,10 +280,11 @@ def save_preferences(session: Session, traveler_id: int, prefs: dict) -> None:
         own.values = {**(own.values or {}), **prefs}
 
 
-def packing_editor(session: Session, traveler_id: int, user) -> dict:
+def packing_editor(session: Session, traveler_id: int, user, *, own: bool = True) -> dict:
     """ONE person's packing profile for the apps (YONDER-408): the stored
     answers and preferences as keys, every choice the form offers, and the
-    counts the web page shows."""
+    counts the web page shows. `own` False: a person without a login, who has no
+    account to hold an inventory, so nothing to count (§6.6)."""
     row = _profile_row(session, traveler_id)
     values = (row.values if row else None) or {}
     saved = values.get("questionnaire") or {}
@@ -298,9 +298,10 @@ def packing_editor(session: Session, traveler_id: int, user) -> dict:
         },
         "preferences": {k: values.get(k, d) for k, _l, d, _o in PREFERENCES},
         "counts": {
-            "inventory": _own(session, InventoryItem, user).count(),
-            "templates": _own(session, PackingTemplate, user).count(),
-            "bags": _own(session, Bag, user).filter(Bag.enabled.is_(True)).count(),
+            "inventory": _own(session, InventoryItem, user).count() if own else 0,
+            "templates": _own(session, PackingTemplate, user).count() if own else 0,
+            "bags": (_own(session, Bag, user).filter(Bag.enabled.is_(True)).count()
+                     if own else 0),
         },
         "options": {
             "questions": [{

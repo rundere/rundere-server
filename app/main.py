@@ -15,6 +15,7 @@ from app.config import settings
 from app.db import SessionLocal, engine
 from app.ingest import router as ingest_router
 from app.models import RuleSetting
+from app import acting as _acting  # noqa: E402
 from app import authn as _authn  # noqa: E402
 from app import server_identity
 
@@ -123,6 +124,18 @@ _PUBLIC_PREFIX = ("/ingest", "/review/static", "/trips/static", "/brand/",
                   "/api/v1/auth/", "/reset/", "/oidc/", "/second-step", "/oauth/", "/.well-known/",
                   "/link/")
 _ADMIN_PREFIX = ("/admin", "/users")
+
+
+@app.exception_handler(_acting.CantAct)
+def _cant_act(request, exc):
+    """SPEC-16 §4: a stale save tells the person, instead of a bare "not found"."""
+    from urllib.parse import quote
+    from fastapi.responses import HTMLResponse
+    from app.accounts_routes import templates
+    if request.headers.get("HX-Request"):          # Home & airports: the page says it then
+        return HTMLResponse("", status_code=404, headers={
+            "HX-Redirect": f"/review/home?for={quote(request.query_params['for'][:12])}"})
+    return templates.TemplateResponse(request, "cant_act.html", {}, status_code=404)
 
 
 @app.exception_handler(_authn.DeletionPending)

@@ -148,10 +148,14 @@ _ENTRIES: tuple[Entry, ...] = (
     # ---------------------------------------------------------------- §1.3 traveller and profiles
     Entry("traveler_identities", PROFILE, EXPORT_OWN, CONDITIONAL, _u("owner_id", "profile_user_id"),
           parent="users.traveler_id",
-          export_note="the person's own row; companions appear in trip files as names only",
+          export_note="the person's own row, and people without a login whom they made or "
+                      "look after as a household manager (SPEC-16); companions appear in "
+                      "trip files as names only",
           deletion_note="kept as a guest name when a surviving trip still lists it, with "
                         "every other field cleared; otherwise deleted (SPEC-13 §3.5). "
-                        "Guests the person owned (D-265) pass to the owner of the "
+                        "People without a login in a household stay with it, as another "
+                        "manager's (SPEC-16 §6). Other "
+                        "guests the person owned (D-265) pass to the owner of the "
                         "earliest surviving trip that lists them, or are deleted when "
                         "nothing lists them. A discovery profile the person kept for a "
                         "traveller they are no longer linked to goes too, and "
@@ -206,8 +210,13 @@ _ENTRIES: tuple[Entry, ...] = (
     Entry("trip_travelers", TRIP, EXPORT_NAMES, WITH_TRIP, _t("traveler_id"),
           export_note="and the person's own answer on whether their preferences count "
                       "(D-289), never anyone else's",
-          deletion_note="on a surviving trip the row stays, now a guest, and their answer "
-                        "is cleared"),
+          deletion_note="on a surviving trip the row stays, now a guest; it no longer "
+                        "waits for the trip's owner, and their answer is cleared"),
+    Entry("roster_waits", TRIP, EXPORT_NO, DELETE, _u("owner_id") + _t("traveler_id"),
+          export_note="says only that someone who was on the person's trips has an "
+                      "account (SPEC-16 §6)",
+          deletion_note="the trip owner's and the traveller's; a trip handed over takes a "
+                        "copy to its new owner"),
     Entry("trip_activities", TRIP, EXPORT_TRIP, WITH_TRIP, parent="trips.id",
           export_note="owned: all; shared: only items logged from the person's own "
                       "captures (no author column)"),

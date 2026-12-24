@@ -161,7 +161,31 @@ def mount_admin(app, engine) -> None:
                         "an account. Untick it to make this a real traveller."},
         }
 
+        # Someone in a household is its managers' alone (SPEC-16 §4): not listed,
+        # and by id as missing as a wrong one, for the list, search, details,
+        # edit, rename and delete alike.
+        def list_query(self, request):
+            return super().list_query(request).where(
+                models.TravelerIdentity.household_id.is_(None))
+
+        def count_query(self, request):
+            return super().count_query(request).where(
+                models.TravelerIdentity.household_id.is_(None))
+
+        def _stmt_by_identifier(self, identifier):
+            return super()._stmt_by_identifier(identifier).where(
+                models.TravelerIdentity.household_id.is_(None))
+
+        async def on_model_delete(self, model, request):
+            from app.db import SessionLocal
+            from app.trips import who
+            with SessionLocal() as s:                   # SQLite gives the id out again
+                who.stop_waiting(s, model.id)
+                s.commit()
+
         async def on_model_change(self, data, model, is_created, request):
+            if model is None:                           # brought into a household just now
+                raise ValueError("That traveller can't be changed here.")
             # A placeholder is skipped everywhere (D-100): someone with a login
             # would vanish from their trips' preferences unasked (D-289).
             if data.get("generic") and not model.generic and not is_created:

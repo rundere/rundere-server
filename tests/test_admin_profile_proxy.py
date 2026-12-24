@@ -1,8 +1,8 @@
 """Yonder 4.1 — an admin manages profiles on someone's behalf (app/acting.py).
 
-Allowed: travellers with no account, and users who share with admins. Never a
-user who opted out; a non-admin can't act for anyone. Edits land on the chosen
-traveller, and are audited when that traveller is a user. SQLite via conftest.
+Allowed: travellers with no account (a household's are its managers', SPEC-16). Never a
+user, sharing with admins or not (D-211). Edits land on the chosen
+traveller, and one that isn't allowed lands on nobody. SQLite via conftest.
 """
 import sys
 from pathlib import Path
@@ -97,14 +97,14 @@ if DEPS:
 
     def test_admin_cannot_edit_a_sharing_users_homes():
         """D-211: support access never includes profiles; a `for` naming someone
-        with an account is ignored, so the edit lands on the admin's own."""
+        with an account is a 404, and the edit lands on nobody."""
         def body(ids):
-            client.post(f"/review/home?for={ids['PX Sharer']}", headers=_h("px-admin"),
-                        data={"kind": "home_airport", "label": "px-sharer-sfo", "iata": "SFO",
-                              "lat": "37.6", "lon": "-122.4", "radius_km": "50"})
+            r = client.post(f"/review/home?for={ids['PX Sharer']}", headers=_h("px-admin"),
+                            data={"kind": "home_airport", "label": "px-sharer-sfo", "iata": "SFO",
+                                  "lat": "37.6", "lon": "-122.4", "radius_km": "50"})
+            assert r.status_code == 404
             with SessionLocal() as s:
-                rows = s.query(HomeProfile).filter_by(label="px-sharer-sfo").all()
-                assert all(r.traveler_id != ids["PX Sharer"] for r in rows)
+                assert s.query(HomeProfile).filter_by(label="px-sharer-sfo").count() == 0
                 assert s.query(AccountEvent).filter_by(user_id=ids["sharer_uid"]).count() == 0
             assert "px-sharer-sfo" not in client.get("/review/home", headers=_h("px-sharer")).text
         _run(body)
@@ -112,7 +112,7 @@ if DEPS:
     def test_admin_cannot_act_for_an_opted_out_user():
         def body(ids):
             h = _h("px-admin")
-            # the ?for= is ignored: it's his own profile that's shown and saved
+            # his own profile is shown, and nothing is saved: not to his own either
             page = client.get(f"/trips/settings/discovery-profile?for={ids['PX Private']}",
                               headers=h).text
             assert "PX Private" not in page and "as an admin" not in page
@@ -121,8 +121,7 @@ if DEPS:
                               "mobility": "no_limits"})
             with SessionLocal() as s:
                 assert s.query(DiscoveryProfile).filter_by(traveler_id=ids["PX Private"]).count() == 0
-                assert (s.query(DiscoveryProfile).filter_by(traveler_id=ids["PX Admin"]).one()
-                        .values["food"]["allergies"] == "px-not-hers")
+                assert s.query(DiscoveryProfile).filter_by(traveler_id=ids["PX Admin"]).count() == 0
         _run(body)
 
     def test_non_admin_cannot_act_for_anyone():
@@ -131,7 +130,7 @@ if DEPS:
                         headers=_h("px-sharer"), data={"style": "neutral", "footwear": "varied"})
             with SessionLocal() as s:
                 assert s.query(PackingProfile).filter_by(traveler_id=ids["PX Kid"]).count() == 0
-                assert s.query(PackingProfile).filter_by(traveler_id=ids["PX Sharer"]).count() == 1
+                assert s.query(PackingProfile).filter_by(traveler_id=ids["PX Sharer"]).count() == 0
         _run(body)
 
     def test_admin_sets_packing_and_discovery_for_someone():

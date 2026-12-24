@@ -44,7 +44,8 @@ def items(session, user) -> list[dict]:
     for trip in by_name:
         for t, who in (session.query(TripTraveler, User)
                        .join(User, User.traveler_id == TripTraveler.traveler_id)
-                       .filter(TripTraveler.trip_id == trip.id, User.id != user.id)
+                       .filter(TripTraveler.trip_id == trip.id, User.id != user.id,
+                               TripTraveler.awaiting_owner.is_(False))    # SPEC-16 §6: not yet
                        .order_by(User.username)):
             add("roster", f"{trip.id}:{t.traveler_id}", who.username,
                 f"travels on “{trip.name}”: can see and edit it")

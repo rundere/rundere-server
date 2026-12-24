@@ -7,23 +7,28 @@
                                reaches the server only in the body of the form.
 
 Web only (`confirm.web_user`): no API token, connected app or MCP tool joins,
-leaves or changes a household. With sign-in off the pages don't exist; on a demo
+leaves or changes a household, or answers for a child who gets a login. Only its
+people without a login are also in the API (/api/v1/me/household/people, §9). With sign-in off the pages don't exist; on a demo
 server every write is refused (D-198). The rules are in app/households.py.
 """
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import Path as PathParam
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from pydantic import Field
 from sqlalchemy.orm import Session
 
 from app import authn, demo, households, scope
 from app.config import settings
 from app.confirm import web_user
 from app.db import get_session
+from app.email import send_email
 from app.models import Household, User
 
 router = APIRouter()
@@ -32,6 +37,8 @@ from app.icons import install as _install_icons  # noqa: E402
 _install_icons(templates)
 
 PAGE = "/settings/household"
+PersonId = Annotated[int, PathParam(ge=1, le=2**31 - 1)]
+CopyIds = Annotated[list[Annotated[int, Field(ge=1, le=2**31 - 1)]], Form()]
 
 
 def _page(request: Request, session: Session, user: User, **extra) -> HTMLResponse:
@@ -44,6 +51,12 @@ def _page(request: Request, session: Session, user: User, **extra) -> HTMLRespon
         # Managers only: what they typed can be someone's email address.
         "waiting": households.waiting(session, me.household_id) if manager else [],
         "household_invites": households.incoming(session, user),
+        # Their names are all a member sees of them (SPEC-16 §3).
+        "people": [{"id": t.id, "name": t.display_name, "mine": t.owner_id == user.id}
+                   for t in households.people(session, me.household_id)] if me else [],
+        "can_bring": households.can_bring(session, user) if manager else [],
+        "link_requests": households.link_requests(session, me.household_id) if manager else [],
+        "max_person": households.MAX_PERSON_NAME,
         "read_only": demo.read_only(), "days": households.DAYS,
         "max_name": households.MAX_NAME, "msg": "", "err": "", **extra})
     resp.headers["Cache-Control"] = "no-store"
@@ -132,13 +145,69 @@ def household_step_down(user: User = Depends(web_user), session: Session = Depen
 
 
 @router.post(PAGE + "/leave")
-def household_leave(user: User = Depends(web_user), session: Session = Depends(get_session)):
-    return _change("You left the household", households.leave, session, user)
+def household_leave(copies: CopyIds = [], user: User = Depends(web_user),   # noqa: B006
+                    session: Session = Depends(get_session)):
+    return _change("You left the household", households.leave, session, user, copies)
 
 
 @router.post(PAGE + "/close")
-def household_close(user: User = Depends(web_user), session: Session = Depends(get_session)):
-    return _change("Household closed", households.close, session, user)
+def household_close(copies: CopyIds = [], user: User = Depends(web_user),   # noqa: B006
+                    session: Session = Depends(get_session)):
+    return _change("Household closed", households.close, session, user, copies)
+
+
+# ------------------------------------------------------------------ people without a login
+@router.post(PAGE + "/people")
+def household_add_person(name: str = Form(""), user: User = Depends(web_user),
+                         session: Session = Depends(get_session)):
+    return _change("Added to the household", households.add_person, session, user, name)
+
+
+@router.post(PAGE + "/people/bring")
+def household_bring_in(traveler_id: Annotated[int, Form(ge=1, le=2**31 - 1)],
+                       user: User = Depends(web_user),
+                       session: Session = Depends(get_session)):
+    return _change("Added to the household", households.bring_in, session, user, traveler_id)
+
+
+@router.post(PAGE + "/people/{person_id}/rename")
+def household_rename_person(person_id: PersonId, name: str = Form(""),
+                            user: User = Depends(web_user),
+                            session: Session = Depends(get_session)):
+    return _change("Name saved", households.rename_person, session, user, person_id, name)
+
+
+@router.post(PAGE + "/people/{person_id}/remove")
+def household_remove_person(person_id: PersonId, user: User = Depends(web_user),
+                            session: Session = Depends(get_session)):
+    return _change("Deleted", households.remove_person, session, user, person_id)
+
+
+@router.post(PAGE + "/people/{person_id}/hand-back")
+def household_hand_back(person_id: PersonId, user: User = Depends(web_user),
+                        session: Session = Depends(get_session)):
+    return _change("Taken out of the household", households.hand_back, session, user, person_id)
+
+
+@router.post(PAGE + "/people/{person_id}/login/{user_id}/approve")
+def household_approve_link(person_id: PersonId, user_id: str, user: User = Depends(web_user),
+                           session: Session = Depends(get_session)):
+    done = _change("Linked. Their profiles are theirs now. To have their account in the "
+                   "household, invite them.",
+                   households.approve_link, session, user, person_id, user_id)
+    them = session.get(User, user_id)
+    if "?msg=" in done.headers["location"] and them is not None and them.email:
+        send_email(them.email, "Run·dere: your account is linked",
+                   f"{user.username} linked your Run·dere account ({them.username}) to you as a "
+                   "traveller. Your profiles are yours now. Trips owned outside the household "
+                   "open when their owner agrees.")
+    return done
+
+
+@router.post(PAGE + "/people/{person_id}/login/{user_id}/decline")
+def household_decline_link(person_id: PersonId, user_id: str, user: User = Depends(web_user),
+                           session: Session = Depends(get_session)):
+    return _change("Request dismissed", households.decline_link, session, user, person_id, user_id)
 
 
 # ------------------------------------------------------------------ the other person

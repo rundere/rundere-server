@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
+from app import scope
 from app.models import TravelerIdentity, TravelItem, Trip, TripTraveler, User
 from resolve.identity import Identity, match_identity
 
@@ -47,7 +48,8 @@ def find(session: Session) -> dict[str, list[tuple]]:
 
     on_roster = (session.query(TripTraveler.trip_id, User.id, TravelerIdentity)
                  .join(User, User.traveler_id == TripTraveler.traveler_id)
-                 .join(TravelerIdentity, TravelerIdentity.id == TripTraveler.traveler_id).all())
+                 .join(TravelerIdentity, TravelerIdentity.id == TripTraveler.traveler_id)
+                 .filter(scope.open_roster()).all())
     for trip_id, user_id, who in on_roster:
         trip = trips.get(trip_id)
         if trip is None or user_id == trip.owner_id:
