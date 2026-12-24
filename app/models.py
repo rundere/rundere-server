@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON,
-                        String, Text, UniqueConstraint)
+                        String, Text, UniqueConstraint, text)
 from sqlalchemy import event
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -494,8 +494,11 @@ class TravelerIdentity(Base):
     __tablename__ = "traveler_identities"
     # D-265: names are unique per owner, not server-wide, so two people can
     # each have a guest called "Mum" (migration 0062).
+    # People who came with a linked trip are named by its host, and two of them may
+    # share a name (SPEC-14 §6.1, migration 0072).
     __table_args__ = (Index("uq_traveler_identities_owner_name", "owner_id", "display_name",
-                            unique=True),)
+                            unique=True, sqlite_where=text("link_id IS NULL"),
+                            postgresql_where=text("link_id IS NULL")),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     display_name: Mapped[str] = mapped_column(String(128))
@@ -527,6 +530,11 @@ class TravelerIdentity(Base):
     generic: Mapped[bool] = mapped_column(Boolean, default=False,
                                           server_default="0")
     notes: Mapped[str | None] = mapped_column(String(512))
+    # SPEC-14 §6.1: set on a person who is only here because a linked trip names
+    # them (a linked_trips id, soft link). Never offered in a picker, matched to a
+    # name or listed to an admin, and deleted with the link. Every query over
+    # travellers that isn't by a trip's roster leaves them out (scope.own_people).
+    link_id: Mapped[str | None] = mapped_column(String(36), index=True)
 
 
 class Trip(Base):
@@ -543,6 +551,9 @@ class Trip(Base):
     AdventureLog collection, when a flight closes a home-to-home journey that
     has no existing Yonder trip to auto-link to — the two systems should never
     disagree on whether a trip exists.
+    source="linked" is the copy of a trip on another server (SPEC-14 §6). Its
+    `owner_id` says whose copy it is and gives none of an owner's rights:
+    app/scope.py checks `source` first.
     """
     __tablename__ = "trips"
 
@@ -554,7 +565,7 @@ class Trip(Base):
     start_date: Mapped[str | None] = mapped_column(String(10))
     end_date: Mapped[str | None] = mapped_column(String(10))
     notes: Mapped[str | None] = mapped_column(Text)
-    source: Mapped[str] = mapped_column(String(16), default="manual")   # manual|airtrail|adventurelog|resolver
+    source: Mapped[str] = mapped_column(String(16), default="manual")   # manual|airtrail|adventurelog|resolver|linked
     external_ref: Mapped[str | None] = mapped_column(String(128), index=True)
     # AdventureLog link (2.1): the collection this trip maps to. Kept separate
     # from external_ref (seed provenance) so a trip seeded FROM AirTrail can
@@ -651,6 +662,52 @@ class TripLink(Base):
     joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LinkedTrip(Base):
+    """SPEC-14 §6.1 (D-272): a trip on another server that a person here joined,
+    the other end of that server's `trip_links`. Only app/linked_trips.py reads or
+    writes this table.
+
+    `state`:
+    - `joining`     the invitation was sent to the host and no trip has come yet;
+    - `ok`          the last answer was good;
+    - `unreachable` it wasn't: the copy stays and asking backs off;
+    - `refused`     the host doesn't know the credential (401): the copy stays and
+                    nobody asks again until the person says so;
+    - `changed`     another server answers at this address: the same, until the
+                    person confirms it (`seen_server_id`);
+    - `ended`       the host said so (410). The copy and the credential are gone and
+                    the row is only the notice to the person, until they close it.
+
+    `credential_ct` is encrypted and bound to the row (D-151). `invite_hash` is a
+    digest of the invitation, so joining again finds the same credential.
+    `claim` and `claim_until` let one request or process at a time talk to the host
+    and write the copy. `last_error` is one of this server's own codes, never
+    anything the host said."""
+    __tablename__ = "linked_trips"
+    __table_args__ = (UniqueConstraint("user_id", "invite_hash", name="uq_linked_trip_invite"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    trip_id: Mapped[str | None] = mapped_column(String(36), unique=True, index=True)
+    host_url: Mapped[str] = mapped_column(String(300))
+    host_server_id: Mapped[str | None] = mapped_column(String(36))
+    seen_server_id: Mapped[str | None] = mapped_column(String(36))
+    role: Mapped[str | None] = mapped_column(String(16))             # viewer | traveller
+    name: Mapped[str | None] = mapped_column(String(200))            # the trip's, for a notice
+    credential_ct: Mapped[str | None] = mapped_column(Text)
+    invite_hash: Mapped[str | None] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(16), default="joining")
+    last_error: Mapped[str | None] = mapped_column(String(32))
+    failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    etag: Mapped[str | None] = mapped_column(String(128))
+    refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    tried_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    claim: Mapped[str | None] = mapped_column(String(32))
+    claim_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class TripTraveler(Base):

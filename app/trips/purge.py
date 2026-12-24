@@ -10,6 +10,8 @@ sweep each one explicitly. Two kinds of child:
   the files filed to it (documents, SPEC-8 D-196 — what was extracted stays).
 - **Links to other servers — ended** (SPEC-14 §5.1): what is left names neither
   the trip nor the person, and tells their server to delete its copy.
+- **A linked trip's own rows — deleted** (SPEC-14 §6): the people who came with it,
+  which row of the host each of its rows was, and the link with its credential.
 - **The person's own content — kept, unlinked:** captured booking emails and
   journal entries exist on their own, so they lose the trip link and stay in
   Review / the Journal, where they can be filed again.
@@ -19,13 +21,15 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 
-def purge_trip(session: Session, trip) -> None:
+def purge_trip(session: Session, trip, *, link_id: str | None = None) -> None:
     """Delete `trip` and its trip-only data; unlink captures and journal
-    entries. The caller commits."""
+    entries. The caller commits. `link_id`: a linked trip's own link, when its row is to
+    stay (app/linked_trips.py)."""
     from app.models import (DiscoveryExclusion, DiscoveryFinding, DiscoveryItem,
                             DiscoveryRun, JournalEntry, PackingItem, PackingPlan,
                             SavedPlaceFiling, TravelItem, TripActivity, TripLink,
                             TripMember, TripShareRequest, TripTraveler)
+    from app import scope
     from app.trips import who
 
     tid = trip.id
@@ -34,6 +38,9 @@ def purge_trip(session: Session, trip) -> None:
     documents.purge_trip(session, tid)          # its files go at once (D-196)
     from app import trip_links
     trip_links.end(session, TripLink.trip_id == tid)
+    if scope.is_linked(trip):
+        from app import linked_trips
+        linked_trips.forget_copy(session, trip, link_id)
     who.clear_activities(session, [a.id for a in session.query(TripActivity.id)
                                    .filter(TripActivity.trip_id == tid).all()])
     for model in (TripActivity, TripTraveler, TripMember, TripShareRequest,
@@ -80,6 +87,8 @@ def purge_orphans(session: Session, *, execute: bool = False) -> dict[str, int]:
     if execute and counts["trip_links (ended)"]:
         from app import trip_links
         trip_links.end(session, lost)
+    from app import linked_trips
+    counts["linked_trips"] = linked_trips.orphans(session, live, execute=execute)
     from app.models import TripExpense, TripExpenseShare
     gone_exp = [e for (e,) in session.query(TripExpense.id)
                 .filter(~TripExpense.trip_id.in_(live)).all()]

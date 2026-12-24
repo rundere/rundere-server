@@ -13,6 +13,8 @@ server-side request forgery risk. The policy:
 - Redirects are never followed: urllib would carry the credential header to the
   new host.
 - Connect/read timeouts come from the caller; `MAX_RESPONSE_BYTES` caps a body.
+  A timeout is per read, so a server that sends one byte at a time never meets it:
+  a caller that talks to a server nobody here chose adds a `Deadline`.
 - **Admin allowlist** (`TX_INTEGRATION_ALLOWED_HOSTS`, comma-separated host or
   host:port): those hosts may be private and may use plain http — e.g. the home
   AirTrail at `http://airtrail:3000`. The hosts of the deprecated server-wide
@@ -33,6 +35,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import socket
+import threading
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
@@ -147,27 +150,96 @@ def _connect(host: str, port: int, timeout, *, public_only: bool = False) -> soc
     raise last or OSError(f"can't connect to {host}")
 
 
+class Deadline:
+    """The end of a whole exchange, handshake, headers and body together:
+
+        with Deadline(20) as end:
+            guarded_opener(end).open(...)
+
+    When the time is up the connection is shut, whatever it is waiting for, and the
+    read in progress fails. `passed` tells that apart from the server hanging up."""
+
+    def __init__(self, seconds: float):
+        self.passed = False
+        self._lock, self._socks = threading.Lock(), []
+        self._timer = threading.Timer(seconds, self._cut)
+        self._timer.daemon = True
+
+    def __enter__(self) -> "Deadline":
+        self._timer.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._timer.cancel()
+
+    def watch(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._socks.append(sock)
+            late = self.passed
+        if late:
+            self._shut(sock)
+
+    def _cut(self) -> None:
+        with self._lock:
+            self.passed = True
+            socks = list(self._socks)
+        for sock in socks:
+            self._shut(sock)
+
+    @staticmethod
+    def _shut(sock) -> None:
+        try:
+            # Not SSLSocket.shutdown, which drops the TLS state another thread is
+            # reading with.
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        except OSError:
+            pass                             # closed already
+
+
 class _GuardedHTTPConnection(http.client.HTTPConnection):
+    deadline: Deadline | None = None
+
     def connect(self):
         if not is_allowlisted(self.host, self.port):
             raise BlockedURL("use https (plain http is only for hosts an admin allows)")
         self.sock = _connect(self.host, self.port, self.timeout)
+        if self.deadline is not None:
+            self.deadline.watch(self.sock)
 
 
 class _GuardedHTTPSConnection(http.client.HTTPSConnection):
+    deadline: Deadline | None = None
+
     def connect(self):
         sock = _connect(self.host, self.port, self.timeout)
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        # The handshake reads from the other side too, so it is watched as well.
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host,
+                                              do_handshake_on_connect=False)
+        if self.deadline is not None:
+            self.deadline.watch(self.sock)
+        self.sock.do_handshake()
+
+
+def _watched(cls, deadline: Deadline | None):
+    return cls if deadline is None else type(cls.__name__, (cls,), {"deadline": deadline})
 
 
 class _HTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, deadline: Deadline | None = None):
+        super().__init__()
+        self._conn = _watched(_GuardedHTTPConnection, deadline)
+
     def http_open(self, req):
-        return self.do_open(_GuardedHTTPConnection, req)
+        return self.do_open(self._conn, req)
 
 
 class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, deadline: Deadline | None = None, **kw):
+        super().__init__(**kw)
+        self._conn = _watched(_GuardedHTTPSConnection, deadline)
+
     def https_open(self, req):
-        return self.do_open(_GuardedHTTPSConnection, req, context=self._context)
+        return self.do_open(self._conn, req, context=self._context)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -231,11 +303,11 @@ def public_opener() -> urllib.request.OpenerDirector:
         _NoFTP(), _NoFile())
 
 
-def guarded_opener() -> urllib.request.OpenerDirector:
+def guarded_opener(deadline: Deadline | None = None) -> urllib.request.OpenerDirector:
     """An opener that enforces the policy on every connection: no proxies from
     the environment, vetted addresses only, no redirects."""
     import ssl
     return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _HTTPHandler(),
-        _HTTPSHandler(context=ssl.create_default_context()), _NoRedirect(),
+        urllib.request.ProxyHandler({}), _HTTPHandler(deadline),
+        _HTTPSHandler(deadline, context=ssl.create_default_context()), _NoRedirect(),
         _NoFTP(), _NoFile())

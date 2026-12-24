@@ -1,0 +1,314 @@
+"""SPEC-14 §6.2: nobody can change a linked trip here, the person whose copy it is
+included, and nobody else can see it. Asked of every page, API route and MCP tool there is.
+
+The accounts and the way to ask are tests/test_two_accounts.py's. A new route or tool that
+says yes to a linked trip fails here until it is listed in `ALLOWED` with a reason, and one
+that changes the copy fails whatever it answers. The second walk opens everything a person
+can open on a linked trip and fails if this server asks any other server anything: the words
+and links in a copy were written elsewhere. All data is invented."""
+import json
+import re
+import socket
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from test_two_accounts import (_ask, _body, _operations, _rows, _takes_an_id,
+                               world)   # noqa: F401 - `world` is a fixture
+
+from app import db, models as m, oauth, scope
+from app.config import settings
+
+# What a person may do with a linked trip, and nothing else.
+ALLOWED = {
+    # Leaving, refreshing and confirming the server: tests/test_linked_trips.py.
+    ("post", "/trips/{trip_id}/leave"): "leave it",
+    ("post", "/trips/{trip_id}/linked/refresh"): "ask its host for changes",
+    ("post", "/trips/{trip_id}/linked/confirm"): "the host's new id",
+    # A journal entry is the person's own and only points at the trip (§6.2).
+    ("post", "/journal"): "write about it",
+    ("post", "/journal/{entry_id}/attach"): "file an entry under it",
+    ("post", "/journal/{entry_id}/duplicate"): "copy an entry filed under it",
+    ("post", "/api/v1/journal"): "write about it",
+    ("patch", "/api/v1/journal/{entry_id}"): "edit an entry filed under it",
+    ("post", "/api/v1/journal/{entry_id}/duplicate"): "copy an entry filed under it",
+}
+ALLOWED_TOOLS = {"create_journal_entry", "attach_journal_entry", "update_journal_entry",
+                 "duplicate_journal_entry"}
+MAY_POINT_AT_IT = {"journal_entries"}
+
+
+@pytest.fixture()
+def linked(world):   # noqa: F811
+    """Ana, with the ids of the trip she joined where her own trip's were."""
+    people, client, engine = world
+    ana = people["ana"]
+    with db.SessionLocal() as s:
+        # Someone else who manages her household sees no more than a stranger (SPEC-16).
+        s.query(m.HouseholdMember).filter_by(user_id=ana.ids["member_id"]).update(
+            {"role": "manager"})
+        s.commit()
+        manager = SimpleNamespace(user=s.get(m.User, ana.ids["member_id"]))
+    asked_about = SimpleNamespace(**{**vars(ana), "ids": {**ana.ids, **ana.joined}})
+    return SimpleNamespace(ana=ana, about=asked_about, client=client, engine=engine,
+                           others={"stranger": people["ben"], "admin": people["root"],
+                                   "household manager": manager})
+
+
+def _copy(engine, joined):
+    """Every row that is the copy's, or points at it from anywhere."""
+    ids = {joined["trip_id"], joined["activity_id"]}
+    return {key: json.dumps(row, default=str, sort_keys=True)
+            for key, row in _rows(engine).items() if key[0] not in MAY_POINT_AT_IT
+            and (ids & {str(v) for v in row.values()}
+                 or key[0] == "traveler_identities" and row["link_id"])}
+
+
+def _names_a_trip(path, op, about):
+    """Does this operation take the trip, or something on it, anywhere?"""
+    if re.search(r"{(trip_id|activity_id)}", path):
+        return True
+    names = {q["name"] for q in op.get("parameters", [])}
+    for c in op.get("requestBody", {}).get("content", {}).values():
+        names |= _body(c["schema"], about, path).keys()
+    return bool(names & {"trip_id", "trip", "activity_id"})
+
+
+def test_no_route_changes_a_linked_trip(linked):
+    before, bad, asked = _copy(linked.engine, linked.about.joined), [], 0
+    assert before
+    for method, path, op in _operations():
+        if method == "get" or path.startswith(("/users", "/account", "/logout")):
+            continue
+        if re.search(r"{\w+}", path) and not _takes_an_id(path, linked.about):
+            continue                                  # /reset/{token}
+        said_yes = (method, path) in ALLOWED
+        if said_yes and "/trips/{trip_id}/" in path:
+            continue
+        asked += 1
+        r = _ask(linked.client, linked.ana, method, path, op, linked.about, linked.about.ids)
+        now = _copy(linked.engine, linked.about.joined)
+        if now != before:
+            bad.append(f"{method} {path} ({r.status_code}) changed the copy: "
+                       f"{sorted(k[0] for k in now.keys() ^ before.keys()) or 'in place'}")
+            before = now
+        if "{trip_id}" in path and r.status_code not in (403, 404):
+            bad.append(f"{method} {path} answered {r.status_code}: refuse it, or list it in "
+                       "ALLOWED with the reason")
+        elif _names_a_trip(path, op, linked.about) and not said_yes and r.status_code >= 500:
+            bad.append(f"{method} {path}: {r.status_code} {r.text[:200]}")
+    assert asked > 100
+    assert not bad, "\n".join(bad)
+
+
+def test_the_list_of_exceptions_is_current():
+    there = {(method, path) for method, path, _ in _operations()}
+    assert not set(ALLOWED) - there
+
+
+@pytest.mark.parametrize("who", ["stranger", "admin", "household manager"])
+def test_nobody_else_finds_it(linked, who):
+    me, bad = linked.others[who], []
+    before = _copy(linked.engine, linked.about.joined)
+    hidden = {linked.ana.mark + " joined", linked.ana.mark + " bistro", linked.ana.mark + " host",
+              f"{linked.ana.name}-host.example.test"}
+    for method, path, op in _operations():
+        if method != "get" and "{trip_id}" not in path:
+            continue
+        if re.search(r"{\w+}", path) and not _takes_an_id(path, linked.about):
+            continue                                  # /reset/{token}, a kit, a theme
+        r = _ask(linked.client, me, method, path, op, linked.about, linked.about.ids)
+        if "{trip_id}" in path and r.status_code != 404 and (
+                (method, path) not in SAME_FOR_ANY_ID):
+            bad.append(f"{method} {path} answered {r.status_code}")
+        if found := [x for x in hidden if x in r.text]:
+            bad.append(f"{method} {path} ({r.status_code}) shows {found}")
+    if _copy(linked.engine, linked.about.joined) != before:
+        bad.append("the copy changed")
+    assert not bad, "\n".join(bad)
+
+
+# A blank form, an "off" notice, and deletes that go back to the list whether or not there
+# was anything to delete: the same answer about whatever trip, so it tells nobody anything.
+SAME_FOR_ANY_ID = {("get", "/trips/{trip_id}/activity/fields"),
+                   ("get", "/trips/{trip_id}/adventurelog"),
+                   ("post", "/trips/{trip_id}/delete"),
+                   ("post", "/trips/{trip_id}/activity/{activity_id}/delete")}
+
+
+def _tools(client, user):
+    with db.SessionLocal() as s:
+        token = oauth.create_pat(s, s.get(m.User, user.id), "linked trips")[1]
+
+    def rpc(method, params):
+        r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method,
+                                      "params": params},
+                        headers={"accept": "application/json, text/event-stream",
+                                 "mcp-protocol-version": "2025-06-18",
+                                 "authorization": f"Bearer {token}"})
+        return r.json()["result"]
+    return rpc
+
+
+def test_no_agent_tool_changes_one_or_finds_anothers(linked):
+    bad, joined = [], linked.about.joined
+    before = _copy(linked.engine, joined)
+    for who, person in {"ana": linked.ana, **linked.others}.items():
+        rpc, tried = _tools(linked.client, person.user), 0
+        for tool in rpc("tools/list", {})["tools"]:
+            name, takes = tool["name"], tool["inputSchema"]
+            if not {"trip_id", "activity_id"} & takes.get("properties", {}).keys():
+                continue
+            tried += 1
+            args = _body(takes, linked.about, name, takes.get("$defs"))
+            out = rpc("tools/call", {"name": name, "arguments": args})
+            now = _copy(linked.engine, joined)
+            if now != before:
+                bad.append(f"{name} as {who} changed the copy")
+                before = now
+            reads = name.startswith(("get_", "list_"))
+            if who != "ana" and linked.ana.mark in json.dumps(out):
+                bad.append(f"{name} shows it to the {who}")
+            elif (who == "ana" and not reads and name not in ALLOWED_TOOLS
+                  and not out.get("isError")):
+                bad.append(f"{name} said yes: {json.dumps(out)[:200]}")
+        assert tried > 15
+    assert not bad, "\n".join(bad)
+
+
+def test_every_answer_to_an_agent_says_whose_words_they_are(linked):
+    """SPEC-14 §7. Every tool that reads is asked; the ones whose answer holds a word of
+    the copy have to say that another server wrote it."""
+    rpc, bad, held = _tools(linked.client, linked.ana.user), [], set()
+    words = [f"{linked.ana.mark} {w}" for w in ("joined trip", "bistro", "host")]
+    for tool in rpc("tools/list", {})["tools"]:
+        name, takes = tool["name"], tool["inputSchema"]
+        if not name.startswith(("get_", "list_", "dashboard")):
+            continue
+        out = json.dumps(rpc("tools/call", {"name": name, "arguments": _body(
+            takes, linked.about, name, takes.get("$defs"))}))
+        if any(w in out for w in words):
+            held.add(name)
+            if "from_another_server" not in out:
+                bad.append(name)
+    assert held >= {"list_trips", "get_trip", "list_trip_travelers"}
+    assert not bad, bad
+    # Their own trip isn't labelled.
+    own = rpc("tools/call", {"name": "get_trip", "arguments": {"trip_id": linked.ana.trip_id}})
+    assert "from_another_server" not in json.dumps(own)
+
+
+def test_opening_one_asks_no_other_server_anything(linked, monkeypatch):
+    """Every page, API answer and tool that reads the trip, with every service this server
+    can use set up. A map link in the copy, an address and its text go nowhere."""
+    calls, inside = [], threading.local()
+
+    def refuse(*a, **k):
+        import traceback
+        where = [f"{f.filename.rsplit('/', 1)[-1]}:{f.lineno}" for f in traceback.extract_stack()
+                 if "/app/" in f.filename or "/resolve/" in f.filename or "/discover/" in f.filename]
+        calls.append((getattr(inside, "path", threading.current_thread().name), where[-3:]))
+        raise OSError("no network in this test")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    for name, value in (("photon_url", "https://photon.example.test"),
+                        ("valhalla_url", "https://routes.example.test"),
+                        ("searxng_url", "https://search.example.test"),
+                        ("ai_enabled", True), ("ai_url", "https://ai.example.test"),
+                        ("ai_model", "test"), ("map_tile_url", "")):
+        if hasattr(settings, name):
+            monkeypatch.setattr(settings, name, value)
+    from app import trip_themes
+    trip_themes.forget()
+    with db.SessionLocal() as s:                      # the joined trip is the next one
+        me = s.get(m.User, linked.ana.user.id)
+        me.ui_theme, kept = "next-trip", me.ui_theme
+        s.query(m.Trip).filter(m.Trip.owner_id == me.id, m.Trip.source != "linked").update(
+            {"start_date": None})
+        s.commit()
+    try:
+        bad, opened = [], 0
+        for method, path, op in _operations():
+            if method != "get":
+                continue
+            takes = _takes_an_id(path, linked.about)
+            if takes and not re.search(r"{(trip_id|activity_id)}", path):
+                continue
+            if not takes and (re.search(r"{\w+}", path) or not path.startswith(
+                    ("/trips", "/api/v1/trips", "/api/v1/dashboard", "/journal", "/inbox"))
+                    and path != "/"):
+                continue
+            inside.path, opened = path, opened + 1
+            r = _ask(linked.client, linked.ana, "get", path, op, linked.about, linked.about.ids)
+            if r.status_code >= 500:
+                bad.append(f"{path}: {r.status_code}")
+        rpc = _tools(linked.client, linked.ana.user)
+        for name in ("get_trip", "list_trip_travelers", "list_discovery_places"):
+            rpc("tools/call", {"name": name,
+                               "arguments": {"trip_id": linked.about.joined["trip_id"]}})
+        home = json.dumps(rpc("tools/call", {"name": "dashboard", "arguments": {}}))
+        assert f"{linked.ana.mark} joined trip" in home and "from_another_server" in home
+        until = time.monotonic() + 5
+        while time.monotonic() < until and any(t.name == "trip-theme"
+                                               for t in threading.enumerate()):
+            time.sleep(0.05)
+        assert opened > 15
+        assert not bad and not calls, "\n".join([*bad, *map(str, calls)])
+    finally:
+        with db.SessionLocal() as s:
+            s.get(m.User, linked.ana.user.id).ui_theme = kept
+            s.query(m.Trip).filter(m.Trip.id == linked.ana.trip_id).update(
+                {"start_date": "2031-03-01"})
+            s.commit()
+
+
+def test_the_jobs_that_look_places_up_leave_it_alone(linked):
+    from app.trips import geo
+    joined = linked.about.joined
+    with db.SessionLocal() as s:
+        assert joined["activity_id"] not in {a.id for a in geo._own_activities(s)}
+
+
+def test_its_people_are_in_no_picker_or_match(linked):
+    """The names on a linked trip belong to nobody here (§6.1)."""
+    from app import acting, accounts_routes, authn, resolving
+    host, name = linked.about.joined["traveler_id"], f"{linked.ana.mark} host"
+    with db.SessionLocal() as s:
+        for person in (linked.ana, linked.others["admin"]):
+            user = s.get(m.User, person.user.id)
+            assert host not in scope.visible_traveler_ids(s, user)
+            assert str(host) not in {i.id for i in resolving.load_identities(
+                s, user.id, scoped=True, household=True)}
+            assert host not in {t.id for t in acting.eligible_travelers(s, user)}
+        assert str(host) not in {i.id for i in resolving.load_identities(s)}
+        assert host not in {t.id for t in accounts_routes._travelers(s)}
+        assert accounts_routes._named_traveler(s, name) is None
+        assert authn.resolve_traveler(s, traveler_id=host, new_name=None) is None
+        # Another server's names must not show an account here, or be shown one.
+        assert linked.ana.user.id not in {u.id for u in s.query(m.User).filter(
+            scope.known_account_filter(s, s.get(m.User, linked.others["stranger"].user.id)))}
+
+
+def test_with_sign_in_off_it_still_cannot_be_changed(linked, monkeypatch):
+    monkeypatch.setattr(settings, "auth_required", False)
+    with db.SessionLocal() as s:
+        trip = s.get(m.Trip, linked.about.joined["trip_id"])
+        assert scope.trip_role(s, None, trip) == "viewer"
+        assert not scope.can_edit_trip(s, None, trip) and not scope.can_manage_trip(s, None, trip)
+        assert trip.id not in {t.id for t in s.query(m.Trip).filter(
+            scope.filing_trip_filter(s, None))}
+
+
+def test_a_copy_without_its_link_is_nobodys_to_change(linked):
+    """`source` decides, so a lost row in linked_trips opens nothing."""
+    with db.SessionLocal() as s:
+        trip = s.get(m.Trip, linked.about.joined["trip_id"])
+        s.query(m.LinkedTrip).filter_by(trip_id=trip.id).delete()
+        trip.owner_id = None                          # drift: an ownerless copy
+        s.flush()
+        for who in (linked.ana, linked.others["admin"]):
+            assert scope.trip_role(s, s.get(m.User, who.user.id), trip) is None
+        s.rollback()

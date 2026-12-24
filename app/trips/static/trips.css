@@ -1061,3 +1061,9 @@ details.yn-drop-target > summary { outline: 2px solid var(--rd-accent); outline-
 .yn-link-form .field { width: 100%; }
 .yn-link-once { user-select: all; overflow-wrap: anywhere; }
 .yn-link-gets { margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.7; }
+
+/* Join a trip on another server (SPEC-14 §3). Names and addresses come from there. */
+.yn-any-text { overflow-wrap: anywhere; }
+.yn-join-form { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; max-width: 560px; }
+.yn-join-form .input { width: 100%; }
+.yn-link-form-row { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -1,0 +1,20 @@
+{# SPEC-14 §6.3: what happened to trips on other servers, on Home and Trips. The names
+   are text those servers sent. #}
+{% if linked_notices %}
+<section aria-label="Trips on other servers" style="margin:0 0 16px">
+  {% for n in linked_notices %}
+  <div role="status" style="border:1px solid var(--line);border-radius:14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 14px;margin-bottom:8px">
+    {% if n.ended %}
+    <span style="flex:1 1 220px;overflow-wrap:anywhere"><strong>{{ n.name }}</strong> is no longer shared with you by
+      {{ n.host }}, so the copy here was deleted. Journal entries you wrote about it are still in your
+      <a href="/journal">Journal</a>.</span>
+    <form method="post" action="/trips/linked/{{ n.id }}/dismiss" style="margin:0">
+      <button class="btn act" type="submit">OK</button></form>
+    {% else %}
+    <span style="flex:1 1 220px;overflow-wrap:anywhere">You joined <strong>{{ n.name }}</strong> on {{ n.host }}. The trip
+      hasn't arrived yet; it will appear here by itself.</span>
+    {% endif %}
+  </div>
+  {% endfor %}
+</section>
+{% endif %}

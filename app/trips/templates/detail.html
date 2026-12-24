@@ -6,13 +6,19 @@
 <div class="card blueprint bp-trip-header">
   <div class="bp-trip-head-row">
     <div>
-      <h1 class="bp-h1">{{ trip.name }}{% if trip.cancelled %} <span class="tag yn-cancelled-badge">Cancelled</span>{% endif %}{% if view_only %} <span class="tag tag-neutral yn-view-only-badge" title="Shared with you to view. You can't change this trip.">{{ icon('lock', 14) }}View only</span>{% endif %}</h1>
+      <h1 class="bp-h1">{{ trip.name }}{% if trip.cancelled %} <span class="tag yn-cancelled-badge">Cancelled</span>{% endif %}{% if view_only %} <span class="tag tag-neutral yn-view-only-badge" title="{% if linked %}This trip is on another server. You can't change it here.{% else %}Shared with you to view. You can't change this trip.{% endif %}">{{ icon('lock', 14) }}View only</span>{% endif %}</h1>
       <div class="bp-daterange">{{ trip.start_display }} – {{ trip.end_display }}{% if inbox_waiting %}
         · <a class="yn-inbox-waiting" href="/inbox?bucket=all&amp;trip={{ trip.id }}">{{ inbox_waiting }} waiting in Inbox</a>{% endif %}</div>
       {% if trip.cancelled %}<p class="bp-trip-notes yn-cancel-note">Cancelled{% if trip.cancelled_on %} on {{ trip.cancelled_on }}{% endif %}{% if trip.cancel_reason %}: {{ trip.cancel_reason }}{% endif %}. Everything is kept, and it's left out of what's coming up.</p>{% endif %}
       {% if trip.has_notes %}<p class="bp-trip-notes">{{ trip.notes }}</p>{% endif %}
     </div>
     <div class="bp-trip-actions">
+      {% if linked %}
+      <form method="post" action="/trips/{{ trip.id }}/leave" style="margin:0"
+            data-confirm="Leave this trip? The copy here is deleted. Journal entries you wrote about it stay in your Journal.">
+        <button class="btn btn-danger" type="submit">Leave trip</button>
+      </form>
+      {% endif %}
       {% if not read_only and ((trip.adventurelog_collection_id and al_connected) or al_show_push) %}
       {# Optional AdventureLog integration lives under Advanced — Run·dere is the
          first-party system (SPEC-8 D-146). #}
@@ -68,6 +74,7 @@
     </div>
     <span id="push-msg"></span>
   </div>
+  {% if linked %}{% include "_linked_header.html" %}{% endif %}
 </div>
 
 <div class="yn-jump">
@@ -83,6 +90,9 @@
     <button type="button" role="tab" class="yn-tab" data-tab="costs" data-action="tab">Costs</button>
     <button type="button" role="tab" class="yn-tab" data-tab="journal" data-action="tab">Journal</button>
     {% if linked_captures %}<button type="button" role="tab" class="yn-tab" data-tab="captures" data-action="tab">Captures</button>{% endif %}
+    {% elif linked %}
+    {# SPEC-14 §6.2: their own journal, kept here, about a trip kept elsewhere. #}
+    <button type="button" role="tab" class="yn-tab" data-tab="journal" data-action="tab">Journal</button>
     {% endif %}
     {# Per-trip settings go last; Sharing is the first. #}
     {% if sharing %}<button type="button" role="tab" class="yn-tab" data-tab="sharing" data-action="tab">Sharing</button>{% endif %}
@@ -199,6 +209,10 @@
 {% include "_costs_section.html" %}
 </div>
 
+<div class="yn-tabpanel" role="tabpanel" data-tab="journal">
+{% include "_journal_section.html" %}
+</div>
+{% elif linked %}
 <div class="yn-tabpanel" role="tabpanel" data-tab="journal">
 {% include "_journal_section.html" %}
 </div>

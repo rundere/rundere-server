@@ -76,6 +76,11 @@ class TripSummary(BaseModel):
     cancelled: bool = False
     cancelled_at: Instant = None
     cancel_reason: str | None = None
+    # SPEC-14 §8 (capability linked_trips): set on a copy of a trip on another
+    # server: that server's address, and when the copy was last like it. The copy
+    # is always `my_role: viewer`, and its `owner_id` is null: the owner is over there.
+    hosted_on: str | None = None
+    refreshed_at: Instant = None
 
 
 class PlaceOut(BaseModel):
@@ -690,8 +695,11 @@ class PackingItemIn(BaseModel):
 
 
 # --------------------------------------------------------------------------- helpers
-def _trip_summary(session: Session, t: Trip, user, acts=None, loaded=None) -> TripSummary:
-    """`acts` and `loaded` (scope.Loaded): what a list has already read."""
+def _trip_summary(session: Session, t: Trip, user, acts=None, loaded=None,
+                  link=None) -> TripSummary:
+    """`acts`, `loaded` (scope.Loaded) and `link` (the LinkedTrip of a copy): what a
+    list has already read."""
+    from app import link_client, linked_trips
     from app.trips import proposals
     from app.trips.routes import trip_route_codes
     # D-252: counted from what this person sees, so a viewer's count doesn't
@@ -699,14 +707,18 @@ def _trip_summary(session: Session, t: Trip, user, acts=None, loaded=None) -> Tr
     acts = proposals.active(scope.visible_activities(session, user, t, acts, loaded))   # D-268
     n = len(acts)
     flights = [a for a in acts if a.type == "flight"]
+    linked = scope.is_linked(t)
+    link = link or linked_trips.of(session, t)
     return TripSummary(id=t.id, name=t.name, start_date=t.start_date,
-                       end_date=t.end_date, source=t.source, owner_id=t.owner_id,
+                       end_date=t.end_date, source=t.source, owner_id=None if linked else t.owner_id,
                        activity_count=n, airports=trip_route_codes(flights, limit=None),
                        notes=t.notes, can_edit=scope.can_edit_trip(session, user, t, loaded),
                        my_role=scope.trip_role(session, user, t, loaded) or "viewer",
                        theme=t.theme, theme_suggestion=t.theme_suggestion,
                        cancelled=t.cancelled_at is not None, cancelled_at=t.cancelled_at,
-                       cancel_reason=t.cancel_reason)
+                       cancel_reason=t.cancel_reason,
+                       hosted_on=link_client.host_name(link.host_url) if link else None,
+                       refreshed_at=link.refreshed_at if link else None)
 
 
 def _roster_travelers(session: Session, trip_id: str) -> list[TravelerOut]:
@@ -816,7 +828,7 @@ def _packing_out(session: Session, trip_id: str, user) -> "PackingOut | None":
 
 def _snapshot(session: Session, trip: Trip, user, include_cancelled: bool = False) -> TripSnapshot:
     from app.trips import proposals
-    from app.trips.routes import _airport_resolver, _photon, trip_activities
+    from app.trips.routes import _airport_resolver, geocoder_for, trip_activities
     from discover.places import derive_locations
 
     # D-252: a viewer never sees a pure proposal.
@@ -839,7 +851,7 @@ def _snapshot(session: Session, trip: Trip, user, include_cancelled: bool = Fals
     places = []
     try:
         derived = derive_locations(proposals.active(acts), resolve_airport=_airport_resolver(),
-                                   geocoder=_photon())
+                                   geocoder=geocoder_for(trip))
         places = [PlaceOut(key=p.place_key, label=p.label, city=p.city,
                            country=p.country, lat=p.lat, lon=p.lon)
                   for p in derived.places]
@@ -1116,7 +1128,9 @@ def api_trips(support: bool = False, user=Depends(authn.current_user),
     if trips:
         for a in session.query(TripActivity).filter(TripActivity.trip_id.in_(list(acts))).all():
             acts[a.trip_id].append(a)
-    return [_trip_summary(session, t, user, acts[t.id], loaded) for t in trips]
+    from app import linked_trips
+    links = linked_trips.for_trips(session, trips)
+    return [_trip_summary(session, t, user, acts[t.id], loaded, links.get(t.id)) for t in trips]
 
 
 @router.get("/trips/{trip_id}", response_model=TripSnapshot)
@@ -1124,6 +1138,12 @@ def api_trip_snapshot(trip_id: str, include_cancelled: bool = False,
                       user=Depends(authn.current_user),
                       session: Session = Depends(get_session)):
     trip = scope.require_trip(session, user, trip_id)       # 404 if not visible
+    from app import linked_trips
+    from app.db import SessionLocal
+    link = linked_trips.of(session, trip)
+    if linked_trips.stale(link):
+        # SPEC-14 §6.3: answered from the copy at once; the next call has the news.
+        linked_trips.refresh_soon(SessionLocal, link.id)
     return _snapshot(session, trip, user, include_cancelled)
 
 

@@ -195,7 +195,8 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
             print("usage: link-traveler <username> <traveler_id>")
             return 2
         tid = int(args[1])
-        if session.get(TravelerIdentity, tid) is None:
+        found = session.get(TravelerIdentity, tid)
+        if found is None or found.link_id is not None:      # a name on a linked trip
             print(f"no traveler with id {tid} (see /admin -> Travellers)")
             return 1
         user.traveler_id = tid

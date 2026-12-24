@@ -32,6 +32,7 @@
           {% endif %}
         </div>
         {% if trip.by_support %}<div class="yn-tcard-support">Shared for support · view only</div>{% endif %}
+        {% if trip.hosted_on %}<div class="yn-tcard-support yn-any-text">On {{ trip.hosted_on }} · view only{% if trip.not_updating %} · not updating{% endif %}</div>{% endif %}
         {% if trip.cancelled and trip.cancel_reason %}<div class="yn-tcard-support">{{ trip.cancel_reason }}</div>{% endif %}
         <div class="yn-tcard-meta">
           <span>{{ trip.range_short or 'No dates' }}</span>

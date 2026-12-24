@@ -621,8 +621,9 @@ def resolve_traveler(session, *, traveler_id: str | int | None,
     (untick Placeholder guest), then links the account on the Users page."""
     if new_name and new_name.strip():
         name = new_name.strip()
+        from app import scope
         existing = session.query(TravelerIdentity).filter(
-            func.lower(TravelerIdentity.display_name) == name.lower()).first()
+            scope.own_people(), func.lower(TravelerIdentity.display_name) == name.lower()).first()
         if existing is not None:
             if not reuse_existing:
                 raise ValueError("a traveller with that name already exists")
@@ -637,6 +638,8 @@ def resolve_traveler(session, *, traveler_id: str | int | None,
     if traveler_id in (None, "", "none"):
         return None
     picked = session.get(TravelerIdentity, int(traveler_id))
+    if picked is not None and picked.link_id is not None:
+        return None                      # a name on somebody's linked trip (SPEC-14 §6.1)
     if picked is not None and picked.generic:
         raise PlaceholderGuest(picked.display_name)
     return int(traveler_id)

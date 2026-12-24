@@ -5,7 +5,7 @@ import rules as rules_module
 import wtforms
 from sqladmin import Admin, ModelView
 
-from app import models
+from app import models, scope
 from planning import catalog as _catalog
 from discover.resolvers.language import PHRASE_KEYS as _PHRASE_KEYS
 
@@ -144,6 +144,21 @@ def mount_admin(app, engine) -> None:
         column_details_list = column_list
         column_labels = {"display_name": "Name", "kind": "Kind",
                          "generic": "Placeholder guest"}
+
+        # The names on somebody's linked trip are theirs alone (SPEC-14 §6.1): not
+        # listed, and a guessed id opens, changes and deletes nothing.
+        def list_query(self, request):
+            return super().list_query(request).where(scope.own_people())
+
+        def count_query(self, request):
+            return super().count_query(request).where(scope.own_people())
+
+        def form_edit_query(self, request):
+            return super().form_edit_query(request).where(scope.own_people())
+
+        async def get_object_for_delete(self, value):
+            row = await super().get_object_for_delete(value)
+            return row if row is None or row.link_id is None else None
         form_columns = ["display_name", "kind", "generic"]
         # `kind` is a closed vocabulary (self | guest, D-35) — force the choice.
         form_overrides = {"kind": wtforms.SelectField}

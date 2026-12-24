@@ -51,7 +51,7 @@ def eligible_travelers(session: Session, admin: User) -> list[TravelerIdentity]:
               .filter(User.traveler_id.isnot(None)).all()}
     out = []
     for t in (session.query(TravelerIdentity)
-              .filter(TravelerIdentity.generic.is_(False),
+              .filter(TravelerIdentity.generic.is_(False), scope.own_people(),
                       or_(scope.traveler_filter(session, admin),
                           TravelerIdentity.owner_id.is_(None)))
               .order_by(TravelerIdentity.display_name).all()):

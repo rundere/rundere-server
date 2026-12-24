@@ -36,7 +36,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app import account_deletion as deletion
-from app import authn
+from app import authn, scope
 from app.auth import RateLimiter, client_ip
 from app.config import settings
 from app.db import get_session
@@ -61,7 +61,7 @@ def _travelers(session: Session) -> list[TravelerIdentity]:
     not real people) are excluded from selection until promoted on Manage
     travellers (D-249)."""
     return (session.query(TravelerIdentity)
-            .filter(TravelerIdentity.generic.is_(False))
+            .filter(TravelerIdentity.generic.is_(False), scope.own_people())
             .order_by(TravelerIdentity.display_name).all())
 
 
@@ -75,7 +75,7 @@ def _named_traveler(session: Session, name: str) -> TravelerIdentity | None:
     if not name:
         return None
     return session.query(TravelerIdentity).filter(
-        func.lower(TravelerIdentity.display_name) == name.lower()).first()
+        scope.own_people(), func.lower(TravelerIdentity.display_name) == name.lower()).first()
 
 
 def _claim_problem(session: Session, traveler_id: str, new_name: str) -> str:

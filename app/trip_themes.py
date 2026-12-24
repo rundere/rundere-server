@@ -53,12 +53,13 @@ def forget(user_id: str | None = None) -> None:
 
 def next_trip(session, user, now: str):
     """The ongoing trip, else the soonest upcoming one, among the person's own
-    trips and those they travel on (never a view-only share or support access).
+    trips, those they travel on and the ones they joined on other servers (never a
+    view-only share here or support access).
     "Ongoing" is the Trips list's rule (D-255); undated trips are skipped."""
     from app import scope
     from app.models import Trip
     from app.trips import nextup
-    trips = [t for t in session.query(Trip).filter(scope.filing_trip_filter(session, user)).all()
+    trips = [t for t in session.query(Trip).filter(scope.travel_filter(session, user)).all()
              if t.start_date]
     if not trips:
         return None
@@ -199,12 +200,12 @@ def ask(llm, places: list[str], when: list[str], pool: list[dict]) -> str | None
 def refresh(trip_id: str, user_id: str | None = None) -> str | None:
     """Make the trip's proposal if what it was made from changed. Runs off the
     request path; safe to repeat. Returns the proposal (or None)."""
-    from app import ai
+    from app import ai, scope
     from app.db import SessionLocal
     from app.models import Trip
     with SessionLocal() as session:
         trip = session.get(Trip, trip_id)
-        if trip is None:
+        if trip is None or scope.is_linked(trip):
             return None
         when, pool = months(trip), _pool()
         key = fingerprint(inputs(session, trip), when, pool)
@@ -241,7 +242,12 @@ def _background(trip_id: str, user_id: str | None) -> None:
 
 def ensure(session, trip, user_id: str | None = None) -> None:
     """Start a proposal in the background when the trip's is missing or stale.
-    Cheap on the request path: local reads only, no model call."""
+    Cheap on the request path: local reads only, no model call. Never for a linked
+    trip: another server's words go in no prompt and to no geocoder (SPEC-14 §7), so
+    a person whose next trip is one gets their fallback theme."""
+    from app import scope
+    if scope.is_linked(trip):
+        return
     try:
         key = fingerprint(inputs(session, trip), months(trip), _pool())
     except Exception:  # noqa: BLE001
