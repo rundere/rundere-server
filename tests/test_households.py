@@ -111,13 +111,6 @@ def w(monkeypatch):
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "auth_cookie_secure", False)
     monkeypatch.setattr(settings, "public_base_url", "")
-    # SQLite reuses ids: an account another file left linked to a deleted
-    # traveller would turn up as one of ours, on our trips.
-    with SessionLocal() as s:
-        s.query(m.User).filter(m.User.traveler_id.isnot(None), m.User.traveler_id.notin_(
-            s.query(m.TravelerIdentity.id))).update({"traveler_id": None},
-                                                    synchronize_session=False)
-        s.commit()
     world = World()
     yield world
     ids = list(world.ids.values())

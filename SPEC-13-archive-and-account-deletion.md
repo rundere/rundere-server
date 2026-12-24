@@ -14,7 +14,7 @@ removes its credentials and files, but nothing deletes an account.
 
 This spec has three parts, in the order the work depends on them:
 
-1. **The table-ownership map** (§1): what each of the 64 tables holds, how a
+1. **The table-ownership map** (§1): what each of the 65 tables holds, how a
    row is tied to a person, and what export and deletion do with it.
 2. **D-241, the Run·dere archive** (§2): a versioned export of a person's own
    data.
@@ -58,7 +58,7 @@ rules.
 
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
-| `users` | The account: username, email, password hash, SSO subject, flags | `id` | Username, email, sign-in kind, created date, settings. Never the hash, the SSO subject or `token_version` | Deleted, last of all |
+| `users` | The account: username, email, password hash, SSO subject, flags, and whom it asks to be linked to (`requested_traveler_id`, `requested_household_id`) | `id` | Username, email, sign-in kind, created date, settings. Never the hash, the SSO subject or `token_version` | Deleted, last of all |
 | `refresh_tokens` | Hashes of the apps' refresh tokens | `user_id` (database FK) | Never | Deleted |
 | `password_reset_tokens` | Hashes of reset links | `user_id` (database FK) | Never | Deleted |
 | `oauth_codes` | Hashes of one-time sign-in codes | `user_id` | Never | Deleted |
@@ -106,7 +106,7 @@ it), so each one is exported in full and deleted in full.
 | `bags` | Their bags | `user_id` | All | Deleted |
 | `documents` | Uploaded files (PDF, .ics, .eml). Bytes at `<TX_DOCUMENTS_DIR>/<owner_id>/<sha256>` | `owner_id`, and the folder | The files still stored, plus the list of ones already removed by retention | Rows deleted and the person's whole folder removed (D-153, D-196) |
 
-### 1.5 Trips and what hangs off them (12 tables)
+### 1.5 Trips and what hangs off them (13 tables)
 
 A trip belongs to its owner and is shared with its travellers and viewers
 (D-122, D-199). §2.4 says what an archive holds for an owned trip and for a
@@ -119,6 +119,7 @@ hands on. "With the trip" below means the row follows its trip either way.
 | `trip_members` | View-only shares | `user_id` (who it's shared with) | No | The person's own shares deleted. Shares of a deleted trip go with the trip |
 | `trip_share_requests` | Requests to share a trip, waiting up to 30 days (D-285) | `requested_by`, `user_id` (the account it matched) | No | The person's own requests deleted. One sent to them loses its `user_id` but stays until it expires, with the username or email its sender typed: removing it would tell the sender there was an account |
 | `trip_travelers` | The roster | `traveler_id` | As names. Owned: the whole roster. Shared: only the people their exported rows name. With it, the person's own answer on whether their preferences count (D-289), never anyone else's | With the trip. On a surviving trip the row stays, now a guest; it no longer waits for the trip's owner (`awaiting_owner`, SPEC-16 §6), and their answer is cleared |
+| `roster_waits` | Someone taken off a trip while their new account waited for its owner (SPEC-16 §6), so that adding them again waits too | `owner_id` (the trip's owner), `traveler_id` | No: it says only that someone has an account | Deleted, the owner's and the traveller's. The new owners of the leaver's trips get a copy first |
 | `trip_activities` | Timeline items | Its trip. No author column | Owned: all. Shared: only items logged from the person's own captures | With the trip |
 | `trip_activity_travelers` | Who an item is for | `traveler_id` | As names | With the trip |
 | `trip_expenses` | Expenses and settle-ups | Its trip; `owner_id` is who entered it; `payer_id` is a traveller | Owned: the ones they can see (D-183). Shared: the ones they entered | With the trip. On a surviving trip the row stays and `owner_id` is cleared |

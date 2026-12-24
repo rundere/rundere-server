@@ -196,8 +196,13 @@ _ENTRIES: tuple[Entry, ...] = (
     Entry("trip_travelers", TRIP, EXPORT_NAMES, WITH_TRIP, _t("traveler_id"),
           export_note="and the person's own answer on whether their preferences count "
                       "(D-289), never anyone else's",
-          deletion_note="on a surviving trip the row stays, now a guest, and their answer "
-                        "is cleared"),
+          deletion_note="on a surviving trip the row stays, now a guest; it no longer "
+                        "waits for the trip's owner, and their answer is cleared"),
+    Entry("roster_waits", TRIP, EXPORT_NO, DELETE, _u("owner_id") + _t("traveler_id"),
+          export_note="says only that someone who was on the person's trips has an "
+                      "account (SPEC-16 §6)",
+          deletion_note="the trip owner's and the traveller's; a trip handed over takes a "
+                        "copy to its new owner"),
     Entry("trip_activities", TRIP, EXPORT_TRIP, WITH_TRIP, parent="trips.id",
           export_note="owned: all; shared: only items logged from the person's own "
                       "captures (no author column)"),

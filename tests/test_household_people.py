@@ -4,6 +4,8 @@ when someone leaves, closes it or is deleted; and a child who gets a login, whos
 trips outside the household wait for their owner. All data is invented."""
 import html
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from app import acting, api_v1, archive, authn, cli, crossed, households, scope, trip_sharing  # noqa: E402
 from app import account_purge  # noqa: E402
 from app import models as m  # noqa: E402
-from app.accounts_routes import _named_traveler  # noqa: E402
+from app import accounts_routes  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.trips import who as who_svc  # noqa: E402
@@ -33,6 +35,7 @@ PROFILES = (m.HomeProfile, m.PackingProfile, m.DiscoveryProfile)
 def w(_household_world):
     """Ana manages, with Ben as the other manager. Neither is a server admin."""
     world = _household_world
+    accounts_routes._ask_limiter._hits.clear()        # every test asks from one address
     world.create()
     world.join("ben")
     world.post("ana", f"members/{world.ids['ben']}/manager")
@@ -41,7 +44,7 @@ def w(_household_world):
     # A person can end up ownerless, or on another account's list: by id.
     with SessionLocal() as s:
         new = _all_travellers() - before
-        for M in (*PROFILES, m.TripTraveler):
+        for M in (*PROFILES, m.TripTraveler, m.RosterWait):
             s.query(M).filter(M.traveler_id.in_(new)).delete(synchronize_session=False)
         s.query(m.TravelerIdentity).filter(m.TravelerIdentity.id.in_(new)
                                            ).delete(synchronize_session=False)
@@ -117,10 +120,11 @@ def sees(w, who, trip_id):
     return w.client.get(f"/trips/{trip_id}", headers=w.heads[who]).status_code == 200
 
 
-def ask_for(w, who, name):
-    """`who` says on their account page that they are the traveller `name`."""
-    return w.client.post("/account/traveller/request", headers=w.heads[who],
-                         data={"name": name, "next": "/"})
+def ask_for(w, who, name, manager="ana"):
+    """`who` says on their account page that they are `name`, and that `manager`
+    plans their trips."""
+    return w.client.post("/account/traveller", headers=w.heads[who], data={
+        "new_traveler": name, "household_manager": manager and w.name(manager), "next": "/"})
 
 
 def child_login(w, tid, who="sam", by="ana"):
@@ -319,7 +323,7 @@ def test_names_are_text_and_ids_are_checked(w):
     assert w.role("ana") == "manager" and stored(w.travellers["ana"]) == [0, 0, 0]
 
 
-def test_a_name_is_used_once_per_owner_and_there_is_a_limit(w, monkeypatch):
+def test_a_name_is_used_once_there_and_there_is_a_limit(w, monkeypatch):
     mia, leo = person(w), person(w, "Leo")
     assert _err(w.post("ana", "people", name=f"Mia {w.tag}"))
     assert _err(w.post("ana", f"people/{leo}/rename", name=f"Mia {w.tag}"))
@@ -421,12 +425,16 @@ def test_a_copy_is_a_managers_and_of_someone_there(w):
 
 
 def test_taking_over_someone_with_a_name_already_used(w):
-    """Both parents have a Mia of their own: names are unique per owner (D-265)."""
-    first, second = person(w), person(w, by="ben")
-    w.post("ana", "leave", copies=[second])
-    assert row(first).owner_id == row(second).owner_id == w.ids["ben"]
-    assert row(first).display_name == f"Mia {w.tag} (2)"
-    assert row(second).display_name == f"Mia {w.tag}"
+    """Names are unique per owner (D-265) again once they leave the household. In
+    it, Ben's own Mia is nothing the others are shown."""
+    mia = person(w)
+    with SessionLocal() as s:
+        s.add(m.TravelerIdentity(display_name=f"Mia {w.tag}", kind="guest", owner_id=w.ids["ben"]))
+        s.commit()
+    w.post("ana", "leave")
+    assert (row(mia).owner_id, row(mia).display_name) == (w.ids["ben"], f"Mia {w.tag}")
+    w.post("ben", f"people/{mia}/hand-back")
+    assert row(mia).display_name == f"Mia {w.tag} (2)"
 
 
 def test_closing_gives_each_to_who_added_them(w):
@@ -485,7 +493,7 @@ def test_what_was_entered_for_them_never_passes_to_someone_outside(w):
 
 # ------------------------------------------------------------------ a child gets a login
 def test_a_manager_answers_and_no_admin_hears_of_it(w, monkeypatch):
-    from app import accounts_routes, notify
+    from app import notify
     sent = []
     monkeypatch.setattr(accounts_routes, "send_email", lambda to, *a, **k: sent.append(to))
     monkeypatch.setattr(notify, "notify_admins", lambda *a, **k: sent.append("admins"),
@@ -496,8 +504,8 @@ def test_a_manager_answers_and_no_admin_hears_of_it(w, monkeypatch):
         s.get(m.User, w.ids["cam"]).traveler_id = None
         s.commit()
     r = ask_for(w, "sam", f"mia {w.tag}")
-    assert r.status_code == 303 and sorted(sent) == sorted([w.mail("ana"), w.mail("ben")])
-    assert f"Waiting to be linked to Mia {w.tag}" in w.client.get(
+    assert r.status_code == 200 and sorted(sent) == sorted([w.mail("ana"), w.mail("ben")])
+    assert "You asked the people who plan your trips" in w.client.get(
         "/account/traveller", headers=w.heads["sam"]).text
     for who in ("ana", "ben"):
         assert w.name("sam") in w.client.get("/", headers=w.heads[who]).text
@@ -544,7 +552,8 @@ def test_someone_outside_a_household_is_still_an_admins_to_link(w):
         s.add(loose)
         s.commit()
         loose = loose.id
-    ask_for(w, "sam", f"Loose {w.tag}")
+    w.client.post("/account/traveller/request", headers=w.heads["sam"],
+                  data={"name": f"Loose {w.tag}"})
     assert "Link them" not in w.page("ana")
     assert w.post("ana", f"people/{loose}/login/{w.ids['sam']}/approve").status_code == 404
     r = w.client.post(f"/users/{w.ids['sam']}/traveler/approve", headers=w.heads["ada"])
@@ -553,17 +562,165 @@ def test_someone_outside_a_household_is_still_an_admins_to_link(w):
         assert s.get(m.User, w.ids["sam"]).traveler_id == loose
 
 
-def test_two_families_can_each_have_a_mia(w):
-    """Someone who has joined a household means the one in it."""
+def requested(w, who="sam"):
+    with SessionLocal() as s:
+        u = s.get(m.User, w.ids[who])
+        return u.requested_traveler_id, u.requested_household_id
+
+
+def test_a_name_alone_reaches_no_household(w):
+    """The name counts as free: Sam isn't told there is a Mia, and becomes one."""
+    mia, _leo = person(w), person(w, "Leo")
+    r = w.client.post("/account/traveller", headers=w.heads["sam"],
+                      data={"new_traveler": f"mia {w.tag}", "next": "/"})
+    assert r.status_code == 303 and r.headers["location"] == "/"
+    with SessionLocal() as s:
+        mine = s.get(m.User, w.ids["sam"]).traveler_id
+    assert mine != mia and row(mine).display_name == f"mia {w.tag}"
+    assert "Link them" not in w.page("ana")
+    # Nor does renaming yourself.
+    r = w.client.post("/trips/settings/travel-profile", headers=w.heads["cam"],
+                      data={"display_name": f"Leo {w.tag}"})
+    assert "already a traveller" not in r.text
+    assert row(w.travellers["cam"]).display_name == f"Leo {w.tag}"
+
+
+def test_only_the_household_of_the_manager_named_is_asked(w):
+    """A stranger with an Emma of their own never hears of somebody else's Emma."""
     w.create("cam", "Another family")
-    theirs, ours = person(w, by="cam"), person(w)
-    with SessionLocal() as s:
-        assert _named_traveler(s, f"Mia {w.tag}", s.get(m.User, w.ids["sam"])).id == theirs
+    theirs, ours = person(w, "Emma", by="cam"), person(w, "Emma")
+    ask_for(w, "sam", f"Emma {w.tag}")
+    assert requested(w)[0] == ours and w.name("sam") not in w.page("cam")
+    assert w.post("cam", f"people/{theirs}/login/{w.ids['sam']}/approve"
+                  ).headers["location"].count("err=")
+    ask_for(w, "sam", f"Emma {w.tag}", "cam")
+    assert requested(w)[0] == theirs and w.name("sam") not in w.page("ana")
+
+
+def test_someone_in_the_household_needs_no_field(w):
+    w.create("cam", "Another family")
+    person(w, by="cam")
+    mia = person(w)
     w.join("sam")
+    r = w.client.post("/account/traveller", headers=w.heads["sam"],
+                      data={"new_traveler": f"mia {w.tag}"})
+    assert r.status_code == 200 and f"already a Mia {w.tag}" in r.text
+    w.client.post("/account/traveller/request", headers=w.heads["sam"],
+                  data={"name": f"Mia {w.tag}"})
+    assert requested(w)[0] == mia and w.name("sam") in w.page("ben")
+    assert not _err(w.post("ben", f"people/{mia}/login/{w.ids['sam']}/approve"))
+    assert households_people(w) == [] and w.role("sam") == "member"
+
+
+@pytest.mark.parametrize("wrong", ["name", "username", "a member", "closed"])
+def test_a_wrong_answer_looks_like_a_right_one(w, monkeypatch, wrong):
+    """On the page, on the next visit, in the log, and after the managers say no."""
+    sent = []
+    monkeypatch.setattr(accounts_routes, "send_email", lambda to, *a, **k: sent.append(to))
+    mia = person(w)
+    w.join("cam")
+    name = f"Nobody {w.tag}" if wrong == "name" else f"Mia {w.tag}"
+    by = {"name": "ana", "username": "nobody", "a member": "cam", "closed": "gone"}[wrong]
+    with SessionLocal() as s:                                # two accounts alike
+        s.get(m.User, w.ids["ada"]).is_admin = False
+        s.commit()
+
+    def visit(who):
+        text = w.client.get("/account/traveller", headers=w.heads[who]).text
+        return text.replace(w.name(who), "X").replace(w.mail(who), "X")
+
+    right, bad = ask_for(w, "sam", f"Mia {w.tag}"), ask_for(w, "ada", name, by)
+    told = list(sent)
+    assert sorted(told) == sorted([w.mail("ana"), w.mail("ben")])
+    assert right.status_code == bad.status_code == 200
+    assert (right.text.replace(w.name("sam"), "X").replace(w.mail("sam"), "X")
+            == bad.text.replace(w.name("ada"), "X").replace(w.mail("ada"), "X"))
+    assert requested(w) == (mia, w.member("ana").household_id)
+    assert requested(w, "ada") == (None, None)
+    assert visit("sam") == visit("ada")
+    assert not _err(w.post("ana", f"people/{mia}/login/{w.ids['sam']}/decline"))
+    assert visit("sam") == visit("ada") and "You asked the people" in visit("sam")
+    assert [a for a, _ in w.log("sam")] == [a for a, _ in w.log("ada")] == ["link_requested"]
+    # An admin can't tell them apart either.
     with SessionLocal() as s:
-        assert _named_traveler(s, f"Mia {w.tag}", s.get(m.User, w.ids["sam"])).id == ours
+        s.get(m.User, w.ids["cam"]).is_admin = True
+        s.commit()
+    ask_for(w, "sam", f"Mia {w.tag}")
+    said = [[w.client.post(f"/users/{w.ids[who]}/traveler/{how}", headers=w.heads["cam"]
+                           ).headers["location"] for how in ("approve", "dismiss")]
+            for who in ("sam", "ada")]
+    assert said[0] == said[1] and requested(w)[0] == mia
 
 
+def test_asking_again_mails_nobody_twice_and_is_limited(w, monkeypatch):
+    sent = []
+    monkeypatch.setattr(accounts_routes, "send_email", lambda to, *a, **k: sent.append(to))
+    monkeypatch.setattr(accounts_routes._ask_limiter, "limit", 5)
+    mia, leo = person(w), person(w, "Leo")
+    for name in ("Mia", "Leo", "Mia", "Leo"):
+        ask_for(w, "sam", f"{name} {w.tag}")
+    assert len(sent) == 2 and requested(w)[0] == leo
+    w.client.post("/account/traveller/request/cancel", headers=w.heads["sam"])
+    assert requested(w) == (None, None)
+    ask_for(w, "sam", f"Mia {w.tag}")
+    assert len(sent) == 2 and requested(w)[0] == mia
+    for name in ("Leo", "Nobody"):                           # over the limit, right or wrong
+        r = ask_for(w, "sam", f"{name} {w.tag}")
+        assert r.status_code == 303 and "too+many" in r.headers["location"]
+    assert requested(w)[0] == mia
+    assert "Type+your+name" in ask_for(w, "sam", " ").headers["location"]
+
+
+def test_a_request_is_for_one_household_only(w):
+    """It doesn't pass to an admin with someone handed back, nor to a household
+    with someone brought in."""
+    mia = person(w)
+    ask_for(w, "sam", f"Mia {w.tag}")
+    w.post("ana", f"people/{mia}/hand-back")
+    users = w.client.get("/users", headers=w.heads["ada"]).text
+    assert f"/users/{w.ids['sam']}/traveler/approve" not in users
+    assert "err=" in w.client.post(f"/users/{w.ids['sam']}/traveler/approve",
+                                   headers=w.heads["ada"]).headers["location"]
+    w.client.post("/account/traveller/request/cancel", headers=w.heads["sam"])
+    w.client.post("/account/traveller/request", headers=w.heads["sam"],
+                  data={"name": f"Mia {w.tag}"})
+    assert requested(w) == (mia, None)
+    w.post("ana", "people/bring", traveler_id=mia)
+    assert w.name("sam") not in w.page("ana")
+    assert _err(w.post("ana", f"people/{mia}/login/{w.ids['sam']}/approve"))
+
+
+def test_signing_up_can_say_who_plans_their_trips(w, monkeypatch):
+    """Open registration and a first SSO sign-in take the same field."""
+    mia, leo = person(w), person(w, "Leo")
+    monkeypatch.setattr(settings, "auth_registration_open", True)
+    new = f"hh-child-{w.tag}"
+    assert 'name="household_manager"' in w.client.get("/register").text
+    r = w.client.post("/register", data={
+        "username": new, "password": "Long-enough-pw-1", "email": f"{new}@example.test",
+        "new_traveler": f"Mia {w.tag}", "household_manager": w.name("ana")})
+    assert r.status_code == 200 and "You asked the people" in r.text
+    w.client.cookies.clear()
+    with SessionLocal() as s:
+        sso = authn.provision_oidc_user(s, sub=f"sub-{w.tag}", username=f"hh-sso-{w.tag}")
+        kid = s.query(m.User).filter_by(username=new).one()
+        w.ids.update(kid=kid.id, sso=sso.id)
+        for who, u in (("kid", kid), ("sso", sso)):
+            w.heads[who] = {"Cookie": f"{settings.auth_cookie_name}={authn.issue_web_token(u)}"}
+        assert kid.traveler_id is None
+    page = w.client.get("/account/sharing", headers=w.heads["sso"]).text
+    assert 'name="household_manager"' in page
+    r = w.client.post("/account/sharing", headers=w.heads["sso"], data={
+        "choice": "private", "new_traveler": f"Leo {w.tag}", "household_manager": w.name("ben")})
+    assert r.status_code == 200 and "You asked the people" in r.text
+    for who, tid in (("kid", mia), ("sso", leo)):
+        assert not _err(w.post("ana", f"people/{tid}/login/{w.ids[who]}/approve"))
+        with SessionLocal() as s:
+            u = s.get(m.User, w.ids[who])
+            assert (u.traveler_id, u.link_requested_at) == (tid, None)
+
+
+# ------------------------------------------------------------------ a trip that waits
 def test_a_login_opens_the_households_trips_and_the_rest_wait(w):
     mia = person(w)
     fill(w, mia)
@@ -653,11 +810,18 @@ def test_nor_on_the_trip_of_someone_who_only_travels_with_them(w):
         with SessionLocal() as s:
             who_svc.add_to_roster(s, new, s.get(m.TravelerIdentity, mia))
             s.commit()
-        return sees(w, "sam", new)
-    assert not joins()
-    w.client.post(f"/trips/{coast}/travelers/{mia}/let-in", headers=w.heads["cam"],
-                  data={"user_id": w.ids["sam"]})
-    assert joins()                                            # known as an account now
+        return new
+
+    def let_in(t, by):
+        w.client.post(f"/trips/{t}/travelers/{mia}/let-in", headers=w.heads[by],
+                      data={"user_id": w.ids["sam"]})
+    first = joins()
+    let_in(coast, "cam")
+    assert not sees(w, "sam", first) and not sees(w, "sam", joins())    # Cam's yes isn't Ada's
+    with SessionLocal() as s:
+        for (t,) in s.query(m.Trip.id).filter(m.Trip.owner_id == w.ids["ada"]).all():
+            let_in(t, "ada")
+    assert sees(w, "sam", joins())
 
 
 def test_deleting_the_childs_account_leaves_a_guest_nobody_is_asked_about(w):
@@ -723,3 +887,372 @@ def test_closed_on_a_demo_server(w, monkeypatch):
     page = w.page("ana")
     assert f"Mia {w.tag}" in page and f"people/{mia}/remove" not in page
     assert households_people(w) == [mia]
+
+
+# ------------------------------------------------------------------ whose the waiting is
+def waits(t, tid):
+    with SessionLocal() as s:
+        return s.get(m.TripTraveler, (t, tid)).awaiting_owner
+
+
+def let_in(w, t, tid, by="cam", who="sam"):
+    return w.client.post(f"/trips/{t}/travelers/{tid}/let-in", headers=w.heads[by],
+                         data={"user_id": w.ids[who]})
+
+
+def test_taking_them_off_and_adding_them_again_still_waits(w):
+    mia = person(w)
+    theirs = trip(w, "cam", mia, w.travellers["ana"])
+    trip(w, "ana", mia)
+    child_login(w, mia)
+    # Ana linked the account and travels on Cam's trip: she can't open it for them.
+    w.client.post(f"/trips/{theirs}/travelers/{mia}/remove", headers=w.heads["ana"])
+    w.client.post(f"/trips/{theirs}/travelers", headers=w.heads["ana"], data={"traveler_id": mia})
+    assert waits(theirs, mia) and not sees(w, "sam", theirs)
+    other = trip(w, "cam", w.travellers["ana"], name="Hills")
+    w.client.post(f"/trips/{other}/travelers", headers=w.heads["ana"], data={"traveler_id": mia})
+    assert waits(other, mia)
+    for t in (theirs, other):
+        let_in(w, t, mia)
+    third = trip(w, "cam", name="Moor")
+    w.client.post(f"/trips/{third}/travelers", headers=w.heads["cam"], data={"traveler_id": mia})
+    assert sees(w, "sam", theirs) and sees(w, "sam", third)
+
+
+def test_a_deleted_trip_and_a_new_owner_keep_the_answer_open(w):
+    """Cam deletes the trip Mia waited on; later Cam's account goes, and Ada gets
+    the trip that is left."""
+    mia = person(w)
+    gone = trip(w, "cam", mia, w.travellers["cam"])
+    child_login(w, mia)
+    left = trip(w, "cam", w.travellers["cam"], name="Hills")
+    with SessionLocal() as s:
+        s.add(m.TripMember(trip_id=left, user_id=w.ids["ada"]))
+        s.commit()
+    assert w.client.delete(f"/api/v1/trips/{gone}", headers=bearer(w, "cam")).status_code == 204
+    _purge(w, "cam")
+    with SessionLocal() as s:
+        assert s.get(m.Trip, left).owner_id == w.ids["ada"]
+        assert [r.owner_id for r in s.query(m.RosterWait).filter_by(traveler_id=mia)] == [
+            w.ids["ada"]]
+        who_svc.add_to_roster(s, left, s.get(m.TravelerIdentity, mia))
+        s.commit()
+    assert waits(left, mia)
+    _purge(w, "sam")                                 # no account left to agree to
+    with SessionLocal() as s:
+        assert s.query(m.RosterWait).filter_by(traveler_id=mia).count() == 0
+
+
+def test_an_add_cant_slip_past_an_approval(w, monkeypatch):
+    """Cam adds Mia to a second trip; before that is saved, Ana links the account."""
+    mia = person(w)
+    trip(w, "cam", mia, w.travellers["ana"])
+    second = trip(w, "cam", name="Hills")
+    ask_for(w, "sam", f"Mia {w.tag}")
+    looked, real = threading.Event(), who_svc.waits_for
+
+    def look(*args):
+        out = real(*args)
+        looked.set()
+        time.sleep(.6)                               # long enough for the approval to finish
+        return out
+    monkeypatch.setattr(who_svc, "waits_for", look)
+
+    def add(s):
+        who_svc.add_to_roster(s, second, s.get(m.TravelerIdentity, mia))
+        s.commit()
+
+    def approve(s):
+        assert looked.wait(5)
+        households.approve_link(s, SimpleNamespace(id=w.ids["ana"]), mia, w.ids["sam"])
+    assert _at_once(add, approve) == [None, None]
+    assert waits(second, mia) and not sees(w, "sam", second)
+
+
+def test_they_are_a_guest_in_every_list_of_the_owners(w):
+    from app.review import routes as review
+    mia = person(w)
+    theirs = trip(w, "cam", mia, w.travellers["ana"])
+    other = trip(w, "cam", w.travellers["ana"], name="Hills")
+    child_login(w, mia)
+
+    def marks(t, who):
+        out = w.client.get(f"/api/v1/trips/{t}/travelers", headers=bearer(w, who)).json()
+        return [p["has_account"] for part in out.values() for p in part if p["id"] == mia]
+
+    def who_flew(trip_id=None):
+        with SessionLocal() as s:
+            item = m.TravelItem(owner_id=w.ids["cam"], trip_id=trip_id, review={})
+            out = review._passenger_context(
+                s, {"item_type": "flight", "travelers": []}, w.travellers["cam"], w.ids["cam"],
+                item, w.ids["cam"])
+            return [p["has_account"] for p in out["identities"] if int(p["id"]) == mia]
+    assert marks(theirs, "cam") == marks(other, "cam") == marks(other, "ana") == [False]
+    assert who_flew() == who_flew(theirs) == who_flew(other) == [False]
+    let_in(w, theirs, mia)
+    assert marks(theirs, "cam") == marks(other, "cam") == who_flew(other) == [True]
+
+
+def test_their_preferences_count_once_let_in_and_asked(w):
+    """D-289, on a trip that waits: what the manager entered and what they say
+    themself count for nothing, and there is nothing to answer yet."""
+    from app.trips import trip_preferences
+    from discover.resolvers.food import FoodResolver
+    mia = person(w)
+    fill(w, mia, tag="hazelnut")
+    theirs, ours = trip(w, "cam", mia, w.travellers["cam"]), trip(w, "ana", mia, name="Hills")
+    sam = bearer(w, "sam")
+
+    def prompt():
+        """What an AI is told on a Discover run of Cam's."""
+        with SessionLocal() as s:
+            profile = trip_preferences.discover_profile(
+                s, s.get(m.Trip, theirs), s.get(m.User, w.ids["cam"]), None)
+        place = SimpleNamespace(label="Lisbon")
+        return FoodResolver._prompt(None, place, profile, [])
+
+    def read(who="cam"):
+        return (w.client.get(f"/api/v1/trips/{theirs}", headers=bearer(w, who)).text
+                + w.client.get(f"/trips/{theirs}", headers=w.heads[who]).text + prompt())
+    assert "hazelnut" in read() and "hazelnut" in prompt()     # entered for a guest: counted
+    child_login(w, mia)
+    # Theirs now, and still there for them.
+    assert w.client.get(f"{DP}/editor", headers=sam).json()["values"]["food"][
+        "allergies"] == "hazelnut"
+    assert row(mia).profile_user_id == w.ids["sam"]
+    w.client.patch(DP, headers=sam, json={"food": {"allergies": "hazelnut, sesame"}})
+    assert "hazelnut" not in read() and "sesame" not in read()
+    say = f"/api/v1/trips/{theirs}/my-preferences"
+    assert w.client.put(say, headers=sam, json={"include": True}).status_code == 404
+    with SessionLocal() as s:
+        child = s.get(m.TravelerIdentity, mia)
+        assert who_svc.my_answer(s, theirs, child) is None
+        assert who_svc.unanswered_trips(s, child) == {ours}
+        assert not who_svc.answer(s, theirs, s.get(m.User, w.ids["sam"]), True)
+    let_in(w, theirs, mia)
+    assert "sesame" not in read()
+    assert w.client.put(say, headers=sam, json={"include": True}).status_code == 200
+    assert "sesame" in prompt()
+
+
+# ------------------------------------------------------------------ deleting, copying, admins
+def test_a_child_isnt_deleted_with_somebody_elses_trips(w):
+    """Ana takes Mia out of the household; then Ben, whose trip she is on, goes."""
+    mia, mine = person(w), trip(w, "ben")
+    fill(w, mia)
+    with SessionLocal() as s:
+        own = m.TravelerIdentity(display_name=f"Gran {w.tag}", kind="guest", owner_id=w.ids["ben"])
+        s.add(own)
+        s.flush()
+        s.add_all([m.TripTraveler(trip_id=mine, traveler_id=t) for t in (mia, own.id)])
+        s.commit()
+        own = own.id
+    w.post("ana", f"people/{mia}/hand-back")
+    _purge(w, "ben")
+    assert row(mia).owner_id == w.ids["ana"] and stored(mia) == [1, 1, 1]
+    assert row(own) is None
+
+
+@pytest.mark.parametrize("n", range(3))
+def test_two_managers_accounts_deleted_at_once(w, n):
+    mia = person(w)
+    trip(w, "ana", mia, w.travellers["ben"])
+    trip(w, "ben", mia, w.travellers["ana"], name="Hills")
+    theirs = trip(w, "cam", mia, name="Moor")
+
+    def purge(who):
+        def go(s):
+            account_purge.purge(s, w.ids[who])
+            s.commit()
+        return go
+    assert _at_once(purge("ana"), purge("ben")) == [None, None]
+    with SessionLocal() as s:
+        alive = {u for (u,) in s.query(m.User.id)}
+        assert not s.query(m.Trip).filter(m.Trip.owner_id.in_([w.ids["ana"], w.ids["ben"]])).count()
+        assert s.get(m.TripTraveler, (theirs, mia)) is not None
+    assert row(mia).owner_id == w.ids["cam"] and row(mia).owner_id in alive
+
+
+def test_nobody_gets_the_words_of_an_account_unlinked_since(w):
+    """An account was Mia's and its own preferences are still on her (D-289)."""
+    mia = person(w)
+    fill(w, mia)
+    theirs = trip(w, "cam", mia)
+    with SessionLocal() as s:
+        s.get(m.TravelerIdentity, mia).profile_user_id = w.ids["sam"]
+        s.get(m.TripTraveler, (theirs, mia)).prefs_no_at = accounts_routes._now()
+        s.commit()
+    assert "hazelnut" not in w.client.get(f"{DP}?for={mia}", headers=bearer(w, "ben")).text
+    before = _all_travellers()
+    w.post("ben", "leave", copies=[mia])
+    (copy,) = _all_travellers() - before
+    assert stored(copy) == [1, 1, 0] and row(copy).profile_user_id is None
+    w.post("ana", f"people/{mia}/remove")
+    with SessionLocal() as s:
+        assert s.get(m.TripTraveler, (theirs, mia)).prefs_no_at is None
+    assert row(mia).profile_user_id is None
+
+
+def test_a_rename_tells_nothing_of_another_managers_names(w):
+    mia = person(w)
+    secret = f"Secret {w.tag}"
+    with SessionLocal() as s:
+        s.add(m.TravelerIdentity(display_name=secret, kind="guest", owner_id=w.ids["ana"]))
+        s.commit()
+    assert not _err(w.post("ben", f"people/{mia}/rename", name=secret))
+    assert row(mia).display_name == secret
+    w.post("ben", f"people/{mia}/rename", name=f"Mia {w.tag}")
+    r = w.client.post(f"/trips/settings/travel-profile?for={mia}", headers=w.heads["ben"],
+                      data={"display_name": secret.lower()})
+    assert "is in use" not in r.text and row(mia).display_name == secret.lower()
+
+
+def test_the_admin_pages_leave_them_out(w):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.admin import mount_admin
+    from app.db import engine
+    only_admin = FastAPI()                                      # the app mounts it at startup
+    mount_admin(only_admin, engine)
+    admin = TestClient(only_admin, follow_redirects=False)
+    base, mia = "/admin/traveler-identity", person(w)
+    fill(w, mia)
+    out = person(w, "Leo")
+    w.post("ana", f"people/{out}/hand-back")
+    page = admin.get(f"{base}/list?pageSize=100").text
+    assert f"Leo {w.tag}" in page and f"Mia {w.tag}" not in page
+    for tid, there in ((out, 200), (mia, 404), (999999999, 404)):
+        assert admin.get(f"{base}/details/{tid}").status_code == there
+        assert admin.get(f"{base}/edit/{tid}").status_code == there
+    data = {"display_name": f"Changed {w.tag}", "kind": "self", "generic": "y"}
+    assert admin.post(f"{base}/edit/{mia}", data=data).status_code == 404
+    admin.delete(f"{base}/delete?pks={mia}")
+    kept = row(mia)
+    assert (kept.display_name, kept.kind, kept.generic) == (f"Mia {w.tag}", "guest", False)
+    assert stored(mia) == [1, 1, 1]
+    # By id a wrong one and a household's read the same on the Users page.
+    said = {w.client.post(f"/users/{w.ids['sam']}/traveler", headers=w.heads["ada"],
+                          data={"traveler_id": tid}).headers["location"] for tid in (mia, 999999999)}
+    assert len(said) == 1 and "err=" in said.pop()
+
+
+def test_an_admins_link_loses_to_bringing_them_in(w):
+    """The admin picked the traveller; Ana brings them in before it is saved."""
+    with SessionLocal() as s:
+        zed = m.TravelerIdentity(display_name=f"Zed {w.tag}", kind="guest", owner_id=w.ids["ana"])
+        s.add(zed)
+        s.commit()
+        zed = zed.id
+    with SessionLocal() as s:
+        tid = authn.resolve_traveler(s, traveler_id=str(zed), new_name=None)
+        s.rollback()
+        with SessionLocal() as other:
+            households.bring_in(other, SimpleNamespace(id=w.ids["ana"]), zed)
+        with pytest.raises(authn.InHousehold):
+            authn.link_traveller(s, s.get(m.User, w.ids["sam"]), tid)
+        s.rollback()
+        with pytest.raises(authn.InHousehold):
+            authn.create_user(s, f"hh-late-{w.tag}", "Long-enough-pw-1", traveler_id=tid)
+        s.rollback()
+    assert households_people(w) == [zed]
+
+
+def test_a_stale_save_says_so(w):
+    mia = person(w)
+    w.post("ana", "step-down")
+    r = w.client.post(f"/trips/settings/discovery-profile?for={mia}", headers=w.heads["ana"],
+                      data={"allergies": "sesame", "budget_ceiling": "0", "mobility": "no_limits"})
+    assert r.status_code == 404 and "nothing was saved" in r.text and "Mia" not in r.text
+    r = w.client.post(f"/review/home?for={mia}", data={"kind": "home_airport", "iata": "YYZ"},
+                      headers={**w.heads["ana"], "HX-Request": "true"})
+    assert r.status_code == 404
+    page = w.client.get(r.headers["HX-Redirect"], headers=w.heads["ana"]).text
+    assert "nothing was" in page and f"Mia {w.tag}" not in page
+    assert stored(mia) == stored(w.travellers["ana"]) == [0, 0, 0]
+
+
+# ------------------------------------------------------------------ every way of signing in
+@pytest.mark.parametrize("kind", ["session", "personal", "oauth"])
+def test_every_token_keeps_to_the_same_rules(w, kind):
+    """The app's own token, a personal one, and a connected assistant's."""
+    from app import oauth
+
+    def token(who):
+        with SessionLocal() as s:
+            u = s.get(m.User, w.ids[who])
+            if kind == "session":
+                return bearer(w, who)
+            if kind == "personal":
+                return {"Authorization": f"Bearer {oauth.create_pat(s, u, 'test')[1]}"}
+            app_, _ = oauth.register_client(s, name="Assistant", redirect_uris=[
+                "https://assistant.example.com/cb"])
+            grant = m.OAuthGrant(client_id=app_.id, user_id=u.id, token_version=u.token_version,
+                                 expires_at=oauth._now() + oauth.timedelta(days=1))
+            s.add(grant)
+            s.commit()
+            made.append((app_.id, grant.id))
+            return {"Authorization": "Bearer " + oauth.issue_access(
+                u, grant, "http://testserver/mcp")}
+    made, call = [], w.client.request
+    try:
+        mia = person(w)
+        fill(w, mia)
+        theirs = trip(w, "cam", mia, w.travellers["cam"])
+        ana, ada, sam, cam = (token(n) for n in ("ana", "ada", "sam", "cam"))
+        got = call("GET", f"{DP}?for={mia}", headers=ana)
+        assert got.status_code == 200 and "hazelnut" in got.text
+        assert call("PATCH", f"{DP}?for={mia}", headers=ana,
+                    json={"food": {"allergies": "sesame"}}).status_code == 200
+        for other in (ada, cam, sam):
+            assert call("GET", f"{DP}?for={mia}", headers=other).status_code == 404
+            assert call("PATCH", f"{DP}?for={mia}", headers=other,
+                        json={"notes": "x"}).status_code == 404
+        child_login(w, mia)
+        assert call("GET", f"{DP}?for={mia}", headers=ana).status_code == 404
+        assert call("GET", f"/api/v1/trips/{theirs}", headers=sam).status_code == 404
+        assert theirs not in call("GET", "/api/v1/trips", headers=sam).text
+        listed = call("GET", f"/api/v1/trips/{theirs}/travelers", headers=cam).json()["travelers"]
+        assert [p["has_account"] for p in listed if p["id"] == mia] == [False]
+        if kind != "session":                         # /mcp takes the other two
+            with w.client:                            # it runs with the app
+                def tool(who, name, **args):
+                    return w.client.post("/mcp", json={
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": name, "arguments": args}}, headers={
+                            **who, "Accept": "application/json, text/event-stream"}).json()["result"]
+                assert tool(sam, "get_trip", trip_id=theirs)["isError"]
+                assert theirs not in str(tool(sam, "list_trips"))
+                assert "sesame" in str(tool(sam, "get_discovery_profile"))      # their own now
+                trip_ = str(tool(cam, "get_trip", trip_id=theirs))
+                assert f"Mia {w.tag}" in trip_ and "sesame" not in trip_
+                assert w.name("sam") not in trip_
+        let_in(w, theirs, mia)
+        assert call("GET", f"/api/v1/trips/{theirs}", headers=sam).status_code == 200
+    finally:
+        with SessionLocal() as s:
+            for app_id, grant_id in made:
+                s.query(m.OAuthGrant).filter_by(id=grant_id).delete()
+                s.query(m.OAuthClient).filter_by(id=app_id).delete()
+            s.commit()
+
+
+def test_support_access_opens_nothing_of_the_household(w):
+    """Ana lets admins look: Ada reads her trips, not the people she looks after."""
+    mia = person(w)
+    fill(w, mia)
+    ours, theirs = trip(w, "ana", mia), trip(w, "cam", mia)
+    with SessionLocal() as s:
+        for who in ("ana", "ben", "sam"):
+            s.get(m.User, w.ids[who]).share_with_admins = True
+        s.commit()
+    ada = bearer(w, "ada")
+    got = w.client.get(f"/api/v1/trips/{ours}", headers=ada)
+    assert got.status_code == 200 and "hazelnut" not in got.text
+    assert w.client.get(f"{DP}?for={mia}", headers=ada).status_code == 404
+    assert fill(w, mia, by="ada", tag="sesame") == [404] * 4 and allergies(mia) == "hazelnut"
+    ask_for(w, "sam", f"Mia {w.tag}")
+    assert w.name("sam") not in w.client.get("/", headers=w.heads["ada"]).text
+    w.post("ana", f"people/{mia}/login/{w.ids['sam']}/approve")
+    # The child sharing with admins doesn't open a trip that waits.
+    assert w.client.get(f"/api/v1/trips/{theirs}", headers=ada).status_code == 404

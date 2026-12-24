@@ -1033,7 +1033,11 @@ def _passenger_context(session: Session, payload: dict, me: int | None = None,
         else:
             unmatched.append(name)
     from app.trips import who
-    logins = who.with_login(session, [i.id for i in identities], item.trip_id if item else None)
+    ids = {int(i.id) for i in identities}
+    trip = session.get(Trip, item.trip_id) if item is not None and item.trip_id else None
+    logins = who.with_login_to_pick(session, ids, trip.owner_id if trip else owner_id)
+    if trip is not None:                          # let in on this trip, waiting on another
+        logins |= who.with_login(session, ids & set(who.roster_ids(session, trip.id)), trip.id)
     identities = sorted(identities, key=lambda i: who.order_key(i.id, i.display_name,
                                                                 logins, me))
     return {

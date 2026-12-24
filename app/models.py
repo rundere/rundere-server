@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON,
-                        String, Text, UniqueConstraint)
+                        String, Text, UniqueConstraint, text)
 from sqlalchemy import event
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -277,6 +277,11 @@ class User(Base):
     # to link it. Never linked by itself (D-204). Soft link, no foreign key.
     requested_traveler_id: Mapped[int | None] = mapped_column(Integer, index=True)
     link_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # SPEC-16 §6: the household that request is for. Only its managers see it, and
+    # only while the person is in it; NULL = the admins' to answer. A soft link,
+    # left behind when the household closes: nobody is asked any more. Asked in a
+    # household with nobody to match, only `link_requested_at` is set.
+    requested_household_id: Mapped[str | None] = mapped_column(String(36))
     # D-256: the trip-map kinds this person turned off (app/trips/trip_map.py
     # KINDS), the same on every trip, device and app. What's hidden, not what's
     # shown, so a kind added later starts out shown. NULL = everything shown.
@@ -493,9 +498,12 @@ class TravelerIdentity(Base):
     """
     __tablename__ = "traveler_identities"
     # D-265: names are unique per owner, not server-wide, so two people can
-    # each have a guest called "Mum" (migration 0062).
+    # each have a guest called "Mum" (migration 0062). Not for someone in a
+    # household: a refusal would tell its other managers which names their owner
+    # has. The name is made free when they leave it (households._free_name).
     __table_args__ = (Index("uq_traveler_identities_owner_name", "owner_id", "display_name",
-                            unique=True),)
+                            unique=True, sqlite_where=text("household_id IS NULL"),
+                            postgresql_where=text("household_id IS NULL")),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     display_name: Mapped[str] = mapped_column(String(128))
@@ -654,6 +662,18 @@ class TripTraveler(Base):
     # who.preference_split's to say; only the person ever sees a "no".
     prefs_yes_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     prefs_no_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RosterWait(Base):
+    """A trip's owner has not agreed to this person's account, and the roster row
+    that said so (`TripTraveler.awaiting_owner`) is gone: taken off the trip, or
+    the trip deleted. Kept so that adding them again waits too (SPEC-16 §6). Read
+    by who.waits_for; shown to nobody. Soft links."""
+    __tablename__ = "roster_waits"
+
+    owner_id: Mapped[str] = mapped_column(String(36), primary_key=True)     # the trip's owner
+    traveler_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class TripActivity(Base):

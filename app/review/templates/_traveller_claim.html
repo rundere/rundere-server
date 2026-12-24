@@ -1,7 +1,14 @@
 {# Add yourself as a NEW traveller (D-204). Self-service never picks an existing
    traveller: a name that's taken asks "is that you?" and can send an admin a
-   link request (D-250). #}
+   link request (D-250). Someone in a household is reached only by naming its
+   manager: their name alone counts as free (SPEC-16 §6). #}
 <label for="new_traveler" style="display:block;margin:8px 0 4px">Your name as a traveller</label>
 <input id="new_traveler" name="new_traveler" placeholder="e.g. Alex Rivera" autocomplete="name">
 <p class="why">Already on someone's trips? Type your name as it appears there, and you
   can ask to be linked to it, so you don't end up listed twice.</p>
+<label for="household_manager" style="display:block;margin:8px 0 4px">Someone in a household plans my
+  trips: their username (optional)</label>
+<input id="household_manager" name="household_manager" maxlength="255" autocomplete="off"
+  autocapitalize="none" spellcheck="false" aria-describedby="household-manager-why">
+<p class="why" id="household-manager-why">For someone whose parent or partner already plans for them.
+  Type your name above as they have it, and they are asked to link you.</p>

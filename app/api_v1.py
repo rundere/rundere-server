@@ -1735,7 +1735,7 @@ def _roster_out(session: Session, trip: Trip, user) -> RosterOut:
         on = set(who.roster_ids(session, trip.id))
         rest = [t for t in session.query(TravelerIdentity)
                 .filter(scope.traveler_filter(session, user)).all() if t.id not in on]
-        logins = who.with_login(session, [t.id for t in rest])
+        logins = who.with_login_to_pick(session, [t.id for t in rest], trip.owner_id)
         me = getattr(user, "traveler_id", None)
         available = [TravelerChoiceOut(id=t.id, display_name=t.display_name, kind=t.kind,
                                        has_account=t.id in logins)

@@ -200,7 +200,8 @@ reserved).
     unlinked. The name stays in the form, never in a URL. (owner, 2026-11-21, YONDER-403)
   - *Amended by D-280 (SPEC-16 §6):* for a person without a login in a household, its
     managers are told and answer instead of an admin, and trips owned outside the
-    household wait for their owner. The page's words are the same either way.
+    household wait for their owner. A name alone never matches such a person: the account
+    also gives a manager's username, and without it the name counts as free.
 - **D-270 — A capture is matched and grouped only with its owner's captures
   (proposed 2026-12-22; agreed by merging).** Amends D-13 and D-45, which matched
   across the whole server.

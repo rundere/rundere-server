@@ -2692,17 +2692,16 @@ def _rename_traveler(session: Session, trav: TravelerIdentity, name: str) -> str
     if not name or name == trav.display_name:
         return ""
     if trav.household_id is not None:
-        # SPEC-16: a manager renames someone they look after. Only their own
-        # owner's names count (D-265): nobody else's can be tried out here.
-        if (session.query(TravelerIdentity.id)
-                .filter(func.lower(TravelerIdentity.display_name) == name.lower(),
-                        TravelerIdentity.owner_id == trav.owner_id,
-                        TravelerIdentity.id != trav.id).first()) is not None:
+        # SPEC-16: a manager renames someone they look after. Only the household's
+        # names count: nobody else's can be tried out here, another manager's included.
+        from app import households
+        if households._used_here(session, trav.household_id, name, but=trav.id):
             return f"The name {name} is in use, so it wasn't changed."
         trav.display_name = name
         return ""
     taken = (session.query(TravelerIdentity)
              .filter(func.lower(TravelerIdentity.display_name) == name.lower(),
+                     TravelerIdentity.household_id.is_(None),     # nobody learns of those
                      TravelerIdentity.id != trav.id).first())
     if taken is not None:
         return (f"There's already a traveller called {name}, so the name wasn't changed. "

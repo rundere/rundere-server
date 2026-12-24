@@ -100,6 +100,7 @@ class Person:
                   values={"title": f"{k} walk", "when": "2031-03-04T09:00"},
                   proposed_start="2031-03-04T10:00", proposed_by=uid, proposed_at=NOW)
         add(m.TripActivityTraveler, activity_id=act.id, traveler_id=t.id)
+        add(m.RosterWait, owner_id=uid, traveler_id=guest.id)          # SPEC-16 §6
         budget = add(m.TripBudgetItem, trip_id=tid, owner_id=uid, title=f"{k} planned",
                      amount="120.00", currency="CAD", notes=f"{k} budget notes")
         add(m.TripBudgetTraveler, budget_item_id=budget.id, traveler_id=t.id)

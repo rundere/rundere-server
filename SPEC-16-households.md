@@ -47,11 +47,18 @@ Families already plan together by being on the same trips. Two things are missin
   login opens nothing outside the household by itself.** Settled while building.
   - An admin who could act for a traveller can't once that traveller is in a household,
     unless they manage it (§4). Copies are for managers, picked by name (§6).
+  - A name alone never reaches a household. Someone who signs up says which manager plans
+    their trips, by username, and only that household's managers are asked. Whether the
+    name or the username was right is told to nobody (§6).
   - When a manager approves a child's own login, trips owned outside the household wait for
-    their owner (§6). Approving doesn't add the account to the household.
+    their owner (§6), and go on waiting when the child is taken off and added again.
+    Approving doesn't add the account to the household.
+  - What the managers entered stays the child's after their first login. On a trip it counts
+    once the child is let in and says yes themself (D-289).
   - Saving for someone the reader may not act for is a 404. It never saves to the reader's
     own profile instead.
   - After an account is deleted, a guest passed to another trip owner arrives as a name only.
+    Someone who belongs to another account is never deleted with the leaver's trips.
 
 This replaces the idea of a workspace that owns its members' data, which would have
 rewritten ownership on every personal table.
@@ -221,34 +228,57 @@ shown to anyone outside it.
     removed or is deleted. Stepping down changes nothing but who can open them.
   - **The copy** is a manager's to take, ticked by name and never by default, when leaving
     or closing. It holds the name, travel details, homes, packing and preferences. It is on
-    no trip and in no household, and the two are changed separately from then on.
+    no trip and in no household, and the two are changed separately from then on. Preferences
+    that an account since unlinked entered as its own are not in it (D-289).
   - **Taking someone out** of the household gives them, with everything entered, to the
     manager who added them, or to the one doing it when that account is closed. The same
     goes for closing it.
   - **Deleting someone** deletes their homes, travel details, packing and preferences. A
     trip they are on keeps their name, as after an account's deletion (SPEC-13 §3.5).
   - **None of this changes a trip.** Nobody is added to or taken off one.
-  - **When the new owner already has someone by that name**, the one arriving becomes
-    "Name (2)": names are unique per owner (D-265). A household can have 20 people without
-    a login.
-- **A child gets a login.** They sign up and claim their traveller, as D-250 does today,
-  and a manager approves instead of an admin. From then on it is theirs and no manager can
-  edit it. Being on a trip with an account means editing it (D-199), so approval alone
-  opens only trips owned by the household's accounts. On any other trip they stay a name
-  until that trip's owner confirms.
-  - **The managers are told, and no admin is.** The request isn't on the Users page, and no
-    admin page or command links an account to someone in a household. A request for anyone
-    else goes to an admin, as before. The person asking sees the same page either way.
-  - **Whom a name means.** Names are unique per owner only. Someone already in a household
-    means the person in it; anyone else, the oldest traveller by that name. So a child with
-    a common name joins the household first.
+  - **Names are unique within the household** while they are in it, not per owner as
+    elsewhere (D-265): refusing a name because another manager uses it for someone of their
+    own would tell which names those are. When they leave and their owner has someone by that
+    name, the one arriving becomes "Name (2)". A household can have 20 people without a login.
+- **A child gets a login.** They sign up, type their name and the username of a manager who
+  plans their trips, and a manager approves instead of an admin. From then on it is theirs
+  and no manager can edit it. Being on a trip with an account means editing it (D-199), so
+  approval alone opens only trips owned by the household's accounts. On any other trip they
+  stay a name until that trip's owner confirms.
+  - **A name alone never reaches a household.** The optional field is "Someone in a household
+    plans my trips: their username", when signing up (open registration or a first SSO
+    sign-in) and on Account later. The name is matched only among that manager's household.
+    Without the field, a household's people are never matched and the name counts as free, so
+    nobody learns that there is such a person. An account that already joined the household
+    by invitation can claim someone in it without the field.
+  - **Right or wrong looks the same.** The page, the next visit and the account's log are
+    the same for a right name, a wrong one, a username nobody has, and one who manages no
+    household. Any email goes out after the answer. A manager's "not them" isn't told
+    either: it goes on waiting until they cancel. The limit is 10
+    tries in 15 minutes per account and per address (`TX_LOGIN_RATE_LIMIT`).
+  - **The managers are told, and no admin is.** A household's managers get one email per
+    account, however often it asks and by whatever names. The request isn't on the Users
+    page. No admin page or command lists, renames, deletes or links an account to someone in a
+    household, and by id they are as missing as a wrong one. A request for anyone else goes to
+    an admin, as before.
+  - **A request is for one household** (`users.requested_household_id`). When the person is
+    handed back or the household closes, nobody is asked any more; it never passes to an
+    admin. A request an admin was asked doesn't pass to a household with someone brought in.
   - **Approving doesn't add the account to the household.** That takes an invitation and
     their own yes.
+  - **What the managers entered stays**, and is the child's own from then on (D-289,
+    `profile_user_id`). It stops counting on every trip until they say yes. On a trip that
+    waits they can't answer yet: they are asked once let in.
   - **Waiting for a trip's owner** is `trip_travelers.awaiting_owner`. Until the owner
     agrees, the account is not on that trip for any rule, list, count or export, and
-    everyone else on it still sees a guest. Only whoever decides who sees the trip is
+    everyone else on it still sees a guest, as in every list of people to put on that
+    owner's trips. Only whoever decides who sees the trip is
     asked, and is shown the username. If someone who knows the person only as that name
     adds them to a trip of their own meanwhile, or a booking names them, that trip waits too. An ownerless trip waits for an admin.
+  - **Taking them off doesn't answer for the owner.** Someone who waits on any trip of an
+    owner, or did when taken off one or when it was deleted, waits on every trip of that
+    owner's they are added to, until let in there. `roster_waits` keeps it, and trips that
+    pass to a new owner take it along.
 - **Bringing someone in.** A manager can add a new person, or a traveller without a login
   that they own (D-265). Never someone else's traveller, and never one with an account.
 
@@ -272,7 +302,8 @@ settles it per region before opening one.
 | `household_invites` | `household_id`, `created_by` (one row per manager who asked), `typed` (or `code_hash` for a link), `user_id` (the account it matched), `answer`, `cancelled_at`, `created_at`, `expires_at` |
 | `traveler_identities` | adds `household_id`: a person without a login who belongs to one. NULL once an account is linked |
 | `trip_travelers` | adds `awaiting_owner`: a child's new account waits for this trip's owner (§6) |
-| `users` | adds `share_with_household`, off by default |
+| `roster_waits` | `owner_id`, `traveler_id`: they waited on a trip of this owner's when taken off it (§6) |
+| `users` | adds `requested_household_id`: the household this account asks to be linked in (§6). `share_with_household`, off by default |
 | `trip_members` | adds `via_household`: shares to remove when someone leaves |
 
 - **Scope:** new predicates in `app/scope.py`: `household_of`, `is_household_manager`,

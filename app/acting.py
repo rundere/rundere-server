@@ -28,12 +28,22 @@ from app import households, scope
 from app.models import TravelerIdentity, User
 
 
+class CantAct(HTTPException):
+    """A profile page saved for someone this person may not act for, or not any
+    more: a page left open while they stepped down, or while the person got a
+    login. app/main.py answers with a page that says nothing was saved. The same
+    for anyone else's id and for one that doesn't exist."""
+    def __init__(self):
+        super().__init__(status_code=404, detail="not found")
+
+
 @dataclass
 class Acting:
     traveler: TravelerIdentity | None      # whose profile the page shows
     for_id: int | None = None              # set when acting for someone else
     choices: list[dict] = field(default_factory=list)   # the selector's options
     owner_mode: bool = False               # auth off: the deployment owner's
+    refused: bool = False                  # `for` named someone they can't act for
 
     @property
     def qs(self) -> str:
@@ -93,7 +103,7 @@ def acting_for(session: Session, request, *, write: bool = False) -> Acting:
     for_id = int(want) if want.isascii() and want.isdigit() and len(want) < 10 else None
     if write and want and for_id != user.traveler_id:
         if for_id is None or hold(session, user, for_id) is None:
-            raise HTTPException(status_code=404, detail="not found")
+            raise CantAct
     own = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
     choices = eligible_travelers(session, user)
     chosen = next((t for t in choices if t.id == for_id), None) if for_id is not None else None
@@ -103,4 +113,5 @@ def acting_for(session: Session, request, *, write: bool = False) -> Acting:
              "selected": (t.id == chosen.id) if is_other else (own is not None and t.id == own.id)}
             for t in choices]
     return Acting(traveler=chosen if is_other else own,
-                  for_id=chosen.id if is_other else None, choices=opts)
+                  for_id=chosen.id if is_other else None, choices=opts,
+                  refused=bool(want) and chosen is None and for_id != user.traveler_id)

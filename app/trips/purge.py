@@ -30,6 +30,7 @@ def purge_trip(session: Session, trip) -> None:
     from app import documents, expenses as expenses_svc
     expenses_svc.purge_trip(session, tid)
     documents.purge_trip(session, tid)          # its files go at once (D-196)
+    who.trip_going(session, tid)
     who.clear_activities(session, [a.id for a in session.query(TripActivity.id)
                                    .filter(TripActivity.trip_id == tid).all()])
     for model in (TripActivity, TripTraveler, TripMember, TripShareRequest,
