@@ -288,6 +288,8 @@ def run(session_factory, *, today: date | None = None, dry_run: bool = False,
             # SPEC-13 §2.5: stray `.part` files and long-dead build rows.
             archive_jobs.sweep_stray_parts(dry_run=dry_run)
             archive_jobs.purge_old_rows(session, dry_run=dry_run)
+        from app import import_store
+        import_store.sweep(dry_run=dry_run)         # uploads nobody confirmed (§7.7)
     except Exception:
         log.exception("retention: the archive step failed; retried tomorrow")
     if not dry_run:

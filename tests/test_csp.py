@@ -119,3 +119,47 @@ def test_htmx_never_runs_scripts_in_swapped_content():
     for base in ("review/templates/base.html", "trips/templates/base.html"):
         text = (APP / base).read_text(encoding="utf-8")
         assert '"allowScriptTags":false' in text and '"allowEval":false' in text, base
+
+
+# Text must stay text, wherever it was typed (SPEC-13 §7.7). The CSP is the
+# second line of defence, not the first.
+SCRIPTS = sorted(p for p in APP.rglob("static/**/*.js")
+                 if "vendor" not in p.parts and p.name != "htmx.min.js")
+_READS_HTML = re.compile(
+    r"\.(?:inner|outer)HTML\b|insertAdjacentHTML|createContextualFragment|DOMParser|srcdoc"
+    r"|document\.write|bindTooltip|bindPopup|set(?:Tooltip|Popup)?Content\b|openTooltip\("
+    r"|openPopup\(|\bL\.(?:popup|tooltip)\(|\bhtml\s*:|\battribution\s*:")
+# Every use there is. Clearing an element, DOM nodes, a number, escaped text.
+_SAFE_USE = re.compile(
+    r"\.innerHTML = \"\";"
+    r"|\.bindTooltip\(document\.createTextNode\(p\.label\), "
+    r"|\.bindPopup\(function \(\) \{ return popup\(f\); \}\)"
+    r"|html: '<div class=\"pl-cluster ' \+ size \+ '\"><span>' \+ count \+ '</span></div>'"
+    r"|attribution: escapeHtml\("
+    r"|attribution: \(el\.dataset\.attribution \|\| ''\)\.replace\(/\[&<>\"'\]/g, ")
+
+
+def _html_from_strings(text: str) -> list[str]:
+    lines = [ln.split(" // ")[0] for ln in text.splitlines() if not ln.lstrip().startswith("//")]
+    return [ln.strip() for ln in lines if _READS_HTML.search(_SAFE_USE.sub("", ln))]
+
+
+def test_the_html_check_sees_what_it_should():
+    assert len(SCRIPTS) > 5
+    for bad in ("m.bindTooltip(p.label, {})", "a.innerHTML = f.title;", 'x.innerHTML = "" + name;',
+                "L.divIcon({ html: name })", "m.bindPopup('<b>' + f.title)"):
+        assert _html_from_strings(bad), bad
+
+
+@pytest.mark.parametrize("path", SCRIPTS, ids=_rel)
+def test_no_script_builds_html_from_a_string(path):
+    assert _html_from_strings(path.read_text(encoding="utf-8")) == [], (
+        "use textContent or a DOM node; if it is safe, add it to _SAFE_USE and say why")
+
+
+def test_templates_escape_everything_but_our_own_markup():
+    found = {m for p in TEMPLATES for m in re.findall(
+        r"[\w.]+\s*\|\s*safe\b|\{%-?\s*autoescape[^%]*%\}|Markup\(",
+        _without_comments(p.read_text(encoding="utf-8")))}
+    # htmx attributes written in the template itself, and the bookmarklet's own link.
+    assert found == {"post|safe", "bookmarklet|safe"}

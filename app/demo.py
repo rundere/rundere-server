@@ -47,7 +47,9 @@ _CLOSED_PREFIX = ("/oauth/", "/oidc/", "/.well-known/oauth", "/ingest", "/reset/
                   # D-241: no export on a demo server, nor the confirmation it needs.
                   "/account/export", "/account/confirm",
                   # D-242: nor account deletion.
-                  "/account/delete")
+                  "/account/delete",
+                  # D-276: nor importing a trip file (making one is refused as a write).
+                  "/trips/import")
 _READ_METHODS = ("GET", "HEAD", "OPTIONS")
 
 

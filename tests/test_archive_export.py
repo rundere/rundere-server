@@ -166,13 +166,18 @@ if DEPS:
         names = {p.name for p in SCHEMAS.glob("*.schema.json")}
         assert names == {f"{n}.schema.json" for n in (
             "manifest", "account", "traveller", "discovery", "packing", "trip", "places",
-            "journal", "documents")}
+            "journal", "documents", "trip-manifest", "trip-file")}
+
+        VALUES = "trip-file.schema.json/properties/timeline/items/properties/values"
 
         def walk(node, path):
             if isinstance(node, dict):
                 if "properties" in node:
                     assert node.get("additionalProperties") is False, path
-                    assert set(node["required"]) == set(node["properties"]), path
+                    if path == VALUES:       # each type fills in only its own fields
+                        assert "required" not in node
+                    else:
+                        assert set(node["required"]) == set(node["properties"]), path
                 for k, v in node.items():
                     walk(v, f"{path}/{k}")
             elif isinstance(node, list):

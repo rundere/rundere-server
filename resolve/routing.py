@@ -42,7 +42,10 @@ def is_maps_link(url: str | None) -> bool:
     u = (url or "").strip().lower()
     if not u.startswith("http"):
         return False
-    host = (urlsplit(u).hostname or "")
+    try:
+        host = urlsplit(u).hostname or ""
+    except ValueError:                   # "https://[x": not a link to anything
+        return False
     return (("google." in host and "/maps" in u) or host in {"maps.app.goo.gl", "g.co"}
             or ("goo.gl" in host and "/maps" in u)
             or host in {"maps.apple.com", "maps.apple"})

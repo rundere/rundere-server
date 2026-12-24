@@ -102,7 +102,7 @@
              top: parseInt(b.getAttribute("data-top"), 10) || 0,
              len: parseInt(b.getAttribute("data-len"), 10) || 60, step: step,
              time: b.querySelector(".yn-dv-time"), was: null, at: null };
-    drag.was = drag.time ? drag.time.innerHTML : "";
+    drag.was = drag.time ? Array.from(drag.time.childNodes) : [];
     drag.at = drag.top;
     b.classList.add("is-dragging");
     view().classList.add("is-dragging");
@@ -153,7 +153,7 @@
     if (v) v.classList.remove("is-dragging");
     if (!commit || d.at === d.top || !window.htmx) {
       d.block.style.setProperty("--top", d.top);          // put it back
-      if (d.time) d.time.innerHTML = d.was;
+      if (d.time) d.time.replaceChildren.apply(d.time, d.was);
       return;
     }
     htmx.ajax("POST", "/trips/" + v.getAttribute("data-trip") + "/activity/" +
