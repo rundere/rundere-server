@@ -316,8 +316,9 @@ def test_who_is_missing_is_said_even_when_nobody_who_counts_has_a_profile(w):
     # All counted and nothing saved, by Cam or by a guest known only by name. It
     # says so in general and names nobody: not even that Cam has nothing.
     with SessionLocal() as s:
-        name = who.quick_add_guest(s, trip, f"Pc extra {w.tag}").display_name
+        extra = who.quick_add_guest(s, trip, f"Pc extra {w.tag}")
         s.commit()
+        name, w.tid["extra"] = extra.display_name, extra.id     # cleaned up with the rest
     prefs = w.snapshot("cam", trip)["trip_preferences"]
     assert prefs["not_included"] == [] and prefs["food"]["allergies"] == []
     assert "ask everyone" in prefs["how_to_apply"]
