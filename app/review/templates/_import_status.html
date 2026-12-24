@@ -42,7 +42,7 @@
       exported, so {{ 'it isn’t' if run.counts.not_read == 1 else 'they aren’t' }} in the archive.</li>{% endif %}
     {% if run.counts.shared %}<li>Trips others shared with you aren't recreated. Their owner has to add you here. What you
       added to them stays in the archive:
-      {% for t in run.counts.shared %}{{ t.name }} ({{ t.items }} items, {{ t.expenses }} expenses, {{ t.comments }} comments){% if not loop.last %}; {% endif %}{% endfor %}.</li>{% endif %}
+      {% for t in run.counts.shared %}{{ t.name }} (items: {{ t["items"] }}, expenses: {{ t.expenses }}, comments: {{ t.comments }}){% if not loop.last %}; {% endif %}{% endfor %}.</li>{% endif %}
   </ul>
   {% endif %}
   {% if run.failed and run.can_go_on %}
@@ -68,8 +68,8 @@
     <li><b>AirTrail and AdventureLog:</b> <a href="/settings/integrations">connect them again</a>. Nothing was sent to them.</li>
     <li><b>API tokens and the Claude connector:</b> make new ones on <a href="/account">your account page</a> and connect Claude to this server's address.</li>
     <li><b>The apps:</b> sign out, then sign in with this server's address.</li>
-    <li><b>The people you travel with:</b> share your trips again. When one of them gets an account here, they ask
-      under Account › Traveller to be connected to their name, and you or an admin agree.</li>
+    <li><b>The people you travel with:</b> share your trips again. When one of them gets an account here, they give
+      their name as it is on your trips and ask to be that person. An admin agrees, or you if they are in your household.</li>
     <li><b>Preferences:</b> nobody's agreement to share theirs came along. Each person is asked again.</li>
     <li><b>The old account:</b> once the counts are right, delete it there. Importing never does that.</li>
   </ol>

@@ -895,6 +895,7 @@ if DEPS:
         c = _web(ada)
         _import(ada, sent["zip"], c)
         page = c.get("/account/import").text
+        assert "Ines&#39;s birthday (items: 0, expenses: 1, comments: 0)" in page
         for words in ("Your import is done", "What to do next", "/settings/integrations",
                       "/capture/setup", "/inbox", "delete it there"):
             assert words in page, words

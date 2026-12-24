@@ -22,8 +22,7 @@ This spec has three parts, in the order the work depends on them:
    model (§4).
 
 5.0 ships the export and the format. Import, and an admin export of the whole
-server, are left for 5.x (owner, 2026-11-13). **§7 proposes import and the trip file
-(2026-12-22; agreed by merging, not built).**
+server, are left for 5.x (owner, 2026-11-13). §7 adds import and the trip file, built for 5.3.
 
 ## 1. The table-ownership map
 
@@ -177,7 +176,7 @@ touched a row.
 | Where | Holds | On deletion |
 |---|---|---|
 | `<TX_DOCUMENTS_DIR>/<user id>/` | The person's files | Folder removed |
-| The export folder (§2.5), `<user id>/` | Their archive, for up to 7 days, and a file they uploaded to import, for up to an hour of use (§7.7) | Folder removed |
+| The export folder (§2.5), `<user id>/` | Their archive, for up to 7 days, a file they uploaded to import, for up to an hour of use, and the summary of their last import, for up to 30 days (§7.7) | Folder removed |
 | The hoster's mailbox, `Rundere/Captured` | Emails the person forwarded | Moved to Trash, found by Message-ID as the retention job does (D-196). Never expunged |
 | The hoster's mailbox, `Rundere/Dropped` | Mail that matched nobody | Left to its 30-day rule |
 | The map tile cache | Public map tiles | Untouched: nothing personal |
@@ -876,9 +875,9 @@ Migrations: 8b added `archive_exports` (0054); 9b added the deletion record
 
 ## 7. Import, moving and the trip file (proposed)
 
-Status: **proposed 2026-12-22, YONDER-274; agreed by merging.** The trip file (§7.6) and the checks
-on an uploaded file (§7.7) are built; importing an account (§7.3 to §7.5) is not. Release **5.3**,
-with linked trips and households (owner, 2026-12-23).
+Status: **proposed 2026-12-22, YONDER-274; agreed by merging.** Built for release **5.3**, with
+linked trips and households (owner, 2026-12-23): the trip file (§7.6) and importing an account
+(§7.3 to §7.5).
 
 ### 7.1 Decisions
 
@@ -914,7 +913,9 @@ what each holds.
 | Trips shared with them | Not trips. Their own additions are listed in the summary, and kept in the archive |
 | Travellers on a trip | "Me" is the importer. Each other name becomes a person without a login, or an existing one of theirs with the same name if they choose that in the preview |
 | Costs entered or paid by someone else | Kept, with that person as the payer. The importer is recorded as having entered them |
-| Journal, places and lists, packing profile and inventory, Discovery profile, homes | Theirs. Where the account already has a value, the preview asks: keep mine, or use the archive's |
+| Journal, places and lists, packing inventory, templates and bags | Theirs. A place they have saved already stays as it is |
+| Homes, traveller details, Discovery and packing preferences | Theirs. Where the account already has a value, the preview asks: keep mine, or use the archive's. Keeping theirs is the default. Their name is never changed |
+| Their answer about sharing preferences on a trip (D-289) | A no stays a no. A yes isn't brought over, theirs or anyone's: they are asked again here |
 | Documents | Stored after the type check and the virus scan every upload gets. With no scanner configured they are skipped and listed |
 | Captures waiting in review | Back in review |
 | Account settings, log, admin flag, support access | Theme and scenery only. Never a right |
@@ -922,6 +923,24 @@ what each holds.
 Nothing is sent to AirTrail or AdventureLog (D-146), and importing starts no AI. An imported address
 may later reach the prompt of the theme picker (D-259), like any address the person typed. That is
 accepted: whatever the text says, the only answer taken is the id of an installed theme.
+
+How it is built (`app/archive_import.py`; what a file becomes is in `app/archive_rows.py`):
+
+- **Me.** The importer needs a traveller first, or the archive's "me" would be nobody. If the
+  archive's name for "me" isn't theirs, the preview says so.
+- **People.** Someone in `people.json` becomes a person of theirs with homes, details and
+  preferences. A name that is only on a trip becomes a name (D-100). A person of theirs with the same
+  name is used only when they tick it, and then only what is empty is filled in. Someone in a household
+  is changed only by its manager, and the preview offers a manager to bring a person into theirs.
+  Nobody with a login is offered or matched (D-199).
+- **A capture** waits in review with the reason "came with your archive". It is never approved or
+  pending, because the resolver would look it up elsewhere. Its original isn't in an archive (§2.4).
+- **Files** keep the day they were first uploaded, which their keeping time counts from. A file already
+  deleted before the export is only a name in the archive, and isn't brought over. Each is looked for
+  among the importer's own files only, so nobody learns that someone else has the same one.
+- **Costs** are written as they are in the file. Nothing is rounded or converted again.
+- **What an older or newer server had** and this one doesn't (an activity type, a field, a theme) is
+  left out and counted.
 
 ### 7.4 The rules
 
@@ -942,6 +961,21 @@ accepted: whatever the text says, the only answer taken is the id of an installe
 - **It undoes nothing.** To reverse an import, delete the trips it made. The summary page
   lists them.
 
+How it is built:
+
+- **A row they have is never changed.** It is found through `origins`, or by its own id when that is a
+  random uuid and the row is theirs. That holds for the archive of this very account, and for one from
+  before 5.3. People have no id in an archive, so a name that is unique in it stands for one.
+- **"Deleted here"** is what the preview says of a trip when `origins` knows it and it is gone, or when
+  the file says it is from this server and it isn't theirs. The second is also what someone else's
+  archive gets, and an id that belongs to another person here gets the same answer as one nobody has.
+- **`server_id` and ids are claims.** They choose what is skipped, never which row is written to.
+- **Left out for now, attached later.** When a trip comes in a later import, the journal entries,
+  files and captures that came before it get their link to it, if that is still empty.
+- **One hop.** An archive made here from imported trips and loaded back into the server they first came
+  from is a new archive there, and its trips come in a second time. The preview lists them before
+  anything is added.
+
 ### 7.5 Moving, in either direction
 
 1. Finish or keep the captures in review.
@@ -955,6 +989,10 @@ accepted: whatever the text says, the only answer taken is the id of an installe
 person arrives, the owner connects their name on the imported trips to the new account,
 with that person's agreement (D-250). Until then linked trips (SPEC-14) keep both servers
 on the same plans.
+
+As built, connecting a name is what it always was, with no second way: the person asks under Account
+to be that name, and an admin agrees (D-250), or the household's manager for someone in one (SPEC-16
+§6). An imported person is like any other here. The import's summary and `docs/howto.md` say so.
 
 **Server to server without a file** can come later with the same format. The file stays,
 because it works when one server is gone.
@@ -1017,7 +1055,8 @@ An imported file is hostile until proven otherwise:
 
 How it is built (`app/archive_read.py`, shared by both imports):
 
-- **The upload** has its own limit, `TX_IMPORT_MAX_MB` (100). A trip file may also unpack to 17 MB,
+- **The upload** has its own limit, `TX_IMPORT_MAX_MB` (100). An admin raises it for an account with
+  many files, and what an archive may unpack to follows it. A trip file may also unpack to 17 MB,
   hold 300,000 JSON values, 200 people and 2,000 items with 15,000 filled-in fields, 8,000 pins and
   1,000,000 characters between them. That is far past what anyone enters for one trip, so a trip
   someone made always fits. The compression ratio is of the entries that are read. A road line has
@@ -1052,6 +1091,26 @@ How it is built (`app/archive_read.py`, shared by both imports):
   be used for an hour. It is deleted on confirming or cancelling, and an expired one by the next
   upload to the server or the daily job.
 
+And for an account (`app/import_jobs.py`, `app/import_routes.py`):
+
+- **The limits** are about ten times a large account: 3,000 trips, 100,000 items on all of them,
+  2,000 people, 256 MB of JSON, 32 MB and 1,000,000 values in one file, and per trip what a trip file
+  may have. One JSON file is in memory at a time. Measured with 300 trips, 9,900 items, 3,300
+  expenses, 18,000 packing lines, 3,000 places and 3,000 journal entries: checking takes 4 seconds,
+  importing 12 on SQLite and 25 on Postgres, with under 40 MB more memory, and the longest
+  transaction 0.2 seconds. The worst file the limits let through takes about 6 seconds to check. One
+  archive is checked at a time on a server, and another waits half a minute, then is told to try again.
+- **Every value is held to its column** before anything is written, also on SQLite, which wouldn't mind.
+  What isn't in the schemas, such as a packing plan's notes or saved preferences, is held to the
+  shape the app itself stores. A trip with a value that can't be right is named in the preview and stays
+  out. The rest comes over.
+- **In the background**, one at a time per person and one on a server. How far it is, what was chosen
+  and the summary are in `import-run.json` beside the person's archives, for the server's user only. It
+  goes with the account, when they say they are done, with the next import, or after 30 days.
+- **Stopped half-way** by a restart: what came over is there, and "Carry on" does the rest, for an
+  hour. After that the same archive can be chosen again. An account being deleted gets nothing more.
+- **The virus scan** happens with no database lock held.
+
 ### 7.8 Tests the build must have
 
 - Export from one server, import to a second, export again, and compare: only ids and
@@ -1082,5 +1141,5 @@ database backup does that job for the same version, and it needs its own decisio
   by the table-ownership registry, serves self-service, admins and the
   command line. The last admin and the demo server are guarded. The apps link
   to the web page. (built in wave 9b; §3 amended 2026-11-14)
-- **D-275 — Import an archive.** Proposed 2026-12-22, §7.1. Not built.
+- **D-275 — Import an archive.** Proposed 2026-12-22, §7.1. Built for 5.3.
 - **D-276 — The trip file.** Proposed 2026-12-22, §7.6. Built for 5.3.

@@ -155,6 +155,43 @@ your password, then shows what is in the file before adding anything. Say which
 name is you, if any. The others are added to your people without a login. The
 trip is yours from then on, and importing the same file again adds nothing.
 
+### Move your account to another server
+
+This works in either direction: from home to a hosted server, back again, or between two
+servers of your own. Nothing is deleted on the old one.
+
+1. **On the old server,** finish what waits in your Inbox if you can. Captures that still wait come
+   along, but the original email or page doesn't.
+2. **Account → Export my data.** Build the archive and download it. Keep it private: it has no password.
+3. **On the new server,** sign in, set up your traveller, and open **Account → Import my data**. Run·dere
+   asks for your password, then shows what is in the archive before adding anything.
+   - Untick the trips you don't want.
+   - Tick the people who are already among yours. Otherwise a second person is added.
+   - Where both servers have something about you, such as your homes, choose which to keep.
+4. **Compare the counts** the import ends with. It says what was left out and why.
+5. **Set up again** what an archive never holds. The summary lists it: your password or sign-in, the
+   forwarding address and capture keys, AirTrail and AdventureLog, API tokens, the Claude connector,
+   the apps, and the people you share trips with.
+6. **Delete the old account** when you're sure.
+
+Good to know:
+
+- Importing the same archive again adds nothing, and doesn't undo your changes. What you deleted
+  stays deleted unless you tick it. If you took new trips on the old server meanwhile, export again and
+  import that: only what is new is added.
+- Trips others shared with you aren't recreated. Their owner has to move them, or add you here.
+- Files are skipped when the new server has no virus scanner (`TX_CLAMAV_URL`). Set one up and import
+  the archive again to get them.
+- If the archive is too large to upload, whoever runs the server can raise `TX_IMPORT_MAX_MB`, and the
+  limit of a reverse proxy in front of it.
+- Going back later? Export from the new server and import on the old one. Trips that first came from the
+  old server aren't recognised there and would be added a second time, so untick those you still have.
+
+**A family** moves one adult at a time, starting with whoever owns the shared trips. When the next
+person gets an account, they enter their name exactly as it is on those trips and ask to be that person.
+An admin agrees on the Users page, or a household manager for someone in their household. From then
+on they see those trips. Their own preferences count only when they say so themselves.
+
 ### Who's traveling
 
 Add companions from your saved Travellers, or quick-add a generic guest by
