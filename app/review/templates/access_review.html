@@ -14,6 +14,9 @@
     <p class="why">Everything that can open your trips besides you. Remove what you no longer want.</p>
     {% endif %}
     <form method="post" action="/account/access">
+      {# Enter in a tick box presses the first button: this one, which
+         only shows the page again, not somebody's Remove. #}
+      <button type="submit" hidden></button>
       <input type="hidden" name="next" value="{{ next }}">
       <input type="hidden" name="seen" value="{{ seen }}">
       {% for heading, kinds in [("People on this server", ("roster", "share", "request")),
@@ -26,7 +29,7 @@
       <div style="display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)">
         <div style="flex:1 1 220px;min-width:0;overflow-wrap:anywhere"><b>{{ r.title }}</b> {{ r.about }}
           <div class="why" style="margin:2px 0 0">{% if r.at %}Since {{ r.at.strftime("%-d %b %Y") }}{% else %}No date is kept for this{% endif %}{% if r.without %} · made without a second step{% endif %}{% if r.paused %} · <b>paused until you've looked</b>{% endif %}</div>
-          {% if r.kind == "token" and can_finish %}
+          {% if r.kind == "token" and due and can_finish %}
           <label style="display:flex;gap:8px;align-items:center;margin-top:6px;min-height:24px"><input type="checkbox" name="end" value="{{ r.key }}"{% if r.without %} checked{% endif %} style="width:auto"> Remove when I finish</label>
           {% endif %}</div>
         <button class="act" type="submit" name="remove" value="{{ r.key }}" aria-label="Remove {{ r.title }}, {{ r.about }}">Remove</button>

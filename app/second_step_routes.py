@@ -516,11 +516,13 @@ def access_submit(request: Request, next: str = Form(ACCOUNT), seen: str = Form(
         gone = access_review.remove(session, person, remove)
         return _access_page(request, session, person, next, passed=passed,
                             msg="Removed." if gone else "That was already gone.")
+    if not done:                                   # Enter in a tick box, say
+        return _access_page(request, session, person, next, passed=passed)
     if not second_step.proven_session(session, person, passed):
         # With only the password, a thief could wave through what they made themselves.
         return _access_page(request, session, person, next, passed=passed, status=403,
                             error="Sign in with your second step to do this.")
-    if done and not access_review.finish(session, person, shown=seen, end_tokens=end):
+    if not access_review.finish(session, person, shown=seen, end_tokens=end):
         return _access_page(request, session, person, next, passed=passed, status=409,
                             error="Something changed since you opened the page. Look again.")
     return RedirectResponse(_safe_next(next), status_code=303)

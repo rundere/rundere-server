@@ -2416,6 +2416,12 @@ def test_the_page_lists_and_removes_what_opens_their_trips(monkeypatch, mail):
     ana.post("/account/access", data={"remove": f"share:{member}"})
     ana.post("/account/access", data={"remove": f"roster:{trip}:{traveler}"})
     assert not _sees(bea, trip) and not _sees(cy, trip)
+    # Enter in a tick box presses the form's first button: it takes nothing away.
+    form = ana.get("/account/access").text.split('action="/account/access"')[1]
+    assert "name=" not in re.search(r"<button[^>]*>", form).group(0)
+    before = _access(ana)[1]
+    assert ana.post("/account/access", data={"seen": before}).status_code == 200
+    assert _access(ana)[1] == before and "/account/access" in ana.get("/").text
     # The list the person saw is no longer the list.
     r = ana.post("/account/access", data={"done": "1", "seen": seen, "end": f"token:{old}"})
     assert r.status_code == 409 and "Look again" in r.text
