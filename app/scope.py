@@ -42,7 +42,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, false, or_, select, true
+from sqlalchemy import and_, false, func, not_, or_, select, true
 
 from app.models import JournalEntry, TravelItem, Trip, TripMember, TripTraveler, User
 
@@ -377,11 +377,59 @@ def household_of(session, user):
             .filter(User.id == user.id, usable_account()).one_or_none())
 
 
+def acting_managers(session):
+    """The managers whose powers count now, for query(HouseholdMember). The one
+    place that decides it (SPEC-17 §3.2, D-287).
+
+    One made with only somebody's password waits once a second step stands between
+    that password and the household. When the person proves one, that is marked
+    ("paused"); while the server requires one, it goes by when they were made. They
+    stay a member and can do nothing a member can't, until it is confirmed
+    (`households.confirm_manager`)."""
+    from app import second_step
+    from app.models import HouseholdMember
+    made = func.coalesce(HouseholdMember.made_with, "")
+    acts = and_(HouseholdMember.role == "manager", made != "paused")
+    start = second_step.doubt_from(session)
+    return acts if start is None else and_(acts, or_(_certain(), HouseholdMember.manager_at < start))
+
+
+def sure_managers(session):
+    """Managers no stolen password can have made, for query(HouseholdMember). Only
+    they make another as sure, or a planted one would confirm the next."""
+    from app import second_step
+    from app.models import HouseholdMember
+    if second_step.required(session):
+        return acting_managers(session)
+    return and_(HouseholdMember.role == "manager", _certain(),
+                func.coalesce(HouseholdMember.made_with, "") != "paused")
+
+
+def _certain():
+    from app.models import HouseholdMember
+    return or_(func.coalesce(HouseholdMember.made_with, "") == "step",
+               func.coalesce(HouseholdMember.manager_by, "") == HouseholdMember.user_id)
+
+
+def in_doubt(session):
+    """People a manager brought into a household, or gave a login, with only a
+    password, when a second step stands in between now (as `acting_managers`): for
+    query(TravelerIdentity). True until the account it was done with says so."""
+    from app import second_step
+    from app.models import TravelerIdentity as T
+    marked = func.coalesce(T.brought_with, "").in_(("paused", "refused"))
+    start = second_step.doubt_from(session)
+    return marked if start is None else or_(marked, and_(
+        T.brought_with.is_(None), T.brought_at.isnot(None), T.brought_at >= start))
+
+
 def is_household_manager(session, user) -> bool:
-    """Do they manage their household? Never a server right, and never given by
-    one: an admin's answer is the same as anyone's."""
+    """Do they manage their household, today? Never a server right, and never
+    given by one: an admin's answer is the same as anyone's."""
+    from app.models import HouseholdMember
     me = household_of(session, user)
-    return me is not None and me.role == "manager"
+    return me is not None and session.query(HouseholdMember.user_id).filter(
+        HouseholdMember.user_id == me.user_id, acting_managers(session)).first() is not None
 
 
 def household_people(session, user) -> list[tuple[str, int | None]]:
@@ -402,6 +450,7 @@ def household_people(session, user) -> list[tuple[str, int | None]]:
 def managed_people(session, user):
     """The people without a login this person looks after (SPEC-16 §3), as a
     predicate for query(TravelerIdentity): those in the household they manage now.
+    One in doubt (`in_doubt`) is only for the manager who brought them (SPEC-17 §3.2).
     Never the `self` traveller, whose homes and preferences are also the server's
     defaults."""
     from app.models import TravelerIdentity
@@ -409,6 +458,8 @@ def managed_people(session, user):
         return false()
     return and_(TravelerIdentity.household_id == household_of(session, user).household_id,
                 TravelerIdentity.kind != "self", TravelerIdentity.generic.is_(False),
+                or_(not_(in_doubt(session)),
+                    func.coalesce(TravelerIdentity.brought_by, "") == user.id),
                 no_account())
 
 

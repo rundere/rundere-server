@@ -69,7 +69,7 @@ if DEPS:
         assert set(ownership.never_exported()) == {
             "refresh_tokens", "password_reset_tokens", "oauth_codes", "oauth_grants",
             "personal_api_tokens", "api_keys", "user_integrations", "inbox_addresses",
-            "trip_links", "linked_trips"}
+            "user_mfa", "mfa_recovery_codes", "trip_links", "linked_trips"}
 
     def test_the_archive_reads_nothing_from_a_never_table():
         """The exporter's imports are its reach: none of the "never" models."""

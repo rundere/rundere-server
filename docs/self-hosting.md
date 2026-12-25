@@ -68,6 +68,9 @@ the plain setting, and an unreadable one stops the server from starting.
 - **Single sign-on (optional):** any OIDC provider. Register
   `https://<your host>/oidc/callback` as the redirect URI. SSO can be forced on
   the public host (`TX_OIDC_FORCE_HOSTS`) while the LAN host stays password-only.
+  An account that has signed in with SSO can't use its old Run·dere password any more,
+  on any address. Keep a way in for when the provider is down: see
+  [configuration](configuration.md#single-sign-on-oidc-eg-authentik).
 - **Behind a proxy:** strip identity headers coming from outside (the example's
   `rundere-strip-ident` middleware). Nobody outside may assert who they are.
 - **Exposure:** only the reverse proxy should reach the app (`expose:`, not
@@ -80,6 +83,82 @@ the plain setting, and an unreadable one stops the server from starting.
   tunnel), have the inner one replace the header with the visitor's address it got from the
   outer one. Otherwise all visitors count as one address, and one of them can use up the
   limit for everyone.
+
+### A second step at sign-in
+
+Run·dere knows where people will be and when their homes are empty, so require a second
+step on any server the internet can reach. It is a code from an authenticator app.
+
+1. Set `TX_SECRETS_KEY` (the codes' keys are stored encrypted) and, if you can, email.
+2. Sign in as an admin and set up your own under **Account › Second step at sign-in**. Save
+   the ten recovery codes somewhere other than your phone.
+3. Under **Users › Sign-in security**, turn on **Require a second step**. A new server's
+   setup page offers this, ticked. `TX_MFA_REQUIRED=true` does it from outside the app.
+
+Turning it on signs out everyone who signed in without one, in browsers and apps, and
+disconnects connected assistants. API tokens go too, unless you untick that. Each person
+sets theirs up at their next sign-in, with a one-time link emailed to them, so that
+knowing someone's password isn't enough to get there first. If no email reaches a person,
+the Users page has a **Second-step setup link** to give them in person.
+
+**Before you turn it on,** look through the list on that page:
+
+- Setup links go to the addresses shown, and until someone has set theirs up, whoever can
+  read their email can do it for them. Address changes from before 5.3 weren't recorded.
+- Some accounts may need you: their address was changed, or their second step set up, with
+  only a password. Ask the person, then choose **This is them**, or clear the second step and
+  hand over a link.
+- Every other admin is listed, and the accounts made in the last 30 days. Check that you know each one.
+- Links to people on other servers that were made without a second step pause until their owner
+  has one and says, under **Account › Who can reach your trips**, that they stay. Everyone is shown
+  that page right after setting theirs up.
+- Managers of a household that another manager made without a second step can't manage it until that
+  person, or a manager who is sure, confirms them there or under **Settings › Household**. The same
+  goes for people without a login brought into a household, and for logins a manager approved.
+  Only what happened in the last 30 days waits.
+- Your own second step must show it's you: set it up with the link emailed to you. Without
+  email, run `python -m app.cli mfa-confirm <your username>` on the server first.
+- Accounts an admin created before having a second step also wait for **This is them**.
+- On a server that can't send email, ask everyone whose password an admin chose to change it
+  under Account first. Otherwise only the command line can give them a setup link, because
+  an admin who knows a password could use the link to sign in as them.
+
+**Upgrading to 5.3 without email (SMTP).** Nothing changes until you require a second step.
+After that, someone whose account was made before 5.3 may be unable to set theirs up from the
+Users page, because an admin may know their password. They can change it under Account before
+you turn it on. Otherwise use the command line on the server (in Docker, put
+`docker compose exec <service>` in front):
+
+| Command | What it does |
+|---|---|
+| `python -m app.cli mfa-link <username>` | Prints a one-time link to set up a second step. Give it to the person; it works with their password |
+| `python -m app.cli set-password <username>` | Sets a new first password. They choose their own at the next sign-in |
+| `python -m app.cli mfa-confirm <username>` | Says that the account's address and second step are theirs. It prints the address: check it |
+| `python -m app.cli mfa-clear <username>` | Removes a lost or doubtful second step, signs them out and prints a new link |
+| `python -m app.cli household-manager <username>` | Makes someone a manager of their household when nobody can manage it. Its people who wait are opened to its managers. For someone in no household, add `--with <a member's username>`. Ask the family first |
+| `python -m app.cli set-email <username> <email>` | Puts an address back |
+
+**Wrong codes:** after ten, a browser waits, longer each time. After 60 in 30 days (40 from
+browsers the person has used before), codes from there are refused until the 30 days end, and
+the person and all admins are emailed. Someone has that password, so change it: doing that
+with a code ends the pause. Resetting it with an emailed link does too, for new browsers and at most
+twice in 30 days. A recovery code always works.
+
+**Creating an account for someone:** they choose their own password at their first sign-in.
+
+**Single sign-on:** if your provider asks everyone for a second step but doesn't say so in
+its token, set `TX_OIDC_MFA_TRUSTED=true`. Otherwise Run·dere asks for its own code as well.
+
+**A lost phone:**
+
+- Use a recovery code instead of the app's code, then set up the new phone under Account.
+- No recovery codes left: an admin uses **Clear second step** on the Users page. The person
+  is signed out, and sets it up again with their password and an emailed link.
+- The only admin: on the server, run `python -m app.cli mfa-clear <username>`. It prints a
+  setup link where one is needed; you still need your password.
+- For someone no email reaches: `python -m app.cli mfa-link <username>` prints a setup link.
+- If you're told an admin has to confirm it's you, and you are the only admin:
+  `python -m app.cli mfa-confirm <username>`.
 
 ## 5. Optional services
 

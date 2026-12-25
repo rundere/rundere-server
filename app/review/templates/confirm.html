@@ -6,11 +6,22 @@
   <p class="sub">You're signed in as <b>{{ u.username }}</b>. This step asks you to confirm
     that again, and lasts {{ minutes }} minutes.</p>
   {% if error %}<div class="err">{{ error }}</div>{% endif %}
-  {% if how == "password" %}
+  {% macro code_field() %}{% if own_step %}
+    <label for="code">Code from your authenticator app</label>
+    <input id="code" name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="40" required>
+  {% endif %}{% endmacro %}
+  {% if only_code %}
+  <form method="post" action="/account/confirm">
+    <input type="hidden" name="next" value="{{ next }}">
+    {{ code_field() }}
+    <button type="submit">Confirm</button>
+  </form>
+  {% elif how == "password" %}
   <form method="post" action="/account/confirm">
     <input type="hidden" name="next" value="{{ next }}">
     <label for="password">Your password</label>
     <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
+    {{ code_field() }}
     <button type="submit">Confirm</button>
   </form>
   {% elif how == "sso" %}
@@ -31,6 +42,7 @@
     <input type="hidden" name="next" value="{{ next }}">
     <label for="username">Your username</label>
     <input id="username" name="username" autocomplete="off" autofocus required>
+    {{ code_field() }}
     <button type="submit">Confirm</button>
   </form>
   {% endif %}

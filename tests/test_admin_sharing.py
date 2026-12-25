@@ -21,7 +21,7 @@ except ImportError:
     DEPS = False
 
 if DEPS:
-    from app import authn
+    from app import authn, second_step
     from app.config import settings
     from app.db import SessionLocal, engine
     from app.main import app
@@ -213,7 +213,9 @@ if DEPS:
                 assert authn.verify_password("pw", sis.password_hash)
                 assert sis.email == "sis@example.com"
             # a reset link is emailed to HER and never shown to the admin
-            r = client.post(f"/users/{ids['sis']}/reset-link", headers=h,
+            with SessionLocal() as s:                      # what the Users page showed (D-287)
+                seen = second_step.seen(s, s.get(User, ids["sis"]))
+            r = client.post(f"/users/{ids['sis']}/reset-link", headers=h, data={"seen": seen},
                             follow_redirects=False)
             assert "link=" not in r.headers["location"] and "emailed" in r.headers["location"]
             assert sent and sent[-1][0] == "sis@example.com" and "/reset/" in sent[-1][2]

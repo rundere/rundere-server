@@ -1084,7 +1084,8 @@ def test_nothing_to_press_in_an_invitation_but_the_link(w, monkeypatch, name):
     w.change(m.Trip, w.trip, name=name)
     w.change(m.TravelerIdentity, w.people["ana"], display_name=name[:128])
     url = w.invite(email="ben@example.test").json()["url"]
-    ((_, subject, body),) = sent
+    (_, own, about), (_, subject, body) = sent              # Ana is told too (D-287)
+    assert own == "Your trip was shared with another server" and "one of your trips" in about
     assert subject == "You're invited to a trip on Run·dere"
     assert body.startswith("Someone invites you to a trip.\n") and url in body
 
@@ -1121,13 +1122,14 @@ def test_an_invitation_by_email(w, monkeypatch):
     for bad in ("ben", "a@b.test, c@d.test", "a@b.test\nBcc: c@d.test"):
         assert w.invite(email=bad).status_code == 422
     r = w.invite(email="ben@example.test").json()
-    ((to, subject, body),) = sent
+    ((to, subject, body),) = [m for m in sent if m[0] == "ben@example.test"]   # Ana is told too
     assert r["emailed"] is True and to == "ben@example.test"
     assert r["url"] in body and f"Ana {w.tag}" in body and f"Links {w.tag}" in body
     assert w.names["ana"] not in subject + body
     for _ in range(trip_links.email_limiter.limit):
         last = w.invite(email="ben@example.test")
-    assert last.status_code == 422 and len(sent) == trip_links.email_limiter.limit
+    assert last.status_code == 422
+    assert len([m for m in sent if m[0] == "ben@example.test"]) == trip_links.email_limiter.limit
 
 
 def test_a_refused_email_does_not_log_the_code(w, monkeypatch, caplog):

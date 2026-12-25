@@ -14,7 +14,7 @@ removes its credentials and files, but nothing deletes an account.
 
 This spec has three parts, in the order the work depends on them:
 
-1. **The table-ownership map** (§1): what each of the 68 tables holds, how a
+1. **The table-ownership map** (§1): what each of the 70 tables holds, how a
    row is tied to a person, and what export and deletion do with it.
 2. **D-241, the Run·dere archive** (§2): a versioned export of a person's own
    data.
@@ -53,7 +53,7 @@ server, are left for 5.x (owner, 2026-11-13). §7 adds import and the trip file,
 The "Export" and "On deletion" columns are summaries. §2.4 and §3.5 are the
 rules.
 
-### 1.2 Account and sign-in (18 tables)
+### 1.2 Account and sign-in (20 tables)
 
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
@@ -63,6 +63,8 @@ rules.
 | `oauth_codes` | Hashes of one-time sign-in codes | `user_id` | Never | Deleted |
 | `oauth_grants` | A person's consent to a connected app | `user_id` | Never | Deleted |
 | `personal_api_tokens` | Hashes of `ypat_…` tokens | `user_id` | Never | Deleted |
+| `user_mfa` | The key for a person's second step at sign-in, encrypted (SPEC-17) | `user_id` | Never | Deleted, ciphertext included |
+| `mfa_recovery_codes` | Hashes of recovery codes for a lost phone | `user_id` | Never | Deleted |
 | `api_keys` | Hashes of ingest keys | `user_id` (nullable) | Never | Deleted. A key that a batch of another owner still points at is revoked and unlinked instead |
 | `user_integrations` | AirTrail and AdventureLog connections, with the encrypted credential | `user_id` | Never, nothing from this table (D-151) | Deleted, ciphertext included (D-151) |
 | `inbox_addresses` | The person's email-forward token | `user_id` (primary key) | Never: the token is a capability | Deleted |
@@ -71,7 +73,7 @@ rules.
 | `archive_exports` | One row per build of the person's archive (§2.5). The zip is at `<TX_EXPORT_DIR>/<user_id>/<id>.zip` | `user_id`, and the folder | No: bookkeeping for the archive itself | Deleted, with the person's export folder |
 | `origins` | Which row of another server a local row came from (SPEC-14 §6.1) | `user_id` | The person's own imports, as `origins` on the rows they made (§2.2). Never a linked copy's | Deleted |
 | `households` | A household: its name (SPEC-16, D-280) | Through `household_members` | The name of the person's own household | Stays for the others. Closed when nobody is left who can manage it (SPEC-16 §6) |
-| `household_members` | Which household an account is in, and its role | `user_id` (primary key) | Their own role, never who else is in it | Deleted. If they were the last manager, the longest-standing member becomes one |
+| `household_members` | Which household an account is in, and its role | `user_id` (primary key); `manager_by`: who made them a manager (SPEC-17 §3.2) | Their own role, never who else is in it | Deleted, and cleared where they made a manager. If they were the last manager, the longest-standing member becomes one |
 | `household_invites` | Invitations, waiting up to 7 days | `created_by`, `user_id` (the account it matched) | No | The ones they sent are cancelled and pass to another manager of that household without the text typed, so a "no" still counts, or are deleted when it has none. One sent to them loses its `user_id` but stays until it expires, as `trip_share_requests` do |
 | `account_deletions` | A request to delete an account: who asked, the due date, the per-trip choices (§3.3) | `user_id` (whose account), `requested_by` (who asked) | No. The person sees it on the locked page and in their account log | Kept without the person: `user_id` and the choices cleared, so the mailbox step can be retried (§3.5). In other people's records, an admin who asked or an heir who was named is cleared |
 | `linked_trips` | Trips on other servers this person joined (SPEC-14 §6.1): the host's address, the encrypted credential, how refreshing goes | `user_id` | Never. The copy of the trip isn't exported either: it is the host's | Deleted with the copy, the people who came with it and their `origins`. The host is told once afterwards; one that can't be reached doesn't hold it up |
@@ -80,7 +82,7 @@ rules.
 
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
-| `traveler_identities` | A person on trips: name, aliases, nationality, base currency, time zone | `users.traveler_id` points at it; `owner_id` made it (D-265); `household_id` when a household's managers look after them (SPEC-16); `profile_user_id`, `details_user_id`, `homes_user_id`, `packing_user_id`: the account whose own discovery profile, travel details, homes and packing profile it holds (D-294) | The person's own row, and the people without a login they made or manage, in `people.json`. Companions appear in trip files as names only | Kept as a guest name when a surviving trip still lists it, with every other field cleared. Otherwise deleted (§3.5). A household's people stay with it, as another manager's (SPEC-16 §6) |
+| `traveler_identities` | A person on trips: name, aliases, nationality, base currency, time zone | `users.traveler_id` points at it; `owner_id` made it (D-265); `household_id` when a household's managers look after them (SPEC-16); `profile_user_id`, `details_user_id`, `homes_user_id`, `packing_user_id`: the account whose own discovery profile, travel details, homes and packing profile it holds (D-294); `brought_by`: who brought them into a household or approved their login (SPEC-17 §3.2) | The person's own row, and the people without a login they made or manage, in `people.json`. Companions appear in trip files as names only | Kept as a guest name when a surviving trip still lists it, with every other field cleared. Otherwise deleted (§3.5). A household's people stay with it, as another manager's (SPEC-16 §6); `brought_by` is cleared |
 | `home_profiles` | Homes and home airports, by date | `traveler_id` | Their own, and in `people.json` those of the people without a login they made or manage | Deleted |
 | `packing_profiles` | Packing preferences | `traveler_id` | Their own, and in `people.json` those of the people without a login they made or manage | Deleted |
 | `discovery_profiles` | Discovery preferences | `traveler_id` | Their own, and in `people.json` those of the people without a login they made or manage | Deleted |
@@ -203,7 +205,7 @@ YONDER-375; owner, 2026-11-13.)
   Shared trips are held to a narrower rule still (§2.4).
 - **Never a credential** (D-151). No password hash, token, token hash, API
   key, integration credential or its hint, forwarding address, SSO subject or
-  OAuth data. Nothing from the nine tables §1.2 marks "Never", or from
+  OAuth data. Nothing from the eleven tables §1.2 marks "Never", or from
   `trip_links` (§1.5).
 - **Web only, behind a fresh sign-in.** The pages live under Account in the
   browser. There is no `/api/v1` endpoint, no MCP tool, and a personal API

@@ -44,14 +44,14 @@ Families already plan together by being on the same trips. Two things are missin
   and no other manager can act, the longest-standing member who can takes over.
 
 - **D-291 — A household's person without a login is its managers' alone, and their first
-  login opens nothing outside the household by itself.** Settled while building.
+  login opens only the trips of whoever approved it.** Settled while building.
   - An admin who could act for a traveller can't once that traveller is in a household,
     unless they manage it (§4). Copies are for managers, picked by name (§6).
   - A name alone never reaches a household. Someone who signs up says which manager plans
     their trips, by username, and only that household's managers are asked. Whether the
     name or the username was right is told to nobody (§6).
-  - When a manager approves a child's own login, trips owned outside the household wait for
-    their owner (§6), and go on waiting when the child is taken off and added again.
+  - When a manager approves a child's own login, it opens that manager's own trips. All others,
+    also of the household's other accounts, wait for their owner (§6), and go on waiting when the child is taken off and added again.
     Approving doesn't add the account to the household.
   - What the managers entered stays the child's after their first login. On a trip it counts
     once the child is let in and says yes themself (D-289).
@@ -219,6 +219,11 @@ shown to anyone outside it.
   - **A manager can't remove another manager**, or take the role away. Each steps down or
     leaves themself, so neither parent can put the other out. Any manager can close the
     household.
+  - *(build)* **The exception is a manager only somebody's password made** (SPEC-17 §3.2, D-287).
+    Once a second step stands in between they wait, as a member, until whoever made them, or a
+    manager who is sure, confirms them or says no. All checks ask `scope.acting_managers`.
+    A manager who waits doesn't count as the last one, nor as one who is left. People such a
+    session brought in, and logins it approved, wait in the same way.
   - If an admin closes the only manager's account, nobody can manage the household until the
     account is opened again or deleted. Members can still leave.
 - **People without a login stay with the household** when the manager who added them
@@ -243,7 +248,8 @@ shown to anyone outside it.
 - **A child gets a login.** They sign up, type their name and the username of a manager who
   plans their trips, and a manager approves instead of an admin. From then on it is theirs
   and no manager can edit it. Being on a trip with an account means editing it (D-199), so
-  approval alone opens only trips owned by the household's accounts. On any other trip they
+  approval alone opens only trips owned by the account that approved it, which is all that
+  account can give. On any other trip, also of another account in the same household, they
   stay a name until that trip's owner confirms.
   - **A name alone never reaches a household.** The optional field is "Someone in a household
     plans my trips: their username", when signing up (open registration or a first SSO
@@ -299,9 +305,9 @@ settles it per region before opening one.
 | Table | Columns |
 |---|---|
 | `households` | `id`, `name`, `created_at` |
-| `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `joined_at` |
+| `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `manager_by`, `manager_at` and `made_with` (who made them a manager, when, and how sure that is: SPEC-17 §3.2), `joined_at` |
 | `household_invites` | `household_id`, `created_by` (one row per manager who asked), `typed` (or `code_hash` for a link), `user_id` (the account it matched), `answer`, `cancelled_at`, `created_at`, `expires_at` |
-| `traveler_identities` | adds `household_id`: a person without a login who belongs to one. NULL once an account is linked |
+| `traveler_identities` | adds `household_id`: a person without a login who belongs to one. NULL once an account is linked. `brought_by`, `brought_at` and `brought_with`: who brought them in or approved their login, when, and how sure that is (SPEC-17 §3.2) |
 | `trip_travelers` | adds `awaiting_owner`: a child's new account waits for this trip's owner (§6) |
 | `roster_waits` | `owner_id`, `traveler_id`: they waited on a trip of this owner's when taken off it (§6) |
 | `users` | adds `requested_household_id`: the household this account asks to be linked in (§6). `share_with_household`, off by default |
@@ -336,8 +342,8 @@ on the web only.
 - A manager can't act for a member with an account, or for a person in another household.
 - Leaving removes automatic shares and nothing else. Joining and leaving twice is clean.
 - Turning the setting on doesn't share older trips.
-- A child who gets a login can't open a trip owned outside the household until its owner
-  confirms.
+- A child who gets a login can't open a trip of anyone but the manager who approved it, in the
+  household or not, until its owner confirms.
 - A manager can't bring in a traveller they don't own.
 - A managed account: a manager views the trips it owns and nothing else, can't edit them,
   and can't see one it only travels on. Another household's manager and an admin see

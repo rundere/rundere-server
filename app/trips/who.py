@@ -234,17 +234,26 @@ def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int
 
     - Waiting on any trip of the owner's, or when taken off one (RosterWait).
     - Or on every trip of someone else's where the owner sees them.
+    - Not when this owner approved the account themself (households.approve_link),
+      unless that is in doubt (SPEC-17 §3.2).
 
     A trip the owner joined on another server says nothing either way: its host put
     them there (SPEC-14 §6.1)."""
     from app import scope
-    from app.models import Trip, User
+    from app.models import TravelerIdentity, Trip, User
     ids = {int(t) for t in traveler_ids}
     owner = session.get(User, owner_id) if owner_id else None
     if owner is not None:
         ids.discard(owner.traveler_id)
     if not ids:
         return set()
+    session.flush()
+    approved = (session.query(TravelerIdentity.id)
+                .join(User, User.traveler_id == TravelerIdentity.id)
+                .filter(TravelerIdentity.id.in_(ids), TravelerIdentity.brought_by.isnot(None),
+                        TravelerIdentity.brought_by == owner_id))
+    doubt = {t for (t,) in approved.filter(scope.in_doubt(session))}
+    ids -= {t for (t,) in approved}
     rows = (session.query(TripTraveler.traveler_id, TripTraveler.awaiting_owner)
             .join(Trip, Trip.id == TripTraveler.trip_id)
             .filter(TripTraveler.traveler_id.in_(ids), scope.not_linked()))
@@ -252,6 +261,7 @@ def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int
                                        Trip.owner_id == owner_id)}
     waits |= {t for (t,) in session.query(RosterWait.traveler_id).filter(
         RosterWait.owner_id == (owner_id or NO_OWNER), RosterWait.traveler_id.in_(ids))}
+    waits |= doubt
     if owner is None:
         return waits
     seen = rows.filter(scope.trip_filter(session, owner, support=False)).all()
@@ -286,6 +296,10 @@ def trip_going(session: Session, trip_id: str) -> None:
 
 def stop_waiting(session: Session, traveler_id: int) -> None:
     """No account is this traveller any more, so there is none to agree to."""
+    from app.models import TravelerIdentity
+    session.query(TravelerIdentity).filter(TravelerIdentity.id == traveler_id).update(
+        {"brought_by": None, "brought_with": None, "brought_at": None},
+        synchronize_session="fetch")
     session.query(TripTraveler).filter(TripTraveler.traveler_id == traveler_id).update(
         {"awaiting_owner": False}, synchronize_session="fetch")
     session.query(RosterWait).filter(RosterWait.traveler_id == traveler_id).delete(
@@ -599,6 +613,9 @@ def login_added(session: Session, traveler_id: int | None, user_id: str) -> None
     if ident is None:
         return
     _keep_for(ident, user_id)
+    # A manager's yes was to the account linked then (SPEC-17 §3.2): it doesn't open
+    # their trips to the next one. `households.approve_link` notes its own after this.
+    ident.brought_by = ident.brought_with = ident.brought_at = None
     if not _accounts(session, traveler_id, but=user_id):
         households.give(session, ident, user_id)      # "Name (2)" if they have one
 

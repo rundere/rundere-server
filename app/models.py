@@ -286,6 +286,76 @@ class User(Base):
     # KINDS), the same on every trip, device and app. What's hidden, not what's
     # shown, so a kind added later starts out shown. NULL = everything shown.
     trip_map_hidden: Mapped[list | None] = mapped_column(JsonCol)
+    # SPEC-17 §5 (D-287): an account that signs in with SSO stops being `local`,
+    # so the password it had before no longer works. An admin (or the operator)
+    # can turn passwords back on for it; this keeps the next SSO sign-in from
+    # turning them off again.
+    password_kept: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+
+    # SPEC-17 §3.1 (D-287): when the person last changed their address from a
+    # sign-in that hadn't passed a second step. A thief with only the password
+    # can do that too, so for 90 days it takes an admin's word before a setup
+    # link goes there. NULL = no such change known.
+    # SPEC-17 §3.2: for someone whose provider vouches for the second step, whether
+    # they looked through what can reach their data. NULL: not asked yet.
+    access_review: Mapped[str | None] = mapped_column(String(8))    # waiting | done
+    email_unproven_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Who may know the password besides its owner (D-211, SPEC-17 §4.2): NULL =
+    # they chose it; "other" = someone else did, so they choose their own at the
+    # next sign-in; "earlier" = from before 5.3, when nobody wrote it down.
+    password_chosen_by: Mapped[str | None] = mapped_column(String(8))
+
+    # Not columns: facts about the credential that resolved this object, set by
+    # app/second_step.py `passes`, and whether this request made the account. A
+    # copy loaded some other way says no to both.
+    passed_second_step = False
+    just_created = False
+
+
+class UserMfa(Base):
+    """A person's second step at sign-in (SPEC-17, D-287): the key their
+    authenticator app holds, AES-256-GCM like D-151's credentials and bound to
+    this row. It counts only once `confirmed_at` is set. `pending_enc` is a key
+    being set up, so a replacement leaves the old one working until a code from
+    the new one has been typed. `last_step` is the last code used, so a code
+    works once. `link_hash` is the one-time setup link (§4)."""
+    __tablename__ = "user_mfa"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), unique=True, index=True)
+    secret_enc: Mapped[str | None] = mapped_column(Text)
+    pending_enc: Mapped[str | None] = mapped_column(Text)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_step: Mapped[int | None] = mapped_column(Integer)
+    link_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    link_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Does what set this up show it was the person (§3.1), or only the password?
+    proven: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    link_proven: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # A new one each time a step is set up, so what was granted under an earlier
+    # one (a remembered browser, a page an admin has open) ends with it.
+    enrolment_id: Mapped[str | None] = mapped_column(String(16))
+    # Wrong codes this month, from browsers we don't know and from known ones (§4).
+    wrong: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    wrong_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    known_wrong: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    known_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The last two emailed password resets that gave tries back (§4).
+    given_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    given_back_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When they looked through what can reach their trips (§3.2).
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MfaRecoveryCode(Base):
+    """A code for a lost phone (SPEC-17 §4.1). Shown once, stored hashed, used once."""
+    __tablename__ = "mfa_recovery_codes"
+    __table_args__ = (UniqueConstraint("user_id", "code_hash", name="uq_mfa_recovery_code"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class UserIntegration(Base):
@@ -352,6 +422,9 @@ class RefreshToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     user_agent: Mapped[str | None] = mapped_column(String(256))
+    # D-287: a second step was passed when this began. Copied on every hand-over
+    # (code, grant, refresh), never upgraded: app/second_step.py `passes`.
+    mfa: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class OAuthClient(Base):
@@ -393,6 +466,8 @@ class OAuthCode(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     grant_id: Mapped[str | None] = mapped_column(String(36))
+    # D-287: as RefreshToken.mfa.
+    mfa: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class OAuthGrant(Base):
@@ -416,6 +491,8 @@ class OAuthGrant(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # D-287: as RefreshToken.mfa.
+    mfa: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class PersonalApiToken(Base):
@@ -433,6 +510,10 @@ class PersonalApiToken(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # D-287: as RefreshToken.mfa.
+    mfa: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # An admin chose to keep this one when they required a second step (SPEC-17 §3).
+    mfa_waived: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class PasswordResetToken(Base):
@@ -550,6 +631,13 @@ class TravelerIdentity(Base):
     # the manager who added them, who gets them back when it closes. NULL once an
     # account is linked: from then on they are nobody's to manage.
     household_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    # SPEC-17 §3.2 (D-287): the manager who brought them into the household, or later
+    # approved their login (a soft link), when, and how sure that is, as
+    # `HouseholdMember.made_with`; "refused": that account said it wasn't them.
+    # `scope.in_doubt` reads them.
+    brought_by: Mapped[str | None] = mapped_column(String(36))
+    brought_with: Mapped[str | None] = mapped_column(String(8))
+    brought_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # D-289, D-294: the account whose own words each part is (users.id, soft
     # links): the discovery profile, the travel details above, the homes and the
     # packing profile. Once the account is unlinked only it ever sees them again.
@@ -683,6 +771,10 @@ class TripLink(Base):
     guest_server_id: Mapped[str | None] = mapped_column(String(64))
     guest_server: Mapped[str | None] = mapped_column(String(255))
     created_by: Mapped[str | None] = mapped_column(String(36))
+    # SPEC-17 §3.2 (D-287): "step" when the session that made it, or later kept
+    # it, had passed the person's own second step; "paused" until they say.
+    # NULL: only a password. app/trip_links.py `paused` reads it.
+    made_with: Mapped[str | None] = mapped_column(String(8))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     joined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1824,6 +1916,14 @@ class HouseholdMember(Base):
     # D-286: an account a manager made and looks after. Such an account never
     # becomes a manager by succession (§6).
     managed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # SPEC-17 §3.2 (D-287): who made them a manager, themself for who started the
+    # household; how sure that is, as `TripLink.made_with`: "step" when that session
+    # had passed a proven second step or somebody confirmed it since, "paused" until
+    # somebody does, NULL for a password alone; and when. `scope.acting_managers`
+    # reads all three.
+    manager_by: Mapped[str | None] = mapped_column(String(36))
+    made_with: Mapped[str | None] = mapped_column(String(8))
+    manager_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

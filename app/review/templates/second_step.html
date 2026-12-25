@@ -1,0 +1,20 @@
+{% extends "authcard.html" %}
+{% block title %}Enter your code{% endblock %}
+{% block body %}
+<form class="card" method="post" action="/second-step">
+  <div class="brand"><h1><span class="rd-lockup-stacked" role="img" aria-label="Run·dere"></span></h1><span>second step</span></div>
+  <p class="sub">Enter the 6-digit code from your authenticator app. Lost your phone? Enter one
+    of your recovery codes instead.</p>
+  {% if error %}<div class="err">{{ error }}</div>{% endif %}
+  <input type="hidden" name="next" value="{{ next }}">
+  <label for="code">Code</label>
+  <input id="code" name="code" autocomplete="one-time-code" autocapitalize="none"
+         spellcheck="false" maxlength="40" autofocus required>
+  <button type="submit">Sign in</button>
+  <p class="hint" style="margin-top:14px">No phone and no recovery codes? Ask an admin of this
+    server to clear your second step.</p>
+  <div class="links"><a href="/login">Start again</a></div>
+</form>
+{# A sign-in proxy leads here in one row of redirects, "#" and all. #}
+<script src="{{ asset('/review/static/login_keep.js') }}" defer></script>
+{% endblock %}

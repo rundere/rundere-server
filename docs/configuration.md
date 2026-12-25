@@ -34,7 +34,7 @@ keep Run·dere fully local.
 ### Setting each one up
 
 - **Docker network reachability** — Run·dere must share a Docker network with your reverse proxy and with each target/tool it calls (AdventureLog, AirTrail, Photon, Ollama). Put it on whatever external network(s) those already use — check with `docker network ls`; the stack joins them, so `docker network create <name>` any that are missing. Whether that's one network or several (the reference stack uses `proxy` for the reverse proxy and a private `rundere-internal` for the database) is up to your setup.
-- **Secrets key** (`TX_SECRETS_KEY`) — `openssl rand -base64 32`. Encrypts the per-user AirTrail / AdventureLog tokens at rest (SPEC-8 D-151). Back it up apart from the database. Without it, connections can't be saved; Run·dere itself works fine.
+- **Secrets key** (`TX_SECRETS_KEY`) — `openssl rand -base64 32`. Encrypts the per-user AirTrail / AdventureLog tokens at rest (SPEC-8 D-151). Back it up apart from the database. Without it, connections can't be saved and nobody can set up a second step at sign-in; Run·dere itself works fine. If you lose it, second-step codes stop working and only recovery codes do.
 - **AirTrail / AdventureLog (optional, per person)** — nothing to configure on the server. Each person connects their own under **Settings → Connections**, which walks through creating a token in that app. Run·dere works fully without either (D-146). AirTrail needs 3.13 or newer; Run·dere talks to it only through its API. If they run on your LAN, list their hosts in `TX_INTEGRATION_ALLOWED_HOSTS` (e.g. `airtrail:3000,adventurelog-server`); anything else has to be public https (D-152).
 - **AI** (SPEC-12) — off unless `TX_AI_ENABLED=true`. Then name the endpoint:
   - **Ollama:** `TX_AI_PROVIDER=ollama`, `TX_AI_URL=http://ollama:11434`, `TX_AI_MODEL_CHAT=qwen3:14b` (after `ollama pull qwen3:14b`).
@@ -70,7 +70,7 @@ keep Run·dere fully local.
 | `TX_AI_CLOUD_EXTRACTION` | `false` | Lets booking emails and files go to a **cloud** endpoint (D-228). Discovery may use one without it |
 | `TX_LLM_TIMEOUT_SECONDS` | `600` | LLM call timeout |
 | `TX_OLLAMA_URL` / `TX_OLLAMA_MODEL` | `http://ollama:11434` / `qwen3:14b` | **Deprecated in 5.0, removed in 5.1.** Used, with a start-up warning, only when `TX_AI_URL` is unset and `TX_OLLAMA_URL` is set explicitly. `TX_AI_ENABLED=true` is still needed. The built-in default is **not** read, so an install that never set `TX_OLLAMA_URL` must set `TX_AI_URL` and `TX_AI_MODEL_CHAT` |
-| `TX_SECRETS_KEY` | `""` | 32 random bytes (base64 or hex) that encrypt per-user connection tokens (D-151). Empty = connections can't be saved. `TX_SECRETS_KEY_FILE` reads it from a Docker secret |
+| `TX_SECRETS_KEY` | `""` | 32 random bytes (base64 or hex) that encrypt per-user connection tokens (D-151) and the keys behind second-step codes (D-287). Empty = connections can't be saved and no second step can be set up. `TX_SECRETS_KEY_FILE` reads it from a Docker secret |
 | `TX_SECRETS_KEYS` | `""` | Keyring for rotation, `v2:<key>,v1:<key>`: the first encrypts, any decrypts. Then `python -m app.cli secrets-rotate` |
 | `TX_INTEGRATION_ALLOWED_HOSTS` | `""` | Hosts (or host:port) a connection may reach on the LAN, over http (D-152). Everything else must be public https. Also decides which home-network servers people can join trips from (`TX_LINKS_JOIN`) |
 | `TX_PHOTON_URL` | `http://photon:2322` | Self-hosted geocoder (D-22) |
@@ -82,7 +82,9 @@ keep Run·dere fully local.
 | `TX_FORWARDED_ALLOW_IPS` | `*` | Which proxies uvicorn trusts for `X-Forwarded-Proto`. Read by the image's start command (`Dockerfile`), not by `app/config.py`. Narrow it to your proxy's address if you need to |
 | `TX_AUTH_REQUIRED` | `true` | Sign-in for everything but the public pages (D-203). `false` only for a trusted single-user LAN; start-up warns while it's off |
 | `TX_JWT_SECRET` (or `_FILE`) | `""` | Signs sessions and tokens: `openssl rand -base64 32`. Empty = a key that changes on every restart, which signs everyone out (start-up logs an error) |
-| `TX_LOGIN_RATE_LIMIT`, `TX_LOGIN_RATE_WINDOW_SECONDS` | `10`, `900` | Failed password sign-ins allowed per address and per username in the window, then refused until it passes |
+| `TX_LOGIN_RATE_LIMIT`, `TX_LOGIN_RATE_WINDOW_SECONDS` | `10`, `900` | Failed password sign-ins allowed per address and per username in the window, then refused until it passes. Wrong second-step codes have the same limit, counted apart, and then wait 15 minutes, 1 hour, 6 hours and 24 hours. All of an account's browsers together have twice the limit, and a fixed allowance for each 30 days ([self-hosting](self-hosting.md#a-second-step-at-sign-in)) |
+| `TX_MFA_REQUIRED` | `false` | Everyone needs a second step at sign-in: a code from an authenticator app (SPEC-17). `true` can't be turned off in the app; left unset, an admin decides under Users › Sign-in security. Turning it on ends every sign-in made without one, API tokens included. Needs `TX_SECRETS_KEY`: the server refuses to start without it. See [self-hosting](self-hosting.md#a-second-step-at-sign-in) |
+| `TX_AUTH_PROXY_MFA_TRUSTED` | `false` | Only with `TX_AUTH_PROXY_HEADER_TRUST`: your proxy asks **everyone** for a second step itself, so Run·dere doesn't |
 | `TX_FORGOT_RATE_LIMIT` | `5` | Password-reset requests per address in the same window |
 | `TX_MAX_REQUEST_MB` | `32` | Largest request body accepted; bigger ones get 413. `0` = no limit |
 | `TX_*_FILE` | — | Read a secret from a file (a Docker secret) instead of the environment: `TX_JWT_SECRET_FILE`, `TX_SECRETS_KEY_FILE`, `TX_DATABASE_URL_FILE`, `TX_SMTP_PASSWORD_FILE`, `TX_INBOX_IMAP_PASSWORD_FILE`, `TX_OIDC_CLIENT_SECRET_FILE` |
@@ -115,10 +117,11 @@ keep Run·dere fully local.
 | `TX_OIDC_AUTO_CREATE` | `true` | Create an account on first SSO sign-in. An existing account with the same username is adopted |
 | `TX_OIDC_HOSTS` | `""` | Hosts that offer "Sign in with SSO" (comma-separated). Empty = every host |
 | `TX_OIDC_FORCE_HOSTS` | `""` | SSO-only hosts: `/login` goes straight to the IdP; password sign-in, sign-up and "forgot password" are refused there |
-| `TX_OIDC_FORCE_API_LOGIN` | `false` | Also refuse the app's password sign-in on forced hosts. Leave off while the iOS app signs in with a password |
+| `TX_OIDC_FORCE_API_LOGIN` | `true` | Also refuse the apps' password sign-in on forced hosts. On since 5.3: both apps sign in through the browser. Apps already signed in stay signed in. `false` is only for a script that still signs in with a password there |
+| `TX_OIDC_MFA_TRUSTED` | `false` | "This provider requires a second step": count every SSO sign-in as having passed one. Set it only if the provider asks **everyone**. Without it Run·dere looks in the provider's token (`amr`: `mfa`, or `pwd` with `otp`, `hwk` or `sc`) and asks for its own code when that doesn't say so |
 | `TX_OIDC_REDIRECT_URL` | `""` | Fixed callback URL. Leave empty when using the host lists — each listed host then uses `https://<host>/oidc/callback` |
 
-**Force SSO on the public name, keep the LAN as the fallback.** One Authentik redirect URI, and a way in when Authentik is down:
+**Force SSO on the public name, keep the LAN as the fallback.** One Authentik redirect URI, and a way in when Authentik is down (for accounts whose password is on, see below):
 
 ```
 TX_OIDC_HOSTS=rundere.example.net
@@ -126,3 +129,5 @@ TX_OIDC_FORCE_HOSTS=rundere.example.net
 ```
 
 `rundere.example.net` always signs in through Authentik (redirect URI `https://rundere.example.net/oidc/callback`); `rundere.home.example` shows only the username/password form. To offer SSO on the LAN too, leave `TX_OIDC_HOSTS` empty and add the LAN callback as a second redirect URI in Authentik. Emailed password-reset links (built from `TX_PUBLIC_BASE_URL`) still open on a forced host; the new password is used on the LAN.
+
+**An account that signs in with SSO loses its Run·dere password** at that sign-in, on every address, since 5.3 (SPEC-17 §5): the old password would go around the provider's second step. To keep a way in when the provider is down, an admin turns it back on for that account under Users › **Turn password sign-in back on**. Do this for at least one admin, and give it a second step. With no admin able to sign in, `python -m app.cli set-password <username>` on the server does the same.

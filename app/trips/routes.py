@@ -413,6 +413,7 @@ def link_context(session: Session, trip: Trip, user) -> dict | None:
                   "until": fmt_date_short(r.code_expires_at.date().isoformat())
                   if r.joined_at is None else "",
                   "guest_name": r.guest_name, "guest_server": r.guest_server,
+                  "paused": trip_links.paused(session, r, trip),
                   "seen": _seen_on(r.last_seen_at)} for r in rows]}
 
 

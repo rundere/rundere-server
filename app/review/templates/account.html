@@ -30,6 +30,10 @@
       <div class="field"><label>Current password</label>
         <input name="current_password" type="password" autocomplete="current-password" required></div>
       {% endif %}
+      {% if own_step %}
+      <div class="field"><label>Code from your app</label>
+        <input name="code" autocomplete="one-time-code" maxlength="40" required></div>
+      {% endif %}
       <button class="act" type="submit" style="margin-top:12px">Save email</button>
     </form>
 
@@ -189,6 +193,22 @@
       <button class="act" type="submit" style="margin-top:12px">Create token</button>
     </form>
 
+    {% if step_available %}
+    {# SPEC-17 (D-287). #}
+    <h3 style="margin-top:28px" id="second-step">Second step at sign-in</h3>
+    <p class="why">{% if own_step %}<b>On.</b> Signing in takes your {{ "password" if u.auth_source == "local" else "sign-in provider" }} and a code from your
+      phone.{% else %}<b>Off.</b> Turn it on so that a password alone lets nobody in.{% endif %}</p>
+    <p><a class="act" href="/account/second-step">{{ "Manage it" if own_step else "Set it up" }}</a>
+      <a class="act" href="/account/access">Who can reach your trips</a></p>
+    {% if sign_in_log %}
+    <details><summary>Recent changes to how you sign in</summary>
+      <ul class="why">{% for e in sign_in_log %}
+        <li>{{ e.at.strftime("%-d %b %Y %H:%M") }}: {{ e.text }}{% if e.by %} ({{ e.by }}){% endif %}{% if e.times > 1 %}, {{ e.times }} times since {{ e.first.strftime("%-d %b %Y") }}{% endif %}</li>{% endfor %}</ul>
+      <p class="why">If one of these wasn't you, change your password{{ "" if u.auth_source == "local" else " at your sign-in provider" }} and tell whoever runs your
+        server.</p></details>
+    {% endif %}
+    {% endif %}
+
     {% if export_available %}
     <h3 style="margin-top:28px" id="export">Export my data</h3>
     <p class="why">Download a copy of your own data: your trips, places, journal, profiles
@@ -215,6 +235,10 @@
         <input name="password" type="password" autocomplete="new-password" required></div>
       <div class="field"><label>Confirm new</label>
         <input name="confirm" type="password" autocomplete="new-password" required></div>
+      {% if own_step %}
+      <div class="field"><label>Code from your app</label>
+        <input name="code" autocomplete="one-time-code" maxlength="40" required></div>
+      {% endif %}
       <button class="act" type="submit" style="margin-top:12px">Change password</button>
     </form>
     {% endif %}

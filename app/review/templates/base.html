@@ -178,7 +178,8 @@ a{color:var(--accent)}
 .home-wrap{display:grid;grid-template-columns:1.3fr 1fr;gap:0}
 @media (max-width:900px){.home-wrap{grid-template-columns:1fr}}
 .home-list{padding:16px;border-right:1px solid var(--line)}
-@media (max-width:900px){.home-list{border-right:0;border-bottom:1px solid var(--line)}}
+@media (max-width:900px){.home-list{border-right:0;border-bottom:1px solid var(--line);overflow-x:auto}
+  .home-list,.home-form{min-width:0}} /* a wide table scrolls instead of pushing the rest off a phone */
 .home-form{padding:16px;background:var(--surface-sunk)}
 .home-list h3,.home-form h3{font-size:13px;margin-bottom:8px}
 .home-list .why{margin:0 0 12px}

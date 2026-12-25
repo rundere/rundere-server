@@ -177,9 +177,11 @@ class ClientCache:
         self._session = session
         self._drop = frozenset(drop)
         self._by_owner: dict[str | None, Clients] = {}
+        self._made: dict[str | None, dict] = {}
 
     def __call__(self, owner_id: str | None) -> Clients:
         if owner_id not in self._by_owner:
+            self._made[owner_id] = _switched_on(self._session, owner_id)
             c = clients_for_user(self._session, owner_id)
             if ADVENTURELOG in self._drop:
                 c.adventurelog = None
@@ -187,6 +189,29 @@ class ClientCache:
                 c.airtrail = None
             self._by_owner[owner_id] = c
         return self._by_owner[owner_id]
+
+    def still_on(self, owner_id: str | None, kind: str) -> bool:
+        """Asked before each write: a batch can run long after somebody removed the
+        connection, or turned it off, because it went to the wrong place (SPEC-17
+        §3.2). In a session of its own, as the batch's may still see it."""
+        was = self._made.get(owner_id, {}).get(kind)
+        if was is None:                        # the server's own settings, no connection
+            return True
+        from app.db import SessionLocal
+        with SessionLocal() as session:
+            return _switched_on(session, owner_id).get(kind) == was
+
+
+def _switched_on(session: Session, owner_id: str | None) -> dict:
+    """{kind: which connection}, as it is in the database now."""
+    uid = owner_id or owner_user_id(session)
+    if uid is None:
+        return {}
+    return {kind: (id_, url) for kind, id_, url in session.query(
+        UserIntegration.kind, UserIntegration.id, UserIntegration.base_url)
+        .join(User, User.id == UserIntegration.user_id)
+        .filter(UserIntegration.user_id == uid, UserIntegration.enabled.is_(True),
+                User.is_active.is_(True))}
 
 
 def _traveller_airtrail_id(session: Session, user: User) -> str | None:

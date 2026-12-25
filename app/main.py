@@ -66,9 +66,11 @@ app.include_router(link_router)                 # SPEC-14 §5.2: /join and /link
 from app.archive_routes import router as archive_router  # noqa: E402
 from app.deletion_routes import router as deletion_router  # noqa: E402
 from app.confirm import router as confirm_router  # noqa: E402
+from app.second_step_routes import router as second_step_router  # noqa: E402
 from app.import_routes import router as import_router  # noqa: E402
 
 app.include_router(confirm_router)
+app.include_router(second_step_router)          # SPEC-17 (D-287)
 app.include_router(archive_router)
 app.include_router(import_router)               # D-275: Account › Import my data
 app.include_router(deletion_router)
@@ -107,6 +109,8 @@ async def _packing_profile_required(request, exc: PackingProfileRequired):
 # YONDER-108: /mcp answers its own 401 (with the OAuth resource-metadata pointer).
 # YONDER-278 (D-202): /about is public, so a visitor who lands on a server (the demo
 # included) can find out what it is, how to say it and how to get the app.
+# D-287: /second-step comes between the password and the session, so nobody is
+# signed in there yet; its pages check their own half-signed-in cookie.
 # YONDER-292: of /capture only the setup guide is public (it reads signed out, with
 # "sign in to make your key" links). The rest used to be open as a prefix, which
 # left every capture route one forgotten check from serving a stranger; the routes
@@ -119,7 +123,8 @@ _PUBLIC_EXACT = {"/health", "/login", "/logout", "/favicon.ico",
                  "/setup", "/register", "/forgot", "/mcp", "/about", "/capture/setup",
                  "/join", "/household/join"}
 _PUBLIC_PREFIX = ("/ingest", "/review/static", "/trips/static", "/brand/",
-                  "/api/v1/auth/", "/reset/", "/oidc/", "/oauth/", "/.well-known/", "/link/")
+                  "/api/v1/auth/", "/reset/", "/oidc/", "/second-step", "/oauth/", "/.well-known/",
+                  "/link/")
 _ADMIN_PREFIX = ("/admin", "/users")
 
 
@@ -567,6 +572,8 @@ def startup() -> None:
             demo.check_startup(session)     # D-198: raises, and the app doesn't start
         server_identity.server_id()         # D-284: made once, before anyone asks
         seed_rule_settings(session)
+        from app import second_step
+        second_step.startup(session)        # D-287: raises if it's required and can't work
         _warn_risky_auth_config()
         from app import ai
         ai.log_startup()                    # YONDER-354: on or off, and any config problem

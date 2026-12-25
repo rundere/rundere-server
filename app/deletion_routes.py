@@ -109,7 +109,7 @@ def delete_submit(request: Request, username: str = Form(""),
     # Every session ended with the request, this one included. The browser
     # that asked gets a new web session, which the lock holds to this page.
     resp = RedirectResponse("/account/delete", status_code=303)
-    authn.set_session_cookie(resp, authn.issue_web_token(person))
+    authn.set_session_cookie(resp, authn.issue_web_token(person, mfa=user.passed_second_step))
     confirm.clear(resp)
     return resp
 

@@ -27,7 +27,8 @@ import httpx
 import sqlalchemy as sa
 
 ROOT = Path(__file__).resolve().parent.parent
-PASSWORD = secrets.token_urlsafe(16)          # of three accounts that live for a minute
+# Of three accounts that live for a minute: the one they are made with, and their own.
+FIRST, PASSWORD = secrets.token_urlsafe(16), secrets.token_urlsafe(16)
 
 
 def free_port() -> int:
@@ -47,6 +48,7 @@ class Server:
             "TX_PUBLIC_BASE_URL": f"https://127.0.0.1:{self.port}",
             "TX_DOCUMENTS_DIR": str(folder / f"{name}-files"), **env}
         self.process = None
+        self.chosen: set[str] = set()          # who has a password of their own
 
     def run(self, *args):
         subprocess.run([sys.executable, *args], cwd=ROOT, env=self.env, check=True,
@@ -55,7 +57,7 @@ class Server:
     def setup(self, *people):
         self.run("-m", "alembic", "upgrade", "head")
         for name, *admin in people:
-            self.run("-m", "app.cli", "create-user", name, "--password", PASSWORD, *admin)
+            self.run("-m", "app.cli", "create-user", name, "--password", FIRST, *admin)
             self.run("-m", "app.cli", "set-email", name, f"{name}@example.test")
 
     def start(self, **env):
@@ -83,10 +85,18 @@ class Server:
             self.process = None
 
     def person(self, name: str) -> httpx.Client:
-        """Signed in on the web and in the API, as one browser and one app."""
+        """Signed in on the web and in the API, as one browser and one app. Whoever made the
+        account knows its first password, so the person chooses their own before anything
+        opens (SPEC-17 §4.2)."""
         c = httpx.Client(base_url=self.url, timeout=60, follow_redirects=False)
-        r = c.post("/login", data={"username": name, "password": PASSWORD})
+        first = name not in self.chosen
+        r = c.post("/login", data={"username": name, "password": FIRST if first else PASSWORD})
         assert r.status_code == 303, f"{name} can't sign in ({r.status_code})"
+        if first:
+            assert "/second-step/password" in r.headers["location"], r.headers["location"]
+            r = c.post("/second-step/password", data={"password": PASSWORD, "confirm": PASSWORD})
+            assert r.status_code == 303, f"{name} can't choose a password ({r.status_code})"
+            self.chosen.add(name)
         token = ok(c.post("/api/v1/auth/login", json={
             "username": name, "password": PASSWORD})).json()["access"]
         c.headers["Authorization"] = f"Bearer {token}"

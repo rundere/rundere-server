@@ -2056,6 +2056,9 @@ class TripLinkOut(BaseModel):
                                                           "working; null once joined.")
     joined_at: datetime | None = None
     last_seen_at: datetime | None = Field(None, description="To the hour.")
+    paused: bool = Field(False, description="True: it was made without a second step, so it waits "
+                                            "until the person says on the web, under Account › Who "
+                                            "can reach your trips, that it was them.")
     guest_name: str | None = Field(None, description="What their server calls them. Unchecked "
                                                      "text from another server.")
     guest_server: str | None = Field(None, description="Where their server says it is. "
@@ -2100,10 +2103,10 @@ class TripLinkPatch(BaseModel):
     details: bool
 
 
-def _link_out(link) -> TripLinkOut:
+def _link_out(link, paused: bool = False) -> TripLinkOut:
     joined = link.joined_at is not None
     return TripLinkOut(id=link.id, name=link.name, role=link.role, details=link.details,
-                       traveler_id=link.traveler_id,
+                       paused=paused, traveler_id=link.traveler_id,
                        expires_at=None if joined else link.code_expires_at,
                        joined_at=link.joined_at, last_seen_at=link.last_seen_at,
                        guest_name=link.guest_name, guest_server=link.guest_server)
@@ -2120,7 +2123,8 @@ def api_trip_links(trip_id: str, user=Depends(authn.current_user),
     trip = _require_manager(session, user, trip_id, "see this")
     on = trip_links.hosting()
     return TripLinksOut(hosting=on, can_email=on and email_configured(),
-                        links=[_link_out(r) for r in trip_links.listing(session, trip)],
+                        links=[_link_out(r, trip_links.paused(session, r, trip))
+                               for r in trip_links.listing(session, trip)],
                         travellers=[LinkTravellerOut(id=t.id, name=t.display_name)
                                     for t in trip_links.travellers(session, trip)] if on else [])
 

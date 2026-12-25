@@ -346,13 +346,13 @@ if DEPS:
         # an emailed reset link still opens (it's built from TX_PUBLIC_BASE_URL)
         assert c.get("/reset/not-a-real-token").status_code == 200
 
-    def test_api_password_login_blocked_only_when_opted_in(monkeypatch):
+    def test_api_password_login_blocked_unless_opted_out(monkeypatch):
         _per_host(monkeypatch)
         c = TestClient(app, base_url=f"https://{_PUBLIC}")
         body = {"username": "nobody-164", "password": "wrong"}
-        assert c.post("/api/v1/auth/login", json=body).status_code == 401   # still tried
-        monkeypatch.setattr(settings, "oidc_force_api_login", True)
-        assert c.post("/api/v1/auth/login", json=body).status_code == 403
+        assert c.post("/api/v1/auth/login", json=body).status_code == 403   # since 5.3 (D-287)
+        monkeypatch.setattr(settings, "oidc_force_api_login", False)
+        assert c.post("/api/v1/auth/login", json=body).status_code == 401   # tried again
         # the LAN host is unaffected either way
         lan = TestClient(app, base_url=f"http://{_LAN}")
         assert lan.post("/api/v1/auth/login", json=body).status_code == 401
@@ -368,7 +368,7 @@ if DEPS:
         assert pub.status_code == 200
         m = pub.json()
         assert (m["sso"], m["sso_forced"], m["sso_name"]) == (True, True, "Authentik")
-        assert m["password"] is True and m["oauth"] is True     # app login not opted out
+        assert m["password"] is False and m["oauth"] is True    # the default since 5.3 (D-287)
         assert m["version"] == settings.app_version
         lan = TestClient(app, base_url=f"http://{_LAN}").get("/api/v1/auth/methods").json()
         assert (lan["sso"], lan["sso_forced"], lan["sso_name"]) == (False, False, None)
@@ -377,7 +377,6 @@ if DEPS:
     def test_auth_methods_mirror_the_api_login_opt_out(monkeypatch):
         """password=false exactly when /api/v1/auth/login would answer 403."""
         _per_host(monkeypatch)
-        monkeypatch.setattr(settings, "oidc_force_api_login", True)
         c = TestClient(app, base_url=f"https://{_PUBLIC}")
         assert c.get("/api/v1/auth/methods").json()["password"] is False
         assert c.post("/api/v1/auth/login",

@@ -18,6 +18,11 @@
       {% endif %}
     </div>
 
+    {% if access_due %}
+    <p style="border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:0 0 16px">Now that you
+      have a second step, look through <a href="/account/access?next=/">who and what can reach your trips</a>.
+      Links to other servers may be waiting for you.</p>
+    {% endif %}
     {% include "_share_requests.html" %}
     {% include "_linked_notices.html" %}
     {% include "_household_invites.html" %}

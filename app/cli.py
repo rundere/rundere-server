@@ -6,6 +6,13 @@
     python -m app.cli list-keys
     python -m app.cli create-user <username> [--admin] [--password PW]  # 4.0 auth
     python -m app.cli set-password <username> [--password PW]
+                                                      # also turns password sign-in back on for
+                                                      # an account that moved to SSO (D-287)
+    python -m app.cli mfa-clear <username>             # D-287: remove a lost second step and
+                                                      # sign the account out; prints a setup link
+    python -m app.cli mfa-confirm <username>           # D-287: its address and second step are theirs
+    python -m app.cli mfa-link <username>              # D-287: a one-time link to set one up,
+                                                      # for someone no email reaches
     python -m app.cli set-email <username> <email>     # blank "" clears it
     python -m app.cli make-admin <username> [--revoke [--force]]
                                                       # D-242: --revoke refuses to remove the
@@ -17,6 +24,10 @@
                                                       # in 7 days. --dry-run: counts per table,
                                                       # changes nothing. --now: skip the 7 days.
                                                       # --cancel: clear a pending deletion
+    python -m app.cli household-manager <username> [--with <member>]
+                                                      # D-287: this person manages their household,
+                                                      # when nobody there can say so. --with: puts
+                                                      # someone in no household into that member's
     python -m app.cli oauth-client create <name> --redirect <uri> [--redirect <uri>…] [--confidential]
                                                       # pre-register an OAuth client (e.g. for
                                                       # claude.ai's advanced settings); prints
@@ -137,10 +148,14 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         try:
             user = authn.create_user(session, username, pw, email=_opt(args, "--email"),
                                      is_admin="--admin" in args,
-                                     traveler_id=int(traveler_id) if traveler_id else None)
+                                     traveler_id=int(traveler_id) if traveler_id else None,
+                                     given_password=True)   # they choose their own (SPEC-17 §4.2)
         except (authn.NotLinkable, authn.TravellerTaken) as e:
             print(e)
             return 1
+        if user.is_admin:
+            from app import second_step
+            second_step.admin_made(session, user, None)
         print(f"created user {username!r}"
               + (" (admin)" if user.is_admin else "")
               + (f", linked to traveler {traveler_id}" if traveler_id else ""))
@@ -150,24 +165,62 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         print(f"no user {username!r}")
         return 1
 
+    if cmd == "mfa-confirm":
+        from app import second_step
+        what = {"step": "their second step", "email": "the address the setup link goes to"}.get(
+            second_step.doubt(session, user), "")
+        if not second_step.vouch(session, user, actor=None):
+            print(f"{username!r} doesn't need confirming")
+            return 1
+        print(f"confirmed for {username!r}: {what} (email {user.email or 'none'}). If that address "
+              "or step isn't theirs, run mfa-clear and set-email now")
+        return 0
+
+    if cmd in ("mfa-clear", "mfa-link"):
+        # The operator can reach the database anyway; this is the way back in for
+        # the last admin (SPEC-17 §4.1). It never replaces the password.
+        from app import second_step
+        from app.config import settings
+        if cmd == "mfa-clear":
+            if not second_step.clear(session, user, actor=None):
+                print(f"{username!r} has no second step")
+                return 1
+            print(f"second step removed for {username!r} (existing sessions signed out)")
+            if not second_step.required(session):
+                return 0
+        elif second_step.enrolled(session, user):
+            print(f"{username!r} already has a second step")
+            return 1
+        opaque = second_step.make_link(session, user, second_step.LINK_HANDED, proven=True)
+        second_step.audit(session, user, "mfa_link_shown", None, "cli")
+        session.commit()
+        base = settings.public_base_url or "http://<this server>"
+        print("one-time link to set up a new one, for 24 hours; it still takes the password:\n  "
+              + second_step.link_url(base, opaque))
+        return 0
+
     if cmd == "set-password":
         pw = _read_password(_opt(args, "--password"))
         if pw is None:
             return 1
         user.password_hash = authn.hash_password(pw)
+        user.password_chosen_by = "other"   # they choose their own next (SPEC-17 §4.2)
+        if user.auth_source == "oidc":      # the provider may be gone (SPEC-17 §5)
+            user.auth_source, user.password_kept = "local", True
         authn.end_sessions(session, user)   # invalidate existing sessions on a reset
         from app.models import AccountEvent   # audit: the operator, via the CLI
         session.add(AccountEvent(user_id=user.id, actor_id=None, action="password_set",
                                  detail="cli"))
         session.commit()
-        print(f"password updated for {username!r} (existing sessions signed out)")
+        print(f"password updated for {username!r} (existing sessions signed out); they choose "
+              "their own at the next sign-in")
         return 0
 
     if cmd == "set-email":
         if len(args) < 2:
             print('usage: set-email <username> <email>   (use "" to clear)')
             return 2
-        error = authn.set_user_email(session, user, args[1])
+        error = authn.set_user_email(session, user, args[1], actor=None, proven=True)
         if error:
             print(error)
             return 1
@@ -189,7 +242,13 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
                   f"or waiting to be deleted); use --force to revoke {username!r} anyway")
             return 1
         user.is_admin = "--revoke" not in args
+        from app.models import AccountEvent
+        session.add(AccountEvent(user_id=user.id, actor_id=None, detail="cli",
+                                 action="admin_on" if user.is_admin else "admin_off"))
         session.commit()
+        if user.is_admin:
+            from app import second_step
+            second_step.admin_made(session, user, None)
         print(f"{username!r} is now {'a regular user' if '--revoke' in args else 'an admin'}")
         return 0
 
@@ -227,6 +286,23 @@ def _in_household(session, tid: int) -> bool:
     print("refusing: that traveler is in a household. The person asks from their own account "
           "(/account/traveller) and a manager of the household approves it")
     return True
+
+
+def _household_manager_cmd(session, args: list[str]) -> int:
+    """SPEC-17 §3.2: the way out when every manager of a household waits to be
+    confirmed and nobody is left who could."""
+    from app import households
+    from app.models import User
+    if len(args) not in (1, 3) or (len(args) == 3 and args[1] != "--with"):
+        print("usage: household-manager <username> [--with <someone in the household>]")
+        return 2
+    people = [session.query(User).filter_by(username=n).one_or_none() for n in args[::2]]
+    if None in people:
+        print("no such user")
+        return 1
+    problem = households.by_operator(session, people[0], people[1].id if len(people) > 1 else None)
+    print(problem or f"{people[0].username} manages their household")
+    return 1 if problem else 0
 
 
 def _delete_account_cmd(session, args: list[str]) -> int:
@@ -401,10 +477,12 @@ def main(argv: list[str]) -> int:
                 who = session.get(User, r.user_id).username if r.user_id else "—(open)"
                 print(f"{r.client_name:30} {state:8} user={who:16} last_used={r.last_used_at}")
         elif cmd in ("create-user", "set-password", "set-email", "make-admin", "list-users",
-                     "link-traveler"):
+                     "mfa-clear", "mfa-link", "mfa-confirm", "link-traveler"):
             return _user_cmd(session, cmd, args)
         elif cmd == "delete-account":
             return _delete_account_cmd(session, args)
+        elif cmd == "household-manager":
+            return _household_manager_cmd(session, args)
         elif cmd == "oauth-client":
             return _oauth_client_cmd(session, args)
         elif cmd in ("demo-seed", "demo-roll"):
@@ -528,9 +606,9 @@ def main(argv: list[str]) -> int:
             for name in integrations.deprecated_env():
                 print(f"  deprecated: {name} is still set (SPEC-8 D-150)")
         elif cmd == "secrets-rotate":
-            from app import integrations, secretbox
+            from app import integrations, second_step, secretbox
             try:
-                n = integrations.rotate(session)
+                n = integrations.rotate(session) + second_step.rotate(session)
             except (integrations.ConnectionProblem, secretbox.SecretError) as err:
                 print(f"secrets-rotate: {err}")
                 return 1

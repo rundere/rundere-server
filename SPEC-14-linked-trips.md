@@ -102,6 +102,8 @@ port. The host must be reachable from it.
   ends.** Settled while building the host side.
   - **It pauses** while the owner is deactivated or waiting to be deleted, and while hosting
     is off. The guest server keeps its copy and asks again later (§5.4).
+    It also pauses when it was made with only a password and a second step now protects the
+    account, until the person says it was them (SPEC-17 §3.2).
   - **It ends** when it is removed, the guest leaves, or the trip is deleted. The host keeps
     the credential's hash and the date for a year, and nothing else, so that the guest server
     is told to delete its copy (§5.1).
@@ -262,6 +264,7 @@ items' "who it is for" together (an item for everyone names nobody). Over that t
 | `guest_name`, `guest_server_id`, `guest_server` | From the guest server, for display only: length-limited plain text, never fetched |
 | `joined_at`, `last_seen_at`, `ended_at` | |
 | `created_by`, `created_at` | Who made it. Cleared when the trip passes to someone else |
+| `made_with` | `step`: made, or later kept, in a session that passed the person's proven second step. `paused`: it waits for them to say. Empty: made with only a password (SPEC-17 §3.2) |
 
 **An invitation nobody used is deleted** when it is cancelled, runs out, or its trip goes.
 
@@ -299,7 +302,7 @@ a link credential works nowhere else.
 - A wrong, used, expired or cancelled code gets the same `404`.
 - A credential that was removed, or whose trip is gone, gets `410`, so the guest
   server knows to delete its copy. An unknown credential gets `401`.
-- `410` means it ended for good. While the owner is away (§5.4) or hosting is off (§8)
+- `410` means it ended for good. While the link is paused (§5.4) or hosting is off (§8)
   the answer is a plain `404`: the guest server keeps its copy and tries again later.
 - **Rate limits** (`429` with `Retry-After`): codes that can't be used and unknown
   credentials by address, 30 in 10 minutes each, and a known link's requests by link, 120 an
@@ -363,6 +366,8 @@ can sign in.
 | The trip gets another owner (an admin assigns one, or an account deletion hands it over, D-242) | Go on, for the new owner to keep or remove. Unused invitations are deleted: they were the last owner's to give |
 | The owner is deactivated, or their account is waiting to be deleted | Pause: `404`, because nobody could take the trip back. They go on if the owner returns. The guest can still leave |
 | The trip has no owner | Go on. The admins control them (D-211) |
+| The owner's first second step is proven (SPEC-17 §3.2) | A link made with only a password pauses: `404`, and the guest keeps its copy. It goes on when the owner says it was them, or ends when they remove it. An unused invitation made that way is deleted |
+| The server requires a second step and the owner has none proven | A link made with only a password pauses, and such an invitation can't be used, until the owner sets one up and answers, or the requirement is lifted |
 | Hosting is turned off | Pause. They can still be seen and removed |
 
 ## 6. The guest side
