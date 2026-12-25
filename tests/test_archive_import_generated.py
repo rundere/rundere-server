@@ -88,6 +88,8 @@ class Odd:
 
     def shaped(self, shape):
         """Nearly what the app stores, so that one wrong part is reached at all."""
+        if self.r.random() < 0.05:
+            return None
         if self.r.random() < 0.25:
             return self.any()
         if isinstance(shape, dict):
@@ -412,7 +414,8 @@ def test_nothing_an_archive_holds_closes_a_page(env, sent, monkeypatch):
     trip_pages = [p for p in paths if _stands_for(p) == "trip"]
     for path in sorted(paths):
         kind = _stands_for(path)
-        for values in _some(ids[kind], len(ids[kind]) if path in trip_pages else most, r) if kind else [{}]:
+        every = path in trip_pages or kind == "fid"      # each finding's own page reads other parts
+        for values in _some(ids[kind], len(ids[kind]) if every else most, r) if kind else [{}]:
             _open(c, path.format(**values), bad)
     # The same things as an assistant reads them.
     for name in ("list_trips", "dashboard", "list_journal_entries", "list_documents", "list_saved_places",
@@ -439,6 +442,67 @@ def test_nothing_an_archive_holds_closes_a_page(env, sent, monkeypatch):
     plan = archive_rows.check(path, 100 * 1024 * 1024)
     assert len(plan["trips"]) == len(ids["trip"])
     assert not [t["problem"] for t in plan["trips"] if t["problem"]]
+
+
+def _full(shape):
+    """A value with every part that app/archive_shapes.py knows."""
+    if isinstance(shape, list):
+        return [_full(shape[0])]
+    if isinstance(shape, dict):
+        inner = getattr(shape, "shape", None)
+        return {k: _full(v) for k, v in shape.items()} if inner is None else {
+            k: _full(inner) for k in (("NOK",) if isinstance(inner, dict) else ("per_EUR", "per_USD"))}
+    return {"number": 2, "bool": True, "code": "NOK", "day": "2031-06-02"}.get(shape, "text")
+
+
+def _without(value, path=()):
+    """`value` with null in one place, and without that place, for every place in it."""
+    for key in value if isinstance(value, dict) else range(len(value)):
+        for inner in _without(value[key], (*path, key)) if isinstance(value[key], (dict, list)) else ():
+            yield {**value, key: inner} if isinstance(value, dict) else [inner]
+        if isinstance(value, dict):
+            yield {**value, key: None}
+            yield {k: v for k, v in value.items() if k != key}
+        else:
+            yield [None]
+
+
+def test_null_or_nothing_in_any_known_place_closes_no_page(sent):
+    """Each part a page reads from loose JSON, once null and once not there."""
+    assert _full(archive_shapes.FINDING)["rates"] == {"NOK": {"per_EUR": 2, "per_USD": 2}}
+    ways = [*_without(_full(archive_shapes.FINDING))]
+    topics = ("currency", "language", "food", "events", "weather", "safety")
+
+    def edit(d):
+        if d["name"] != "Lofoten by ferry":
+            return
+        first = {**d["discover"]["findings"][0], "items": []}
+        d["discover"]["findings"] = [{**first, "topic": t, "place_key": f"NO:{n}", "data": data}
+                                     for t in topics for n, data in enumerate(ways)]
+        for key, shape in archive_shapes.PLAN.items():
+            if key != "context":
+                d["packing"]["plan"][key] = [way[0] for way in _without(_full(shape))]
+
+    def entries(d):
+        d["entries"] = [{**d["entries"][0], "id": f"null-{n}", "values": v}
+                        for n, v in enumerate(_without({"tags": ["text"]}))]
+    ada = _user()
+    c = _web(ada)
+    from test_archive_import import _change, _import
+    doc = _import(ada, _change(sent["zip"], edit={"trips/": edit, "journal.json": entries}), c)
+    assert doc["status"] == "done" and doc["did"]["in_trips"]["findings"] == len(ways) * len(topics)
+    bad: list = []
+    with SessionLocal() as s:
+        found = [(f.trip_id, f.id, f.topic) for f in s.query(m.DiscoveryFinding).filter_by(user_id=ada.id)]
+    trip = found[0][0]
+    for url in (f"/trips/{trip}", f"/trips/{trip}/costs", f"/trips/{trip}/packing", "/journal",
+                f"/trips/{trip}/finding/{found[0][1]}/calculator"):
+        _open(c, url, bad)
+    for _, fid, topic in found:
+        if topic in ("currency", "language", "food"):      # the three kinds of editor
+            _open(c, f"/trips/{trip}/finding/{fid}/edit", bad)
+    _tool(ada, "get_trip", bad, trip_id=trip)
+    assert not bad, f"{len(bad)} of them, first {bad[:5]}"
 
 
 def test_a_value_of_another_kind_is_refused_and_never_an_error(env, sent):

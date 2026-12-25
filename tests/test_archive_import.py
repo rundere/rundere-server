@@ -170,7 +170,7 @@ if DEPS:
         form = {}
         for tag in re.findall(r"<input[^>]+>", page.text):
             name, value = re.search(r'name="([^"]+)"', tag), re.search(r'value="([^"]*)"', tag)
-            if name and " checked" in tag:
+            if name and (" checked" in tag or 'type="hidden"' in tag):
                 form[name[1]] = value[1]
         return at, page.text, form
 
@@ -593,7 +593,7 @@ if DEPS:
         c = _web(eve)
         # Someone else's id gets the answer an id of nobody's gets.
         pages = [_offer(c, past([(THERE, i)]))[1] for i in (hers.id, "0" * 8 + hers.id[8:])]
-        plain = [re.sub(r"/account/import/[\w-]+", "", p) for p in pages]
+        plain = [re.sub(r'/account/import/[\w-]+|value="[0-9a-f]{64}"', "", p) for p in pages]
         assert plain[0] == plain[1] and hers.id not in pages[0]
         # Her own is only "already here", by its name, and nothing is written to it.
         _, page, _ = _offer(c, past([(THERE, own_id), (HOSTED, "x"), ("bad id!", "\n"), ("", "")]))

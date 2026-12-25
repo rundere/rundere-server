@@ -4,8 +4,9 @@
 A finding's `data`, a journal entry's `values` and a packing plan's notes are kept
 as JSON, and pages, the API and MCP read parts of it as text, a number or a list
 without looking twice. Here is what each part they read has to be. One of another
-kind is left out, or the page that reads it would fail each time it is opened. A
-part nobody reads is kept as it is.
+kind is left out, or the page that reads it would fail each time it is opened. So is
+one that is null: `get("rates", {})` takes that for present. A part nobody reads is
+kept as it is.
 """
 from __future__ import annotations
 
@@ -107,9 +108,13 @@ def _shaped(value, shape, lost: Counter):
     if isinstance(shape, dict) and isinstance(value, dict):
         each = getattr(shape, "shape", None)
         # `Each` is an empty dict, so ask for None and not for truth.
-        out = {k: _shaped(v, shape.get(k, ANY) if each is None else each, lost)
-               for k, v in value.items()}
-        return {k: v for k, v in out.items() if v is not _OUT}
+        out = {}
+        for k, v in value.items():
+            part = shape.get(k, ANY) if each is None else each
+            new = _shaped(v, part, lost)
+            if new is not _OUT and (new is not None or part == ANY):
+                out[k] = new
+        return out
     if isinstance(shape, list) and isinstance(value, list):
         rows = [_shaped(v, shape[0], lost) for v in value]
         # Nothing writes an empty place in a list, and a page would read from it.

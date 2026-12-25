@@ -30,6 +30,7 @@ person's own rows and nowhere else (D-295).
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from collections import Counter
@@ -335,18 +336,29 @@ def _mine(session: Session, user: User) -> dict:
         return {}
     row = archive._traveller(me, user.id)
 
-    def saved(model, part: str) -> bool:
-        return bool((archive._profile(session, model, archive._shown(me, user.id, part))
-                     or {}).get("values"))
-    return {**{k: row[k] or None for k in _TRAVELLER},
-            "homes": len(archive._homes(session, archive._shown(me, user.id, "homes"))),
+    def saved(model, part: str) -> dict:
+        return (archive._profile(session, model, archive._shown(me, user.id, part)) or {}).get("values") or {}
+    full = {**{k: row[k] or None for k in _TRAVELLER},
+            "homes": archive._homes(session, archive._shown(me, user.id, "homes")),
             "discovery": saved(DiscoveryProfile, "preferences"),
             "packing": saved(PackingProfile, "packing"),
             "look": {"theme": user.ui_theme or "base",
                      "scenery": True if user.scenery is None else bool(user.scenery),
-                     "theme_every": user.theme_every or "day", "theme_fallback": user.theme_fallback},
-            # Another account's words: blank above, and why (D-294).
-            "notice": {k: who.notice(me, user.id, part) for k, part in _PART.items()}}
+                     "theme_every": user.theme_every or "day", "theme_fallback": user.theme_fallback}}
+    # Another account's words: blank above, and why (D-294).
+    notice = {k: who.notice(me, user.id, part) for k, part in _PART.items()}
+    return {**full, "homes": len(full["homes"]), "discovery": bool(full["discovery"]),
+            "packing": bool(full["packing"]), "notice": notice,
+            # What `seen` is made of: all of it, but of another account's only whose it is.
+            "whole": {k: ["kept", getattr(me, who.PARTS[_PART[k]])] if notice.get(k) else ["mine", v]
+                      for k, v in full.items()}}
+
+
+def seen(token: str, key: str, whole) -> str:
+    """A digest of what someone has here for one of VALUES. The preview's form carries
+    it, so that the import replaces only what was on the page they answered."""
+    said = json.dumps([token, key, whole], sort_keys=True, default=str)
+    return hashlib.sha256(said.encode()).hexdigest()
 
 
 def _theirs(plan: dict) -> dict:
@@ -380,6 +392,18 @@ def shown(key: str, value) -> str:
     return value if len(value) <= 120 else value[:119] + "…"
 
 
+def _settle(session: Session, row: Document, before: date | None = None) -> None:
+    """How long a file of the archive stays, decided once its trip is known: what the
+    rule says, never sooner than the day it had `before` it got its trip, and at least
+    KEEP_DAYS from now unless an import gave it that already. So someone who sees their
+    files here and deletes the old account can still download one that is due
+    (SPEC-13 §7.4)."""
+    rule = documents_svc.removal_date(session, row)
+    soon = _today() + timedelta(days=KEEP_DAYS) if row.kept_until is None else rule
+    if (day := max(rule, before or rule, soon)) > rule:
+        row.kept_until = day
+
+
 def leaving(session: Session, plan: dict, here: Here, *, coming: bool = False) -> dict:
     """The archive's files that are here and that the retention rule (D-196) removes
     within KEEP_DAYS, each with its day. With `coming`, also those that the import
@@ -402,6 +426,11 @@ def leaving(session: Session, plan: dict, here: Here, *, coming: bool = False) -
         if i in local:
             doc = files[local[i]]
             on = documents_svc.removal_date(session, doc)
+            head = heads.get(trip_id)
+            if (coming and doc.trip_id is None and head is not None and not head["problem"]
+                    and here.find("trip", trip_id) == (None, False)):
+                # It gets its trip, whose date can only make it stay longer.
+                on = max(on, documents_svc.keep_until(ends(head["start"], head["end"]), doc.created_at))
             if coming and doc.kept_until is None:
                 on = max(on, soon)
             name = doc.filename or name
@@ -439,8 +468,6 @@ def preview(session: Session, user: User, plan: dict) -> dict:
     for t in plan["trips"]:
         left_out.update(t["left_out"])
     out = offer(session, user, plan, here)
-    for v in out["values"]:
-        v["mine"], v["theirs"] = (shown(v["key"], v[k]) if v[k] else "" for k in ("mine", "theirs"))
     return {**{k: plan[k] for k in ("username", "exported_at", "shared", "count", "unknown")}, **out,
             "me": (plan["me"] or {}).get("name") or "", "left_out": left_out,
             "leaving": leaving(session, plan, here, coming=True)}
@@ -461,20 +488,10 @@ def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
         Trip.id, Trip.name).filter(Trip.id.in_(ids[at:at + CHUNK]))}
     for t in trips:                      # theirs may have another name than the file's
         t["here"] = names.get(t["local"])
-    mine, theirs, values = _mine(session, user), _theirs(plan), []
-    if mine:
-        came = here.same or here.profile_came()
-        for key, label in VALUES.items():
-            a, b = mine[key], theirs[key]
-            # Homes and preferences are lists: two that are filled in may differ,
-            # so ask. Once it all came over, an empty one was emptied here.
-            if not b or a == b and key in (*_TRAVELLER, "look"):
-                continue
-            empty = not a                # never the theme, whose default looks chosen (D-295)
-            # Taking it deletes what another account left there, so they tick it themselves (D-294).
-            notice = mine["notice"].get(key)
-            values.append({"key": key, "label": label, "mine": a, "theirs": b, "has": not empty,
-                           "notice": notice, "use": empty and not came and not notice})
+    # The archive's own values. What is here beside them is asked each time the page is
+    # shown (`beside`): they may fill something in while it is open.
+    values = [{"key": k, "theirs": shown(k, b), "is": seen("", k, b)}
+              for k, b in _theirs(plan).items() if b]
     people = [{**{k: p[k] for k in ("person", "name", "in_household")}, "local": m.local is not None, "known": m.row and m.row.display_name,
                "same": m.sure, "came": m.came, "gone": m.gone, "namesake": m.namesake}
               for p, m in zip(plan["people"], match_people(session, user, plan, here))]
@@ -488,7 +505,25 @@ def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
         1 for i, k in zip(plan["ids"]["place"], plan["place_keys"])
         if k in keys or here.find("place", i)[0])
     return {"trips": trips, "values": values, "people": people, "kinds": kinds,
-            "rewritten": len(rewritten(session, plan, here))}
+            "came": here.same or here.profile_came(), "rewritten": len(rewritten(session, plan, here))}
+
+
+def beside(session: Session, user: User, offer: dict, token: str) -> list[dict]:
+    """The archive's values next to what they have now, and which is ticked."""
+    mine, theirs, out = _mine(session, user), {v["key"]: v for v in offer["values"]}, []
+    for key, label in VALUES.items() if mine else ():
+        a, b = mine[key], theirs.get(key)
+        # Homes and preferences are lists: two that are filled in may differ,
+        # so ask. Once it all came over, an empty one was emptied here.
+        if b is None or key in (*_TRAVELLER, "look") and seen("", key, a) == b["is"]:
+            continue
+        # Taking it deletes what another account left there, so they tick it themselves (D-294).
+        notice = mine["notice"].get(key)
+        out.append({"key": key, "label": label, "mine": shown(key, a) if a else "", "theirs": b["theirs"],
+                    "has": bool(a),      # always for the theme, whose default looks chosen (D-295)
+                    "notice": notice, "use": not a and not offer["came"] and not notice,
+                    "seen": seen(token, key, mine["whole"][key])})
+    return out
 
 
 def _people_of(session: Session, user: User) -> list[TravelerIdentity]:
@@ -513,6 +548,7 @@ class Choices:
     same: set[str] = field(default_factory=set)          # persons who are one of theirs
     household: set[str] = field(default_factory=set)     # persons to bring into it
     values: set[str] = field(default_factory=set)        # their own values to replace
+    seen: dict[str, str] = field(default_factory=dict)   # what the page showed they had (`seen`)
     again: bool = False                  # bring back what they deleted, besides trips
     copies: set[int] = field(default_factory=set)        # trips here already, to have twice
     journal: bool = False                # a second copy of entries that say something else
@@ -926,32 +962,37 @@ class Import:
         keys = {k: i for k, i in self.s.query(SavedPlace.place_key, SavedPlace.id)
                 .filter(SavedPlace.owner_id == self.user_id)}
         self.s.commit()
-        filings: list[tuple[str, dict]] = []             # (place here, filing)
         same: list[tuple[str, str]] = []
+        making, twins = set(), []        # places of one key, of which the first may not fit
+
+        def here_too(p: dict) -> None:
+            # The same place, saved here too: theirs stays as it is.
+            self._count("place", "here")
+            same.append((p["id"], keys[p["place_key"]]))
         for p in doc["places"]:
-            filed = p["filed_to"]
-            local = self.maps.get("place", p["id"])
-            if local is None and p["place_key"] in keys:
-                # The same place, saved here too: theirs stays as it is.
-                local = keys[p["place_key"]]
-                self._count("place", "here")
-                same.append((p["id"], local))
-                self.here.added("place", p["id"], local)
-            elif not self._wanted("place", p["id"]):
-                pass
-            else:
+            if self.maps.get("place", p["id"]) is None and p["place_key"] in keys:
+                here_too(p)
+            elif p["place_key"] in making and self.maps.get("place", p["id"]) is None:
+                twins.append(p)
+            elif self._wanted("place", p["id"]):
                 row = self._made("place", lambda: self._place(p, links))
-                if row is None:
-                    continue
-                keys[row.place_key], local = row.id, row.id
-                rows.append((p["id"], [row]))
-            if local is not None:
-                filings += [(local, f) for f in filed]
+                if row is not None:
+                    making.add(row.place_key)
+                    rows.append((p["id"], [row]))
+        self._add_all("place", rows)
+        keys = {r.place_key: r.id for i, (r,) in rows if self.maps.get("place", i)}
+        for p in twins:
+            if p["place_key"] in keys:
+                here_too(p)
+            else:
+                self._count("place", "unfit")
         self._begin()
         self._remember("place", same)
         self._commit()
-        self._add_all("place", rows)
-        self._filings(filings)
+        for origin, local in same:
+            self.here.added("place", origin, local)
+        self._filings([(local, f) for p in doc["places"]
+                       if (local := self.maps.get("place", p["id"])) for f in p["filed_to"]])
         lists = []
         for lst in doc["lists"]:
             if self._wanted("list", lst["id"]) and (
@@ -1023,10 +1064,10 @@ class Import:
                 row = self.s.get(model, local)
                 if row is None or row.owner_id != self.user_id or row.trip_id is not None:
                     continue
-                day_before = documents_svc.removal_date(self.s, row) if model is Document else None
+                before = documents_svc.removal_date(self.s, row) if model is Document else None
                 row.trip_id = trip
-                if day_before and documents_svc.removal_date(self.s, row) < day_before:
-                    row.kept_until = day_before
+                if before:
+                    _settle(self.s, row, before)
             self._commit()
 
     def _journal(self) -> None:
@@ -1152,7 +1193,7 @@ class Import:
                                                   scanned=self._begin)
                 if created:
                     row.created_at = _uploaded(d["uploaded_at"])
-                self._least(row)
+                _settle(self.s, row)
                 self._remember("document", [(d["id"], row.id)])
                 local = row.id
                 self._commit()
@@ -1173,21 +1214,14 @@ class Import:
                 self._count("document", "refused")
                 self._step()
 
-    def _least(self, row: Document) -> None:
-        """At least KEEP_DAYS here, once: someone who sees their files here and deletes
-        the old account still has time to download one that is due (SPEC-13 §7.4)."""
-        soon = _today() + timedelta(days=KEEP_DAYS)
-        if row.kept_until is None and documents_svc.removal_date(self.s, row) < soon:
-            row.kept_until = soon
-
     def _stay(self, doc: list[dict]) -> None:
-        """The same for the archive's files that are here already."""
+        """How long the archive's files that are here already stay."""
         ids = [local for d in doc if d["path"] and (local := self.maps.get("document", d["id"]))]
         for at in range(0, len(ids), CHUNK):
             self._begin()
             for row in self.s.query(Document).filter(Document.id.in_(ids[at:at + CHUNK]),
                                                      Document.owner_id == self.user_id):
-                self._least(row)
+                _settle(self.s, row)
             self._commit()
 
     # ------------------------------------------------------------------ their own values
@@ -1195,15 +1229,19 @@ class Import:
         """The values they chose to take from the archive, and no other."""
         from app import acting
         user = self._begin()
-        mine = _mine(self.s, user)
-        if not mine:
+        if user.traveler_id is None:
             self.s.commit()
             return
         theirs, links = _theirs(self.plan), Links()
-        want = {k for k in self.choices.values if k in VALUES and theirs[k]}
+        done = {k for k, label in VALUES.items() if label in self.state["values"]}   # by a run that stopped
+        want = {k for k in self.choices.values if k in VALUES and theirs[k]} - done
         doc = self.r.json("profile/traveller.json", "traveller")
         try:
             me = acting.hold_own(self.s, user)       # still theirs, until this is saved (D-294)
+            # Held, so nothing changes any more: is it still what the page showed?
+            now = _mine(self.s, user)["whole"]
+            stale = {k for k in want if self.choices.seen.get(k) != seen(self.state["token"], k, now[k])}
+            want -= stale
             values = traveller_values(doc["traveller"]) if doc["traveller"] else {}
             for part in sorted({_PART[k] for k in want if k in _PART}):
                 who.start_over(self.s, me, user.id, part)
@@ -1225,6 +1263,10 @@ class Import:
                     synchronize_session=False)
                 self.s.add(row)
             self.s.flush()
+            if stale:
+                self.state["notes"].append(
+                    "Yours stays, because it changed after the preview was shown: "
+                    + ", ".join(VALUES[k] for k in VALUES if k in stale) + ".")
         except Exception as ex:
             self.s.rollback()
             if not isinstance(ex, Unfit):
@@ -1236,7 +1278,7 @@ class Import:
             look = theirs["look"]
             user.ui_theme, user.scenery = look["theme"], look["scenery"]
             user.theme_every, user.theme_fallback = look["theme_every"], look["theme_fallback"]
-        self.state["values"] = [VALUES[k] for k in VALUES if k in want]
+        self.state["values"] = [VALUES[k] for k in VALUES if k in want | done]
         self._remember(ME, [(ME, str(user.traveler_id))], {ME: self.plan["me_origins"]})
         self._commit()
 

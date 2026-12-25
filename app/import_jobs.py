@@ -31,7 +31,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app import archive_import, archive_rows, import_store
-from app.archive_jobs import SPACE_MARGIN, _free_bytes, _private_folder, _remove, folder_for, root
+from app.archive_jobs import SPACE_MARGIN, _free_bytes, _remove, folder_for, root
 from app.archive_read import DAMAGED, BadArchive
 from app.db import SessionLocal
 from app.models import (TripActivity, TripBudgetItem, TripExpense, TripExpenseComment, User)
@@ -194,9 +194,11 @@ def launch(user_id: str, token: str, choices: archive_import.Choices) -> bool:
         import_store.hold(token)
         _save(user_id, doc)
         _EXECUTOR.submit(_execute, user_id, taken, doc)
-    except BaseException:
+    except BaseException as ex:
         import_store.release(token)
         _done_with(user_id)
+        if isinstance(ex, archive_import.Stopped):
+            return False
         raise
     return True
 
@@ -225,9 +227,11 @@ def carry_on(user_id: str) -> bool:
                         for kind, row in doc["did"].items()})
         _save(user_id, doc)
         _EXECUTOR.submit(_execute, user_id, taken, doc)
-    except BaseException:
+    except BaseException as ex:
         import_store.release(doc["token"])
         _done_with(user_id)
+        if isinstance(ex, archive_import.Stopped):
+            return False
         raise
     return True
 
@@ -238,7 +242,12 @@ def _done_with(user_id: str) -> None:
 
 
 def _save(user_id: str, doc: dict) -> None:
-    import_store.write_private(_private_folder(user_id) / _FILE, doc)
+    """The upload made the folder. Without one the account was deleted meanwhile, and
+    making it again would keep the names of its trips for good (§3.5)."""
+    try:
+        import_store.write_private(_path(user_id), doc)
+    except FileNotFoundError:
+        raise archive_import.Stopped from None
 
 
 # --------------------------------------------------------------------------- the worker
@@ -293,7 +302,7 @@ def _run(user_id: str, taken: Path, doc: dict) -> None:
         try:
             doc["status"] = STOPPED
             _save(user_id, doc)
-        except OSError:                  # a full disk: the old state reads as stopped
+        except (OSError, archive_import.Stopped):    # a full disk: the old state reads as stopped
             pass
 
 

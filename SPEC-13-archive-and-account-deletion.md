@@ -1011,9 +1011,14 @@ How it is built:
 - **Left out for now, attached later.** When a trip comes in a later import, the journal entries,
   files and captures that came before it get their link to it, if that is still empty. A file never goes
   sooner for it: where the trip's date would remove it earlier, it keeps the day it had.
+- **What they were shown is what is replaced.** The preview compares the archive's values about the importer
+  with what is here each time it is opened. Its form carries a digest of what it showed for each, never the
+  value. Where what is here differs from that when the import runs, or the form says nothing, theirs stays
+  and the summary names it.
 - **How long files stay.** They keep the rule of D-196: 12 months after their trip ends, or after they
   were first stored. For an old trip that day can be past, so every file in the archive, also one that was
-  here already, stays at least 30 days from the import, once (`documents.kept_until`). The preview and the
+  here already, stays at least 30 days from the import, once (`documents.kept_until`). That is decided when
+  the file has its trip, as the latest of those days, and importing again doesn't renew it. The preview and the
   summary name those that go within the 30 days, each with its day (50 of them, and how many more), and
   the checklist says to download them before the old account is deleted. A file the rule removed here
   counts as gone, and can be brought back like anything else they had.
@@ -1173,7 +1178,7 @@ And for an account (`app/import_jobs.py`, `app/import_routes.py`, `app/archive_s
   cost, a text of 200,000 characters at most.
   What isn't in the schemas, such as a finding's data, a packing plan's notes or saved preferences, is held to the
   shape the app itself stores, field by field. A part of another shape is left out and counted, or the page
-  that reads it would fail from then on. A trip with a value that can't be right is named in the preview and stays
+  that reads it would fail from then on. So is a null where the app reads a value. A trip with a value that can't be right is named in the preview and stays
   out. The rest comes over.
 - **One bad row costs one row**, also for a reason nobody thought of. Only the server failing (a full disk, no
   database) stops an import, and then "Carry on" does the rest.

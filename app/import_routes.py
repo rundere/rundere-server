@@ -196,6 +196,8 @@ def _preview(request: Request, session: Session, user: User, token: str) -> HTML
     person = session.get(User, user.id)
     me = session.get(TravelerIdentity, person.traveler_id) if person.traveler_id else None
     theirs = offer["me"]
+    # As it is now, and not as it was when they sent the file.
+    offer["values"] = archive_import.beside(session, person, offer, token)
     return _show(
         request, "account_import.html", u=user, error="", token=token, offer=offer,
         made_on=fmt_date(offer["exported_at"][:10]), fmt_date=fmt_date,
@@ -231,6 +233,7 @@ def _start(request: Request, user: User, token: str, form: dict[str, str]):
         trips={n for n in range(len(offer["trips"])) if f"trip-{n}" in form},
         same=persons("same"), household=persons("household"),
         values={k for k in archive_import.VALUES if form.get(f"value-{k}") == "archive"},
+        seen={k: form[f"seen-{k}"] for k in archive_import.VALUES if f"seen-{k}" in form},
         again=form.get("again") == "1",
         copies={n for n in range(len(offer["trips"])) if f"copy-{n}" in form},
         journal=form.get("journal-copies") == "1")

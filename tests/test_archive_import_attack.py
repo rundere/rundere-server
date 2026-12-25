@@ -117,6 +117,38 @@ def test_a_trip_that_comes_later_never_shortens_the_time_of_a_file(sent):
     assert dict(_stored(ada)) == before
 
 
+@pytest.mark.parametrize("ends,kept,stays", [(-3000, None, 30), (10, 3, 10), (-3000, 3, 3)])
+def test_a_file_that_gets_its_old_trip_stays_as_long_as_the_preview_says(sent, ends, kept, stays):
+    """The file came before without its trip and is due in 3 days. `ends`: the day the
+    rule gives it with its trip. `kept`: the day an earlier import gave it."""
+    ada = _user()
+    c = _web(ada)
+    today = datetime.now(timezone.utc).date()
+
+    def on(days):                        # what the rule counts 12 months from
+        return documents.add_months(today + timedelta(days=days), -documents.settings.retention_months)
+    data = _change(sent["zip"], edit=_lofoten(
+        lambda d: d.update(start_date=on(ends).isoformat(), end_date=on(ends).isoformat())))
+    form = _offer(c, data)[2]
+    _import(ada, data, c, drop=[k for k in form if k.startswith("trip-")])
+    with SessionLocal() as s:
+        for d in _all(s, m.Document, ada):
+            d.created_at = datetime.combine(on(3), datetime.min.time(), timezone.utc)
+            d.kept_until = kept and today + timedelta(days=kept)
+        s.commit()
+        filed = {d.id for d in _all(s, m.Document, ada) if d.purged_at is None}
+    page = _offer(c, data)[1]
+    _import(ada, data, c)
+    with SessionLocal() as s:
+        mine = {d.id for d in _all(s, m.Document, ada) if d.trip_id and d.id in filed}
+    due = {i: day for i, day in _stored(ada) if i in mine}
+    assert due and set(due.values()) == {today + timedelta(days=stays)}
+    from app.trips.routes import fmt_date
+    assert fmt_date((today + timedelta(days=stays)).isoformat()) in page
+    _import(ada, data, c)                # and once more gives no more days
+    assert {i: day for i, day in _stored(ada) if i in mine} == due
+
+
 # --------------------------------------------------------------------------- 3. numbers no column holds
 def _place(d):
     return {"lat": 1.0, "lon": 2.0, "label": "Here", "accuracy_m": HUGE}
@@ -292,6 +324,39 @@ def test_an_account_that_goes_during_a_scan_keeps_no_file(monkeypatch, sent, gon
     assert not folder.exists() or not list(folder.iterdir())
     with SessionLocal() as s:
         assert not _all(s, m.Document, ada)
+
+
+def test_an_account_deleted_during_the_last_count_leaves_no_summary(monkeypatch, sent):
+    ada, real = _user(), import_jobs.tally
+    c = _web(ada)
+    at, _, form = _offer(c, sent["zip"])
+
+    def tally(*a):
+        out = real(*a)
+        with SessionLocal() as s:
+            gone = account_purge.purge(s, ada.id)
+            s.commit()
+        account_purge.remove_files(gone)
+        return out
+    monkeypatch.setattr(import_jobs, "tally", tally)
+    c.post(at, data=form)
+    assert not import_jobs.folder_for(ada.id).exists()
+
+
+def test_a_second_place_of_a_key_never_points_at_one_that_was_refused(monkeypatch, sent):
+    ada = _user()
+
+    def twice(d):
+        d["places"].append({**d["places"][0], "id": "the-twin"})
+    first = json.loads(_files(sent["zip"])["places.json"])["places"][0]["id"]
+    real = archive_import.Import._add
+    monkeypatch.setattr(archive_import.Import, "_add", lambda self, kind, some: (
+        False if first in [i for i, _ in some] else real(self, kind, some)))
+    doc = _import(ada, _change(sent["zip"], edit={"places.json": twice}))
+    assert doc["status"] == "done" and doc["did"]["place"]["unfit"] == 2
+    with SessionLocal() as s:
+        here = {p.id for p in _all(s, m.SavedPlace, ada)}
+        assert {o.local_id for o in s.query(m.Origin).filter_by(user_id=ada.id, kind="place")} <= here
 
 
 def test_another_persons_import_gets_a_turn_between_steps(monkeypatch, sent):
@@ -710,3 +775,61 @@ def test_an_unlinked_accounts_archive_comes_in_whole_and_shows_no_name(sent, tmp
     assert _import(cy, data)["status"] == "done"
     details, rows, whose = _held_by(cy.traveler_id)
     assert details["nationality"] == "CA" and all(rows) and whose == {cy.id}
+
+
+# --------------------------------------------------------------------------- what the page showed
+def _fills_in(ada) -> None:
+    """Everything about them, entered here after the upload."""
+    with SessionLocal() as s:
+        t = s.get(m.TravelerIdentity, ada.traveler_id)
+        t.nationality, t.notes = "NZ", "zz-here-note"
+        s.add_all([m.HomeProfile(kind="home_airport", label="zz-here-house", iata="LHR", traveler_id=t.id),
+                   m.DiscoveryProfile(values={"allergies": "zz-here-nut"}, traveler_id=t.id),
+                   m.PackingProfile(values={"packing_style": "zz-here"}, traveler_id=t.id)])
+        s.get(m.User, ada.id).ui_theme = "random"
+        s.commit()
+
+
+_ASKED = ("nationality", "homes", "discovery", "packing")
+
+
+def test_the_preview_shows_what_is_here_now(sent):
+    ada = _user()
+    c = _web(ada)
+    at, _, form = _offer(c, _filled(sent))
+    assert all(form[f"value-{k}"] == "archive" for k in _ASKED)
+    _fills_in(ada)
+    page = c.get(at).text
+    assert "Keep mine: NZ" in page and "Keep mine: 1 home" in page
+    for key in _ASKED:
+        assert re.search(rf'name="value-{key}" value="mine" checked', page), key
+
+
+@pytest.mark.parametrize("change", [_fills_in, lambda ada: _left(ada.traveler_id)])
+def test_what_changed_after_the_page_was_shown_stays(sent, change):
+    """Also what another account left there, which that page didn't mention (D-294)."""
+    ada = _user()
+    c = _web(ada)
+    at, _, form = _offer(c, _filled(sent))
+    change(ada)
+    before = _held_by(ada.traveler_id)
+    c.post(at, data={**form, **{f"value-{k}": "archive" for k in (*_ASKED, "base_currency", "look")}})
+    after = _held_by(ada.traveler_id)
+    # What they hadn't filled in here is still theirs to take, unless it was hidden.
+    assert after[1] == before[1] and after[0]["nationality"] == "NZ"
+    assert after == before or change is _fills_in and after[0]["notes"] == "zz-here-note"
+    assert any("changed after the preview" in n and "Homes" in n
+               for n in import_jobs.state(ada.id)["notes"])
+
+
+@pytest.mark.parametrize("sent_back", [None, "0" * 64])
+def test_without_a_word_on_what_was_shown_nothing_is_replaced(sent, sent_back):
+    ada = _user()
+    _fills_in(ada)
+    before = _held_by(ada.traveler_id)
+    c = _web(ada)
+    at, _, form = _offer(c, _filled(sent))
+    form = {k: v for k, v in form.items() if not k.startswith("seen-")}
+    form |= {f"seen-{k}": sent_back for k in _ASKED if sent_back}
+    c.post(at, data={**form, **{f"value-{k}": "archive" for k in _ASKED}})
+    assert _held_by(ada.traveler_id) == before
