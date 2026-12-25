@@ -10,6 +10,8 @@ filter and the modals swap partials.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import uuid
@@ -23,7 +25,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from app import authn, places as places_svc, scope
@@ -4001,13 +4003,8 @@ def _save_through_host(request: Request, session: Session, trip_id: str, form,
                           and _typed_text(typed.get(k)) == opened.get(k, "")}
             if opened is not None and _tagged(session, trip_id, shown["tagged"]) == was_for:
                 shown["tagged"] = sorted(_tagged(session, trip_id, _people_of(session, a.id)))
-            now = _how_it_is_now(a, t, typed)
-            people = _tagged(session, trip_id, _people_of(session, a.id))
-            if shown["tagged"] is not None and _tagged(session, trip_id, shown["tagged"]) != people:
-                names = [n for (n,) in session.query(TravelerIdentity.display_name).filter(
-                    TravelerIdentity.id.in_(people)).order_by(TravelerIdentity.display_name)]
-                now.append({"label": "For", "value": ", ".join(names)})
-            said += " What you typed is still here. Save again to put it in place of what's there."
+            now = _how_it_is_now(session, a, t, typed, shown["tagged"])
+            said += _SAVE_AGAIN
         elif activity_id:
             activity_id, mine["version"] = None, ""
             said += " What you typed is still here. Save to add it as a new item."
@@ -4035,8 +4032,13 @@ def _typed_text(value) -> str:
     return (value or "").replace("\r\n", "\n")
 
 
-def _how_it_is_now(a: TripActivity, t, typed: dict) -> list[dict]:
-    """The item's fields that differ from what was typed, as they are."""
+_SAVE_AGAIN = " What you typed is still here. Save again to put it in place of what's there."
+
+
+def _how_it_is_now(session: Session, a: TripActivity, t, typed: dict,
+                   tagged: list[int] | None) -> list[dict]:
+    """What of the item differs from what was typed and ticked, as it is. `tagged`: None
+    when the form didn't ask who it is for."""
     values, rows = a.values or {}, []
     if a.type != t.key:
         rows.append({"label": "Type", "value": activity_types.get_type(a.type).label})
@@ -4045,6 +4047,11 @@ def _how_it_is_now(a: TripActivity, t, typed: dict) -> list[dict]:
     for f in activity_types.get_type(a.type).fields:
         if (values.get(f["key"]) or "") != _typed_text(typed.get(f["key"])):
             rows.append({"label": f["label"], "value": values.get(f["key"]) or "(empty)"})
+    people = _tagged(session, a.trip_id, _people_of(session, a.id))
+    if tagged is not None and _tagged(session, a.trip_id, tagged) != people:
+        names = [n for (n,) in session.query(TravelerIdentity.display_name).filter(
+            TravelerIdentity.id.in_(people)).order_by(TravelerIdentity.display_name)]
+        rows.append({"label": "For", "value": ", ".join(names)})
     return rows
 
 
@@ -4256,7 +4263,14 @@ def edit_activity(trip_id: str, activity_id: str, request: Request,
         _activity_modal_ctx(request, trip_id, mode="edit",
                             action=f"/trips/{trip_id}/activity/{a.id}",
                             atype=a.type, values=a.values or {}, session=session,
-                            tagged=who.activity_map(session, [a.id]).get(a.id)))
+                            tagged=_people_of(session, a.id))
+        | {"version": _form_version(session, a)})
+
+
+def _form_version(session: Session, a: TripActivity) -> str:
+    """A digest of what the item form writes: the type, the fields and who it is for."""
+    return hashlib.sha256(json.dumps([a.type, a.values or {}, _people_of(session, a.id)],
+                                     sort_keys=True).encode()).hexdigest()[:32]
 
 
 def _collect_values(t: activity_types.ActivityType, form) -> dict:
@@ -4318,11 +4332,31 @@ async def update_activity(trip_id: str, activity_id: str, request: Request,
     if (a is None or a.trip_id != trip_id
             or scope.trip_or_none(session, request, trip_id) is None):
         return HTMLResponse("", status_code=404)
-    form = await request.form()
+    # Not on the event loop: it looks places up, and it may wait for another save.
+    return await run_in_threadpool(_save_here, request, session, a, await request.form())
+
+
+def _save_here(request: Request, session: Session, a: TripActivity, form) -> HTMLResponse:
+    """Save the item form. One that was open while someone else changed the item, here or on
+    another server, comes back with both instead (D-296): their change isn't undone by
+    somebody who never saw it. A form without a version is from before there was one."""
+    trip_id, version = a.trip_id, form.get("version") or ""
     t = activity_types.get_type(form.get("activity_kind") or a.type)
-    values, geo = prepare_activity(t.key, _collect_values(t, form),
+    typed = _collect_values(t, form)
+    if version and version != _form_version(session, a):
+        return _changed_meanwhile(request, session, a, t, typed, form)
+    values, geo = prepare_activity(t.key, typed,
                                    old_geo=a.geo if a.type == t.key else None,
                                    session=session, trip_id=trip_id, activity_id=a.id)
+    # Looked at again with the item held, as a change from another server holds it. An
+    # UPDATE, because SQLite ignores FOR UPDATE; it changes nothing.
+    if not session.execute(text("UPDATE trip_activities SET id = id WHERE id = :id"),
+                           {"id": a.id}).rowcount:
+        return HTMLResponse("", status_code=404)
+    session.refresh(a)
+    if version and version != _form_version(session, a):
+        session.rollback()                       # let go of it, and read it again
+        return _changed_meanwhile(request, session, a, t, typed, form)
     a.type = t.key
     a.values = values
     a.geo = geo
@@ -4333,6 +4367,20 @@ async def update_activity(trip_id: str, activity_id: str, request: Request,
         who.set_travelers(session, a.id, trip_id, form.getlist("traveler_ids"))
     session.commit()
     return _redirect(f"/trips/{trip_id}")
+
+
+def _changed_meanwhile(request: Request, session: Session, a: TripActivity, t, typed: dict,
+                       form) -> HTMLResponse:
+    tagged = ([int(x) for x in form.getlist("traveler_ids") if x.isdecimal()]
+              if "travelers_shown" in form else None)
+    ctx = _activity_modal_ctx(request, a.trip_id, mode="edit",
+                              action=f"/trips/{a.trip_id}/activity/{a.id}", atype=t.key,
+                              values=typed, session=session, tagged=tagged)
+    ctx.update(version=_form_version(session, a),
+               now=_how_it_is_now(session, a, t, typed, tagged),
+               save_error="Someone changed this item in the meantime, so your change wasn't "
+                          "saved." + _SAVE_AGAIN)
+    return templates.TemplateResponse(request, "_activity_modal.html", ctx)
 
 
 @router.post("/{trip_id}/activity/{activity_id}/delete", response_class=HTMLResponse)

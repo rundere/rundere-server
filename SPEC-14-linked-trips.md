@@ -557,6 +557,13 @@ saved, because only the answer may have been lost. Everything typed stays, nothi
 changes, and saving again is safe. Nothing is queued, as with the apps' own writes (D-264).
 An app or assistant gets `503`, or `409` for a stale item, with the reason in words.
 
+**The host's own item form** does the same for the people there. It carries a digest of what it
+writes (the type, the fields, who it is for) from when it was opened, and a save compares it
+while it holds the item. If somebody changed the item meanwhile, on either server, the form
+comes back with what was typed beside how the item is now, and nothing is written until it is
+saved again. This is the web's form on every trip. The API's calls name single fields and
+stay as they are.
+
 **Someone who waits for the trip's owner** (SPEC-16 §6) changes nothing through a link they
 had before they got an account: it is read-only until the owner lets them in. A manager who
 acts for a person gets nothing from that person's link, on either server.

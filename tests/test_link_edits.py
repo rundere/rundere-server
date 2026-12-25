@@ -15,7 +15,7 @@ from sqlalchemy import event
 
 from test_trip_links import API, NEVER, SECRET, _fill, client, w   # noqa: F401 - `w` is a fixture
 
-from app import link_edits, link_payload, link_routes, models as m, trip_links
+from app import authn, link_edits, link_payload, link_routes, models as m, trip_links
 from app.auth import RateLimiter
 from app.config import settings
 from app.db import SessionLocal, engine
@@ -191,7 +191,10 @@ def test_only_a_travellers_link_changes_anything(w, ed):   # noqa: F811
     for r in (ben.add(), ben.send("lock", ref, stolen),
               ben.send("change", ref, stolen, item={"cancelled": True})):
         assert (r.status_code, r.json()) == (403, {"version": 1, "code": "not_allowed"})
-    for head in ({}, w.heads["ana"], {"Authorization": f"Bearer {secrets.token_urlsafe(32)}"}):
+    with SessionLocal() as s:                             # the owner's own browser is nobody here
+        web = authn.issue_web_token(s.get(m.User, w.ids["ana"]))
+    for head in ({}, {"Cookie": f"{settings.auth_cookie_name}={web}"}, w.heads["ana"],
+                 {"Authorization": f"Bearer {secrets.token_urlsafe(32)}"}):
         assert client.post(PATH, headers=head, json={}).status_code == 401
     assert client.get(PATH, headers=ed.head).status_code == 405
     assert client.delete(f"{PATH}/{ref}", headers=ed.head).status_code == 404
@@ -669,6 +672,50 @@ def test_leaving_and_coming_back_starts_no_new_count(w, ed, monkeypatch):   # no
     monkeypatch.setattr(link_edits, "MAX_A_DAY", 1)
     assert again.send("change", _edits(w)[0].activity_id, item={"cancelled": True}
                       ).status_code == 429
+
+
+@pytest.mark.parametrize("when", ["open", "saving"])
+def test_a_form_that_was_open_does_not_undo_it_unseen(w, ed, monkeypatch, when):   # noqa: F811
+    """Ana has the item's form open, or is just saving it, while Mum changes the item."""
+    from app.trips import routes
+    ref, ana = w.item("dining", DINNER), w.heads["ana"]
+    path = f"/trips/{w.trip}/activity/{ref}"
+
+    def version(page):
+        return re.search(r'name="version" value="([0-9a-f]{32})"', page).group(1)
+
+    def save(**typed):
+        return client.post(path, headers=ana, data={
+            "activity_kind": "dining", **DINNER, "travelers_shown": "1",
+            "traveler_ids": [str(w.people[n]) for n in ("ana", "mum")], **typed})
+    opened = version(client.get(f"{path}/edit", headers=ana).text)
+    # A place found, or a time proposed, isn't in the form, so it takes nothing away.
+    assert ed.send("change", ref, item={"proposed": {"start": "2031-05-04T10:00"}}
+                   ).status_code == 200
+
+    def mum():
+        assert ed.send("change", ref, item={"values": {"name": "Mum's <b>choice</b>"},
+                                            "for": [ed.person("Mum")]}).status_code == 200
+    if when == "open":
+        mum()
+    else:
+        real = routes.prepare_activity
+
+        def looking_up(*args, **kw):
+            monkeypatch.setattr(routes, "prepare_activity", real)
+            mum()
+            return real(*args, **kw)
+        monkeypatch.setattr(routes, "prepare_activity", looking_up)
+    r = save(name="Ana's choice", version=opened)
+    page = r.text.replace("&#39;", "'")
+    assert r.status_code == 200 and "Someone changed this item in the meantime" in page
+    assert 'value="Ana\'s choice"' in page and ": Mum's &lt;b&gt;choice&lt;/b&gt;" in page
+    assert f"For: Mum {w.tag}" in page
+    assert _row(ref).values["name"] == "Mum's <b>choice</b>"
+    # She has seen it now. The answer to that is a page to go to, not the form again.
+    r = save(name="Ana's choice", version=version(page))
+    assert "Someone changed" not in r.text and _row(ref).values["name"] == "Ana's choice"
+    assert _row(ref).proposed_start == "2031-05-04T10:00" and ed.item(ref)["for"] != []
 
 
 def test_a_year_later_the_record_goes_and_with_the_trip_too(w, ed):   # noqa: F811

@@ -394,6 +394,14 @@ def test_the_apps_ordinary_calls(me, host):   # noqa: F811
         assert me.ask(method, path, me.sam, json={}).status_code == 404
 
 
+def test_another_sites_page_sends_nothing_to_the_host(me, host):   # noqa: F811
+    trip_id = _join(me, host)
+    path, evil = _path(trip_id), {"Origin": "https://evil.example"}
+    for url in (path, f"/trips/{trip_id}/activity", f"{path}/cancel", f"{path}/lock"):
+        assert me.post(url, headers=evil, **TYPED).status_code == 403, url
+    assert host.sent == []
+
+
 def test_an_assistant_proposes(me, host):   # noqa: F811
     trip_id = _join(me, host)
     with TestClient(app) as running:                      # MCP needs the app started
