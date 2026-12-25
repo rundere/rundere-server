@@ -2653,11 +2653,11 @@ def api_generate_packing(trip_id: str, user=Depends(authn.current_user),
                          session: Session = Depends(get_session)):
     """Generate/regenerate the CALLER's own packing plan (per-user, D-123)."""
     trip = scope.require_trip(session, user, trip_id, edit=True)
-    from app.resolving import load_home_profiles
+    from app.resolving import load_homes_for_user
     from app.trips.routes import _airport_resolver, _photon
     from planning.runner import generate_plan
     generate_plan(session, trip, resolve_airport=_airport_resolver(), geocoder=_photon(),
-                  home_profiles=load_home_profiles(session, user.traveler_id),
+                  home_profiles=load_homes_for_user(session, user.id),
                   user_id=user.id, traveler_id=user.traveler_id)
     return _packing_out(session, trip.id, user) or PackingOut(items=[])
 
@@ -3009,7 +3009,8 @@ def _profile_of(session: Session, user, for_id: int | None, *,
     never their own instead; before a write, the answer is held (`acting.hold`)."""
     from app import acting
     if for_id is None or for_id == user.traveler_id:
-        return _own_traveller(session, user)
+        own = _own_traveller(session, user)
+        return acting.hold_own(session, user) if write else own
     if write:
         trav = acting.hold(session, user, for_id)
     else:
@@ -3021,8 +3022,8 @@ def _profile_of(session: Session, user, for_id: int | None, *,
 
 
 def _account_for(user, traveler: TravelerIdentity) -> str | None:
-    """Whose words a discovery profile is, read or saved by this caller: their own,
-    or nobody's when they look after the person (D-289)."""
+    """Whose words a profile is, read or saved by this caller: their own, or
+    nobody's when they look after the person (D-294)."""
     return user.id if traveler.id == user.traveler_id else None
 
 
@@ -3153,7 +3154,8 @@ def api_my_packing_profile(for_id: ForPerson = None, user=Depends(authn.current_
     """Your packing profile (YONDER-408): the questionnaire's answers and the
     packing preferences as keys, every choice the form offers (`options`), and
     how many inventory items, templates and bags you have. `answered` is false
-    until the questionnaire is first saved."""
+    until the questionnaire is first saved. `notice` says why it is empty when
+    another account kept the saved one: saving replaces that."""
     from app.trips.packing_settings import packing_editor
     trav = _profile_of(session, user, for_id)
     return packing_editor(session, trav.id, user, own=trav.id == user.traveler_id)
@@ -3183,9 +3185,10 @@ def api_put_my_packing_profile(body: PackingProfileIn, for_id: ForPerson = None,
     if answers is None:
         raise HTTPException(status_code=422,
                             detail="Pick a clothing style and a footwear answer.")
-    stored = ps.packing_editor(session, trav.id, user)["preferences"]
+    stored = ps.packing_editor(session, trav.id, user, own=own)["preferences"]
     prefs = ps.preference_values({**stored, **{k: v for k, v in sent.items() if v is not None}})
     added, bags_added = ps.save_questionnaire(session, trav.id, answers, prefs,
+                                              account=_account_for(user, trav),
                                               seed=own, user_id=user.id)
     session.commit()
     return {**ps.packing_editor(session, trav.id, user, own=own),
@@ -3202,7 +3205,7 @@ def api_patch_my_packing_profile(body: PackingPreferencesIn, for_id: ForPerson =
     trav = _profile_of(session, user, for_id, write=True)
     sent = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
     _check_preferences(sent)
-    ps.save_preferences(session, trav.id, sent)
+    ps.save_preferences(session, trav.id, sent, account=_account_for(user, trav))
     session.commit()
     return ps.packing_editor(session, trav.id, user, own=trav.id == user.traveler_id)
 
@@ -3871,6 +3874,7 @@ def api_rerun_finding(trip_id: str, fid: str, user=Depends(authn.current_user),
     (D-157), languages or AI research (a person's pick or an agent's): 409."""
     from discover.runner import TRIP_ENDED_MESSAGE, rerun_finding, trip_has_ended
     from app.trips import routes as tr
+    from app.trips import who
     f = _own_finding(session, user, trip_id, fid)
     if trip_has_ended(session.get(Trip, trip_id)):
         raise HTTPException(status_code=409, detail=TRIP_ENDED_MESSAGE)
@@ -3878,7 +3882,8 @@ def api_rerun_finding(trip_id: str, fid: str, user=Depends(authn.current_user),
         raise HTTPException(status_code=409, detail="This finding can't be re-run.")
     rerun_finding(session, f, resolve_airport=tr._airport_resolver(), geocoder=tr._photon(),
                   resolvers=tr._resolvers(),
-                  base_currencies=tr._base_currencies(tr._traveler_of(session, user)))
+                  base_currencies=tr._base_currencies(who.details(
+                      tr._traveler_of(session, user), user.id)))
     session.refresh(f)
     return _finding_out(f)
 

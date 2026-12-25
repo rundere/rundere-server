@@ -96,8 +96,9 @@ async def upload(request: Request, user: User = Depends(confirm.web_user)):
             return await take_upload(request, user, _page, kind=KIND, url=IMPORT,
                                      check=trip_file.read, choose="Choose a trip file first.")
     except import_store.Busy:
-        return _page(request, user, "Another file of yours is still being sent. Wait for it "
-                                    "to finish, then try again.", 409)
+        return await run_in_threadpool(
+            _page, request, user, "Another file of yours is still being sent. Wait for it "
+            "to finish, then try again.", 409)
 
 
 class _Stalled(Exception):
@@ -129,23 +130,24 @@ async def take_upload(request: Request, user: User, page, *, kind: str, url: str
     try:
         form = await _in_time(request).form(max_files=1, max_fields=1)
     except _Stalled:
-        resp = page(request, user, "The file stopped arriving, or took too long. "
-                                   "Check your connection, then send it again.", 408)
+        resp = await run_in_threadpool(
+            page, request, user, "The file stopped arriving, or took too long. "
+            "Check your connection, then send it again.", 408)
         resp.headers["Connection"] = "close"         # the rest of it isn't wanted
         return resp
     except ClientDisconnect:                         # the size cap cut it off (app/main.py)
-        return page(request, user, too_large, 413)
+        return await run_in_threadpool(page, request, user, too_large, 413)
     try:
         sent = form.get("file")
         if not isinstance(sent, UploadFile) or not sent.filename:
-            return page(request, user, choose, 400)
+            return await run_in_threadpool(page, request, user, choose, 400)
         try:
             # Kept only if it is a file we could import.
             token = await run_in_threadpool(import_store.save, user.id, kind, sent.file, check)
         except import_store.TooLarge:
-            return page(request, user, too_large, 413)
+            return await run_in_threadpool(page, request, user, too_large, 413)
         except BadArchive as why:
-            return page(request, user, str(why), 400)
+            return await run_in_threadpool(page, request, user, str(why), 400)
     finally:
         await form.close()
     return RedirectResponse(f"{url}/{token}", status_code=303)
@@ -207,17 +209,18 @@ async def confirm_import(token: str, request: Request, user: User = Depends(conf
         trip_id = await run_in_threadpool(_import, user.id, token, me=str(form.get("me") or ""),
                                           reuse=reuse, again=form.get("again") == "1")
     except ImportFailed:
-        return _page(request, user, "Something went wrong here and nothing was imported. Your "
-                                    "file is still waiting, so you can try again.", 500)
+        return await run_in_threadpool(
+            _page, request, user, "Something went wrong here and nothing was imported. Your "
+            "file is still waiting, so you can try again.", 500)
     if trip_id is None:
-        return _gone(request, user)
+        return await run_in_threadpool(_gone, request, user)
     if trip_id:
         return RedirectResponse(f"/trips/{trip_id}", status_code=303)
     # Already here, or deleted since and not asked for: the preview says which. It
     # is found by the store's own token, so nothing from the request is in the URL.
     waiting = await run_in_threadpool(import_store.waiting, user.id, KIND)
     if waiting is None:
-        return _gone(request, user)
+        return await run_in_threadpool(_gone, request, user)
     return RedirectResponse(f"{IMPORT}/{waiting}", status_code=303)
 
 

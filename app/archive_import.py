@@ -322,6 +322,9 @@ VALUES = {"nationality": "Nationality", "base_currency": "Home currency", "timez
           "aliases": "Other names on bookings", "notes": "Notes about you", "homes": "Homes",
           "discovery": "Discovery preferences", "packing": "Packing preferences", "look": "Theme"}
 _TRAVELLER = ("nationality", "base_currency", "timezone", "aliases", "notes")
+# Each of them -> the part of a traveller that is one account's own (D-294).
+_PART = {**dict.fromkeys(_TRAVELLER, "details"), "homes": "homes", "discovery": "preferences",
+         "packing": "packing"}
 
 
 def _mine(session: Session, user: User) -> dict:
@@ -330,17 +333,20 @@ def _mine(session: Session, user: User) -> dict:
     me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
     if me is None:
         return {}
-    row = archive._traveller(me)
-    hidden = who.profile_hidden(me, user.id)         # someone else's words (D-289)
+    row = archive._traveller(me, user.id)
+
+    def saved(model, part: str) -> bool:
+        return bool((archive._profile(session, model, archive._shown(me, user.id, part))
+                     or {}).get("values"))
     return {**{k: row[k] or None for k in _TRAVELLER},
-            "homes": len(archive._homes(session, me.id)),
-            "discovery": None if hidden else bool(
-                (archive._profile(session, DiscoveryProfile, me.id) or {}).get("values")),
-            "packing": bool((archive._profile(session, PackingProfile, me.id) or {}).get("values")),
+            "homes": len(archive._homes(session, archive._shown(me, user.id, "homes"))),
+            "discovery": saved(DiscoveryProfile, "preferences"),
+            "packing": saved(PackingProfile, "packing"),
             "look": {"theme": user.ui_theme or "base",
                      "scenery": True if user.scenery is None else bool(user.scenery),
                      "theme_every": user.theme_every or "day", "theme_fallback": user.theme_fallback},
-            "hidden": hidden}
+            # Another account's words: blank above, and why (D-294).
+            "notice": {k: who.notice(me, user.id, part) for k, part in _PART.items()}}
 
 
 def _theirs(plan: dict) -> dict:
@@ -459,16 +465,16 @@ def offer(session: Session, user: User, plan: dict, here: Here) -> dict:
     if mine:
         came = here.same or here.profile_came()
         for key, label in VALUES.items():
-            if key == "discovery" and mine["hidden"]:
-                continue
             a, b = mine[key], theirs[key]
             # Homes and preferences are lists: two that are filled in may differ,
             # so ask. Once it all came over, an empty one was emptied here.
             if not b or a == b and key in (*_TRAVELLER, "look"):
                 continue
             empty = not a                # never the theme, whose default looks chosen (D-295)
+            # Taking it deletes what another account left there, so they tick it themselves (D-294).
+            notice = mine["notice"].get(key)
             values.append({"key": key, "label": label, "mine": a, "theirs": b, "has": not empty,
-                           "use": empty and not came})
+                           "notice": notice, "use": empty and not came and not notice})
     people = [{**{k: p[k] for k in ("person", "name", "in_household")}, "local": m.local is not None, "known": m.row and m.row.display_name,
                "same": m.sure, "came": m.came, "gone": m.gone, "namesake": m.namesake}
               for p, m in zip(plan["people"], match_people(session, user, plan, here))]
@@ -744,21 +750,32 @@ class Import:
                 self._odd("person", ex)
             self._count("person", "unfit")
             return
-        for key, value in values.items():
-            if value and not getattr(row, key):
-                setattr(row, key, value)
-        if not self.s.query(HomeProfile.id).filter(HomeProfile.traveler_id == row.id).first():
+        # What an account left for them stays that account's: never added to, and never
+        # replaced here, since nobody chose to delete it (D-294).
+        kept = set()
+
+        def theirs(part: str, has) -> bool:
+            if has and who.profile_hidden(row, None, part):
+                kept.add(part)
+                return False
+            return bool(has)
+        if theirs("details", any(values.values())):
+            for key, value in values.items():
+                if value and not getattr(row, key):
+                    setattr(row, key, value)
+        if theirs("homes", homes) and not self.s.query(
+                HomeProfile.id).filter(HomeProfile.traveler_id == row.id).first():
             self.s.add_all(homes)
         for model, profile in profiles:
-            if self.s.query(model.id).filter(model.traveler_id == row.id).first():
-                continue
-            if model is DiscoveryProfile:
-                if row.profile_user_id is not None:
-                    continue                             # another account's (D-289)
+            part = "preferences" if model is DiscoveryProfile else "packing"
+            if theirs(part, profile) and not self.s.query(model.id).filter(
+                    model.traveler_id == row.id).first():
                 self.s.add(profile)
-                who.profile_saved(self.s, row.id, None)
-            else:
-                self.s.add(profile)
+                who.profile_saved(self.s, row.id, None, part)
+        if kept:
+            self.state["notes"].append(
+                f"Another account kept some of what is saved for {row.display_name}. Anything it entered "
+                "is that person's, so the archive's wasn't added there.")
         self.s.flush()
 
     # ------------------------------------------------------------------ packing
@@ -1176,17 +1193,21 @@ class Import:
     # ------------------------------------------------------------------ their own values
     def _profile(self) -> None:
         """The values they chose to take from the archive, and no other."""
+        from app import acting
         user = self._begin()
         mine = _mine(self.s, user)
         if not mine:
             self.s.commit()
             return
-        me = self.s.get(TravelerIdentity, user.traveler_id)
         theirs, links = _theirs(self.plan), Links()
         want = {k for k in self.choices.values if k in VALUES and theirs[k]}
         doc = self.r.json("profile/traveller.json", "traveller")
         try:
+            me = acting.hold_own(self.s, user)       # still theirs, until this is saved (D-294)
             values = traveller_values(doc["traveller"]) if doc["traveller"] else {}
+            for part in sorted({_PART[k] for k in want if k in _PART}):
+                who.start_over(self.s, me, user.id, part)
+                who.profile_saved(self.s, me.id, user.id, part)
             for key in want & set(_TRAVELLER):
                 setattr(me, key, values[key])
             if "homes" in want:
@@ -1195,7 +1216,7 @@ class Import:
                     synchronize_session=False)
                 self.s.add_all(rows)
             for key, model in (("discovery", DiscoveryProfile), ("packing", PackingProfile)):
-                if key not in want or key == "discovery" and mine["hidden"]:
+                if key not in want:
                     continue
                 source = (self.r.json("profile/discovery.json", "discovery") if key == "discovery"
                           else self.r.json("profile/packing.json", "packing"))["profile"]
@@ -1203,8 +1224,6 @@ class Import:
                 self.s.query(model).filter(model.traveler_id == me.id).delete(
                     synchronize_session=False)
                 self.s.add(row)
-                if key == "discovery":
-                    who.profile_saved(self.s, me.id, user.id)
             self.s.flush()
         except Exception as ex:
             self.s.rollback()

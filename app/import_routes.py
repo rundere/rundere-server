@@ -126,20 +126,23 @@ async def upload(request: Request, user: User = Depends(confirm.web_user)):
     if not confirm.is_fresh(request, user):          # before a byte of it is read
         return _ask_who()
     if user.traveler_id is None:
-        return _page(request, user, "Set up your traveller first.", 409)
+        return await run_in_threadpool(_page, request, user, "Set up your traveller first.", 409)
     if await run_in_threadpool(import_jobs.no_room, request.headers.get("content-length")):
-        return _page(request, user, "This server doesn't have enough free space for that file "
-                                    "right now.", 507)
+        return await run_in_threadpool(
+            _page, request, user, "This server doesn't have enough free space for that file "
+            "right now.", 507)
     try:
         with import_store.uploading(user.id):
             return await take_upload(request, user, _page, kind=KIND, url=IMPORT,
                                      check=partial(import_jobs.check, user.id), choose="Choose your archive first.")
     except import_store.Busy:
-        return _page(request, user, "Another file of yours is still being sent. Wait for it "
-                                    "to finish, then try again.", 409)
+        return await run_in_threadpool(
+            _page, request, user, "Another file of yours is still being sent. Wait for it "
+            "to finish, then try again.", 409)
     except import_jobs.ServerBusy:
-        return _page(request, user, "This server is checking someone else's archive. Try again "
-                                    "in a minute.", 503)
+        return await run_in_threadpool(
+            _page, request, user, "This server is checking someone else's archive. Try again "
+            "in a minute.", 503)
 
 
 @router.get(IMPORT + "/status", response_class=HTMLResponse)

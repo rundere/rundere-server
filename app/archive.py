@@ -163,9 +163,29 @@ def account_section(session: Session, user: User) -> dict:
     }
 
 
-def _traveller(me: TravelerIdentity) -> dict:
+def _shown(t: TravelerIdentity | None, account: str | None, part: str) -> list[int]:
+    """The traveller to read this part of them from, or none when it is another
+    account's than `account` (D-294): then the archive holds it as empty."""
+    from app.trips import who
+    return [] if t is None or who.profile_hidden(t, account, part) else [t.id]
+
+
+def _mine(session: Session, user: User, part: str) -> list[int]:
+    """Where this part of the person is. An account with no traveller now still has
+    what it kept on one it was linked to (D-294); the latest first."""
+    from app.trips import who
+    if user.traveler_id:
+        return _shown(session.get(TravelerIdentity, user.traveler_id), user.id, part)
+    return [i for (i,) in session.query(TravelerIdentity.id)
+            .filter(getattr(TravelerIdentity, who.PARTS[part]) == user.id)
+            .order_by(TravelerIdentity.id.desc())]
+
+
+def _traveller(t: TravelerIdentity, account: str | None) -> dict:
+    from app.trips import who
+    me = who.details(t, account)
     return {
-        "name": me.display_name,
+        "name": t.display_name,
         "aliases": [str(a) for a in (me.aliases or [])],
         "nationality": _s(me.nationality), "base_currency": _s(me.base_currency),
         "timezone": _s(me.timezone),
@@ -173,10 +193,9 @@ def _traveller(me: TravelerIdentity) -> dict:
     }
 
 
-def _homes(session: Session, traveler_id: int | None) -> list[dict]:
-    if traveler_id is None:
-        return []           # NULL = the server's defaults, never a person's (§1.3)
-    rows = (session.query(HomeProfile).filter(HomeProfile.traveler_id == traveler_id)
+def _homes(session: Session, travelers: list[int]) -> list[dict]:
+    # Never those of no traveller: the server's defaults, not a person's (§1.3).
+    rows = (session.query(HomeProfile).filter(HomeProfile.traveler_id.in_(travelers))
             .order_by(HomeProfile.effective_from, HomeProfile.id).all())
     return [{
         "kind": h.kind, "label": h.label, "iata": _s(h.iata),
@@ -190,8 +209,11 @@ def traveller_section(session: Session, user: User,
                       origins: _Origins | None = None) -> dict:
     origins = origins or _Origins(session, user)
     me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
-    return {"traveller": _traveller(me) if me is not None else None,
-            "homes": _homes(session, me.id if me is not None else None),
+    mine = _traveller(me, user.id) if me is not None else None
+    if user.traveler_id is None and (kept := _mine(session, user, "details")):
+        # Not the name: it may be about whoever is that traveller now.
+        mine = {**_traveller(session.get(TravelerIdentity, kept[0]), user.id), "name": None}
+    return {"traveller": mine, "homes": _homes(session, _mine(session, user, "homes")),
             "origins": origins.of("me", me.id) if me is not None else []}
 
 
@@ -200,8 +222,7 @@ def people_section(session: Session, user: User, persons: _Persons | None = None
     """The people without a login this person looks after, in full (SPEC-13 §7.2):
     those of the household they manage (SPEC-16 §8), and the travellers they made
     that no household has. Never anyone with an account, nor a name on a linked trip,
-    nor the preferences someone entered themself while they had one (D-289)."""
-    from app.trips import who
+    nor what an account since unlinked entered as its own (D-289, D-294)."""
     persons = persons if persons is not None else _Persons()
     origins = origins or _Origins(session, user)
     rows = (session.query(TravelerIdentity)
@@ -212,19 +233,17 @@ def people_section(session: Session, user: User, persons: _Persons | None = None
                              TravelerIdentity.generic.is_(False), scope.no_account())))
             .order_by(TravelerIdentity.display_name, TravelerIdentity.id).all())
     return {"people": [{
-        "person": persons.ref(t.id), **_traveller(t), "in_household": t.household_id is not None,
-        "homes": _homes(session, t.id),
-        "discovery": (None if who.profile_hidden(t, None)
-                      else _profile(session, DiscoveryProfile, t.id)),
-        "packing": _profile(session, PackingProfile, t.id),
+        "person": persons.ref(t.id), **_traveller(t, None),
+        "in_household": t.household_id is not None,
+        "homes": _homes(session, _shown(t, None, "homes")),
+        "discovery": _profile(session, DiscoveryProfile, _shown(t, None, "preferences")),
+        "packing": _profile(session, PackingProfile, _shown(t, None, "packing")),
         "origins": origins.of("person", t.id),
     } for t in rows]}
 
 
-def _profile(session: Session, model, traveler_id: int | None) -> dict | None:
-    if traveler_id is None:
-        return None
-    row = (session.query(model).filter(model.traveler_id == traveler_id)
+def _profile(session: Session, model, travelers: list[int]) -> dict | None:
+    row = (session.query(model).filter(model.traveler_id.in_(travelers))
            .order_by(model.updated_at.desc()).first())
     if row is None:
         return None
@@ -233,11 +252,7 @@ def _profile(session: Session, model, traveler_id: int | None) -> dict | None:
 
 
 def discovery_section(session: Session, user: User) -> dict:
-    from app.trips import who
-    me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
-    if who.profile_hidden(me, user.id):              # another account's (D-289)
-        return {"profile": None}
-    return {"profile": _profile(session, DiscoveryProfile, user.traveler_id)}
+    return {"profile": _profile(session, DiscoveryProfile, _mine(session, user, "preferences"))}
 
 
 def _own(session: Session, model, user: User):
@@ -262,7 +277,7 @@ def packing_section(session: Session, user: User,
                      .order_by(PackingTemplateItem.id).all()):
             lines.setdefault(line.template_id, []).append(line)
     return {
-        "profile": _profile(session, PackingProfile, user.traveler_id),
+        "profile": _profile(session, PackingProfile, _mine(session, user, "packing")),
         "inventory": [{
             "id": i.id, "type_key": _s(i.type_key), "label": i.label,
             "category": i.category, "tags": [str(t) for t in (i.tags or [])],

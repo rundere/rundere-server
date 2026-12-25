@@ -27,12 +27,14 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
 
 from app import account_deletion as deletion
 from app import authn, confirm
 from app.account_purge import DELETE, HAND
 from app.config import settings
 from app.db import get_session
+from app.forms import form_data
 from app.email import email_configured
 from app.models import User
 
@@ -73,10 +75,9 @@ def delete_page(request: Request, user: User = Depends(confirm.web_user),
     return _page(request, session, user)
 
 
-async def _choices(request: Request) -> dict:
+def _choices(form: FormData) -> dict:
     """The per-trip answers: `trip_<id>` is "delete" or "hand:<user id>". The
     service checks them against the trips and the people actually on them."""
-    form = await request.form()
     out: dict = {}
     for key, value in form.items():
         if not key.startswith("trip_") or not isinstance(value, str):
@@ -89,9 +90,10 @@ async def _choices(request: Request) -> dict:
 
 
 @router.post("/account/delete")
-async def delete_submit(request: Request, username: str = Form(""),
-                        user: User = Depends(confirm.web_user),
-                        session: Session = Depends(get_session)):
+def delete_submit(request: Request, username: str = Form(""),
+                  form: FormData = Depends(form_data),
+                  user: User = Depends(confirm.web_user),
+                  session: Session = Depends(get_session)):
     person = session.get(User, user.id)
     if deletion.pending(person):
         return RedirectResponse("/account/delete", status_code=303)
@@ -100,7 +102,7 @@ async def delete_submit(request: Request, username: str = Form(""),
     if not _same(username, person.username):
         return _page(request, session, user, "Type your username to confirm.", 400)
     try:
-        deletion.request(session, person, actor=person, choices=await _choices(request),
+        deletion.request(session, person, actor=person, choices=_choices(form),
                          base_url=_base_url(request))
     except deletion.Refused as why:
         return _page(request, session, user, str(why), 400)

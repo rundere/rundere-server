@@ -12,7 +12,8 @@ and the API alike.
 - **Writing** with one is a 404. It must never fall back to their own profile:
   a form opened before they stopped being a manager would save the child's
   answers over theirs. The rule is asked again when the change is made, and
-  `hold` keeps the answer true until it is saved.
+  `hold` keeps the answer true until it is saved. So does `hold_own` for a
+  person's own page, which an admin may be unlinking them from.
 
 Pages keep the choice by carrying `acting.qs` ("?for=5" or "") on their links
 and form/HTMX URLs.
@@ -40,6 +41,8 @@ class CantAct(HTTPException):
 @dataclass
 class Acting:
     traveler: TravelerIdentity | None      # whose profile the page shows
+    account: object                        # whose eyes and hands (D-294, who.PARTS): the
+    #   reader's id for their own, None when acting for someone, who.ANYONE with auth off
     for_id: int | None = None              # set when acting for someone else
     choices: list[dict] = field(default_factory=list)   # the selector's options
     owner_mode: bool = False               # auth off: the deployment owner's
@@ -95,15 +98,37 @@ def hold(session: Session, user, traveler_id: int) -> TravelerIdentity | None:
     return row if scope.can_act_for(session, user, traveler_id) else None
 
 
+def hold_own(session: Session, user) -> TravelerIdentity:
+    """`user`'s own traveller, held until the transaction ends, for saving something
+    of their own. Raises CantAct when the account was unlinked or moved since the
+    request began: what it saves would be shown to whoever looks after the traveller
+    now (D-294). Call it right before writing, as `hold`."""
+    tid = user.traveler_id
+    session.flush()
+    session.query(TravelerIdentity).filter(TravelerIdentity.id == tid).update(
+        {"kind": TravelerIdentity.kind}, synchronize_session=False)
+    row = None
+    if session.query(User.traveler_id).filter(User.id == user.id).scalar() == tid:
+        row = session.get(TravelerIdentity, tid, populate_existing=True)
+    if row is None:
+        session.rollback()                 # let go before the page that says so is made
+        raise CantAct
+    return row
+
+
 def acting_for(session: Session, request, *, write: bool = False) -> Acting:
     user = scope.user_of(request)
     if user is None:                                   # auth off: single-user
-        return Acting(traveler=_self_identity(session), owner_mode=True)
+        from app.trips import who
+        return Acting(traveler=_self_identity(session), owner_mode=True, account=who.ANYONE)
     want = (request.query_params.get("for") or "").strip()
     for_id = int(want) if want.isascii() and want.isdigit() and len(want) < 10 else None
     if write and want and for_id != user.traveler_id:
         if for_id is None or hold(session, user, for_id) is None:
+            session.rollback()             # what `hold` took, before the page is made
             raise CantAct
+    elif write and user.traveler_id is not None:
+        hold_own(session, user)
     own = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
     choices = eligible_travelers(session, user)
     chosen = next((t for t in choices if t.id == for_id), None) if for_id is not None else None
@@ -114,4 +139,5 @@ def acting_for(session: Session, request, *, write: bool = False) -> Acting:
             for t in choices]
     return Acting(traveler=chosen if is_other else own,
                   for_id=chosen.id if is_other else None, choices=opts,
+                  account=None if is_other else user.id,
                   refused=bool(want) and chosen is None and for_id != user.traveler_id)

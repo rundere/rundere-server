@@ -82,8 +82,9 @@ def zone_for(session, user) -> ZoneInfo | None:
     if tid is None:
         return None
     from app.models import TravelerIdentity
+    from app.trips import who
     t = session.get(TravelerIdentity, tid)
-    name = valid_zone(getattr(t, "timezone", None))
+    name = valid_zone(who.details(t, getattr(user, "id", None)).timezone)
     return ZoneInfo(name) if name else None
 
 

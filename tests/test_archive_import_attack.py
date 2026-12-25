@@ -7,6 +7,7 @@ The helpers are tests/test_archive_import.py's. Run: pytest tests/test_archive_i
 import hashlib
 import io
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -27,6 +28,7 @@ from sqlalchemy.exc import OperationalError  # noqa: E402
 from app import (account_purge, archive_import, authn, documents, import_jobs,  # noqa: E402
                  import_store, retention, server_identity, trip_file)
 from app import models as m  # noqa: E402
+from app.trips import who  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from test_archive_import import (THERE, _change, _counts, _export, _files, _import, _lofoten, _offer,  # noqa: E402,F401
                                  _trip, _upload, _user, _web, env, sent)
@@ -584,3 +586,127 @@ def _packed(files: dict[str, bytes], manifest: dict | None = None) -> bytes:
         for n, b in {**files, "manifest.json": json.dumps(manifest or said).encode()}.items():
             zf.writestr(n, b)
     return out.getvalue()
+
+
+# --------------------------------------------------------------------------- what an account left (D-294)
+_LEFT = (m.HomeProfile, m.DiscoveryProfile, m.PackingProfile)
+
+
+def _left(traveler_id: int, name: str = "bo") -> str:
+    """Another account entered everything for this traveller and isn't linked any more."""
+    other = _user(name, person=False)
+    with SessionLocal() as s:
+        t = s.get(m.TravelerIdentity, traveler_id)
+        t.nationality, t.notes = "NZ", "zz-left-note"
+        for column in who.PARTS.values():
+            setattr(t, column, other.id)
+        s.add_all([m.HomeProfile(kind="home_airport", label="zz-left-house", iata="LHR", traveler_id=t.id),
+                   m.DiscoveryProfile(values={"allergies": "zz-left-nut"}, traveler_id=t.id),
+                   m.PackingProfile(values={"style": "zz-left"}, traveler_id=t.id)])
+        s.commit()
+    return other.id
+
+
+def _held_by(traveler_id: int) -> tuple:
+    """Everything a traveller holds, and whose each part is."""
+    with SessionLocal() as s:
+        t = s.get(m.TravelerIdentity, traveler_id)
+        rows = [[{c.key: getattr(r, c.key) for c in r.__table__.columns
+                  if c.key not in ("id", "created_at", "updated_at")}
+                 for r in s.query(model).filter_by(traveler_id=t.id).order_by(model.id)] for model in _LEFT]
+        return {k: getattr(t, k) for k in who.DETAILS}, rows, {getattr(t, c) for c in who.PARTS.values()}
+
+
+def _full(d):
+    d["traveller"].update(nationality="CA", base_currency="CAD", timezone="America/Toronto", aliases=[],
+                          notes=None)
+
+
+def _filled(sent):
+    """The archive with every part filled in."""
+    return _change(sent["zip"], edit={
+        "profile/traveller.json": _full,
+        "profile/packing.json": lambda d: d.update(profile={
+            "values": {"packing_style": "one_bag"}, "created_at": "2030-01-01T00:00:00Z",
+            "updated_at": "2030-01-01T00:00:00Z"})})
+
+
+def test_what_another_account_left_is_told_and_not_ticked(sent):
+    ada = _user()
+    bo = _left(ada.traveler_id)
+    before = _held_by(ada.traveler_id)
+    c, data = _web(ada), _filled(sent)
+    _, page, form = _offer(c, data)
+    assert "zz-left" not in page and "Another account kept the homes" in page
+    for key in ("nationality", "homes", "discovery", "packing"):
+        assert form[f"value-{key}"] == "mine"
+    _import(ada, data, c)
+    assert _held_by(ada.traveler_id) == before and before[2] == {bo}
+
+
+def test_taking_the_archives_replaces_all_that_was_left_and_is_the_importers(sent):
+    ada = _user()
+    _left(ada.traveler_id)
+    data = _filled(sent)
+    doc = _import(ada, data, value_nationality="archive", value_homes="archive",
+                  value_discovery="archive", value_packing="archive")
+    assert doc["status"] == "done"
+    details, rows, whose = _held_by(ada.traveler_id)
+    assert "zz-left" not in json.dumps([details, rows], default=str)
+    assert details["nationality"] == "CA" and details["notes"] is None      # none of it is merged
+    assert all(rows) and whose == {ada.id}
+
+
+def test_one_part_taken_leaves_the_others_that_accounts(sent):
+    ada = _user()
+    bo = _left(ada.traveler_id)
+    _import(ada, _filled(sent), value_homes="archive")
+    with SessionLocal() as s:
+        t = s.get(m.TravelerIdentity, ada.traveler_id)
+        assert (t.homes_user_id, t.details_user_id, t.packing_user_id, t.profile_user_id) == (
+            ada.id, bo, bo, bo)
+        assert t.notes == "zz-left-note"
+
+
+def test_what_came_in_is_the_importers_when_they_are_unlinked(sent):
+    ada = _user()
+    _import(ada, _filled(sent))
+    assert _held_by(ada.traveler_id)[2] >= {ada.id}
+    with SessionLocal() as s:
+        t = s.get(m.TravelerIdentity, ada.traveler_id)
+        for part in who.PARTS:
+            assert who.profile_hidden(t, None, part), part
+
+
+def test_a_person_an_account_left_something_on_gets_nothing_from_the_archive(sent):
+    """Nobody chose to delete it, so it is neither filled up nor replaced, also where
+    that account had saved nothing: a page mustn't show the difference."""
+    ada, bo = _user(), _user("bo", person=False)
+    with SessionLocal() as s:
+        t = m.TravelerIdentity(display_name="Wren Vale", owner_id=ada.id, kind="guest",
+                               **dict.fromkeys(who.PARTS.values(), bo.id))
+        s.add(t)
+        s.commit()
+        tid = t.id
+    before = _held_by(tid)
+    c = _web(ada)
+    n = re.search(r'name="same-(\d+)"', _offer(c, sent["zip"])[1])[1]
+    doc = _import(ada, sent["zip"], c, **{f"same_{n}": "1"})
+    assert _held_by(tid) == before and not any(before[1])
+    assert any("Another account kept" in note and "Wren Vale" in note for note in doc["notes"])
+
+
+def test_an_unlinked_accounts_archive_comes_in_whole_and_shows_no_name(sent, tmp_path):
+    ada = _user()
+    _import(ada, _filled(sent))
+    with SessionLocal() as s:
+        who.relinked(s, ada.id, ada.traveler_id, None)
+        s.get(m.User, ada.id).traveler_id = None
+        s.commit()
+    data = _change(_export(ada, tmp_path), manifest={"server_id": THERE})
+    doc = json.loads(_files(data)["profile/traveller.json"])
+    assert doc["traveller"]["name"] is None and doc["traveller"]["nationality"] == "CA" and doc["homes"]
+    cy = _user("cy")
+    assert _import(cy, data)["status"] == "done"
+    details, rows, whose = _held_by(cy.traveler_id)
+    assert details["nationality"] == "CA" and all(rows) and whose == {cy.id}

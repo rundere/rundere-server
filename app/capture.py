@@ -28,9 +28,11 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
 
 from app.config import settings
 from app.db import get_session
+from app.forms import form_data
 from app.ingest import store_batch
 from app.models import ApiKey
 from extract import apple_maps_url, maps_url, place_url
@@ -322,45 +324,41 @@ def _files_summary(session: Session, user) -> dict | None:
 
 
 @router.post("/capture/file", response_class=HTMLResponse)
-async def capture_file(request: Request, session: Session = Depends(get_session)):
+def capture_file(request: Request, form: FormData = Depends(form_data),
+                 session: Session = Depends(get_session)):
     """The Capture Hub's file box: store, scan and capture one file, then show
     the same self-polling result as any capture."""
-    from fastapi.concurrency import run_in_threadpool
-
     from app import authn, documents, scope
     from app.models import Trip
-    form = await request.form()
     upload = form.get("file")
 
     def _msg(ok, message):
         return templates.TemplateResponse(request, "_capture_result.html",
                                           {"ok": ok, "message": message})
 
-    def work():
-        user = authn.resolve_user(session, request)
-        if user is None:
-            return _msg(False, "Sign in to capture a file.")
-        if upload is None or not getattr(upload, "filename", ""):
-            return _msg(False, "Choose a file first.")
-        trip_id = (form.get("trip_id") or "").strip() or None
-        if trip_id and not scope.can_edit_trip(session, user, session.get(Trip, trip_id)):
-            return _msg(False, "You can't file captures to that trip.")
-        data = upload.file.read(settings.document_max_mb * 1024 * 1024 + 1)
-        try:
-            doc, created = documents.save(session, user, data, upload.filename,
-                                          source="web", trip_id=trip_id)
-        except (documents.Unavailable, documents.Refused) as err:
-            session.rollback()
-            return _msg(False, str(err)[:1].upper() + str(err)[1:] + ".")
-        if not created:
-            session.commit()
-            return _msg(True, f"You already captured “{doc.filename}”.")
-        batch_id = documents.queue_capture(session, doc, user,
-                                           notes=(form.get("notes") or "").strip() or None,
-                                           via="web")
+    user = authn.resolve_user(session, request)
+    if user is None:
+        return _msg(False, "Sign in to capture a file.")
+    if upload is None or not getattr(upload, "filename", ""):
+        return _msg(False, "Choose a file first.")
+    trip_id = (form.get("trip_id") or "").strip() or None
+    if trip_id and not scope.can_edit_trip(session, user, session.get(Trip, trip_id)):
+        return _msg(False, "You can't file captures to that trip.")
+    data = upload.file.read(settings.document_max_mb * 1024 * 1024 + 1)
+    try:
+        doc, created = documents.save(session, user, data, upload.filename,
+                                      source="web", trip_id=trip_id)
+    except (documents.Unavailable, documents.Refused) as err:
+        session.rollback()
+        return _msg(False, str(err)[:1].upper() + str(err)[1:] + ".")
+    if not created:
         session.commit()
-        return _captured(request, batch_id, user)
-    return await run_in_threadpool(work)
+        return _msg(True, f"You already captured “{doc.filename}”.")
+    batch_id = documents.queue_capture(session, doc, user,
+                                       notes=(form.get("notes") or "").strip() or None,
+                                       via="web")
+    session.commit()
+    return _captured(request, batch_id, user)
 
 
 @router.get("/capture/files", response_class=HTMLResponse)
@@ -722,8 +720,16 @@ def capture_setup_key(request: Request, channel: str = Form("gmail"),
     return resp
 
 
+async def _web_sent(request: Request) -> FormData | bytes:
+    """The bookmarklet's page as it came, or the form's fields."""
+    if request.headers.get("Content-Type", "").startswith("text/html"):
+        return await request.body()
+    return await request.form()
+
+
 @router.post("/capture/web")
-async def capture_web(request: Request, session: Session = Depends(get_session)):
+def capture_web(request: Request, sent: FormData | bytes = Depends(_web_sent),
+                session: Session = Depends(get_session)):
     """Two front doors:
       - the BOOKMARKLET posts raw HTML (Content-Type: text/html) → plain-text
         reply (the bookmarklet alerts it);
@@ -749,7 +755,7 @@ async def capture_web(request: Request, session: Session = Depends(get_session))
 
     # --- bookmarklet path: raw page HTML in the body ---
     if ctype.startswith("text/html"):
-        raw = (await request.body()).decode("utf-8", errors="replace")
+        raw = sent.decode("utf-8", errors="replace")
         if len(raw) > settings.ingest_max_body_bytes:
             return PlainTextResponse("Run·dere: page too large to capture.", status_code=413)
         if not raw.strip():
@@ -762,7 +768,7 @@ async def capture_web(request: Request, session: Session = Depends(get_session))
             f"Run “Process new captures” in the review queue to extract it.")
 
     # --- page form path ---
-    form = await request.form()
+    form = sent
     content = (form.get("content") or "").strip()
     path = (form.get("path") or "").strip().lower()   # page | google | apple | ""
     travel_date = (form.get("travel_date") or "").strip() or None
