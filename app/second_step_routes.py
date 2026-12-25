@@ -516,7 +516,8 @@ def access_submit(request: Request, next: str = Form(ACCOUNT), seen: str = Form(
     _available()
     person, passed = session.get(User, user.id), user.passed_second_step
     if remove:
-        if remove.startswith("manager:") and not second_step.proven_session(session, person, passed):
+        if (remove.startswith(("manager:", "person:", "login:"))
+                and not second_step.proven_session(session, person, passed)):
             return _access_page(request, session, person, next, passed=passed, status=403,
                                 error="Sign in with your second step to do this.")
         try:

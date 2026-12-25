@@ -621,6 +621,13 @@ class TravelerIdentity(Base):
     # the manager who added them, who gets them back when it closes. NULL once an
     # account is linked: from then on they are nobody's to manage.
     household_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    # SPEC-17 §3.2 (D-287): the manager who brought them into the household, or later
+    # approved their login (a soft link), when, and how sure that is, as
+    # `HouseholdMember.made_with`; "refused": that account said it wasn't them.
+    # `scope.in_doubt` reads them.
+    brought_by: Mapped[str | None] = mapped_column(String(36))
+    brought_with: Mapped[str | None] = mapped_column(String(8))
+    brought_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # D-289: the account whose own words this traveller's discovery profile is
     # (users.id, a soft link). Only that account ever sees the values. NULL:
     # whoever looks after the traveller entered them. Once the account is
@@ -1814,13 +1821,14 @@ class HouseholdMember(Base):
     # D-286: an account a manager made and looks after. Such an account never
     # becomes a manager by succession (§6).
     managed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
-    # SPEC-17 §3.2 (D-287): whose word made them a manager, themself for who
-    # started the household, and how sure that is, as `TripLink.made_with`: "step"
-    # when that session had passed a proven second step or somebody confirmed it
-    # since, "paused" until somebody does, NULL for a password alone.
-    # `scope.acting_managers` reads both.
+    # SPEC-17 §3.2 (D-287): who made them a manager, themself for who started the
+    # household; how sure that is, as `TripLink.made_with`: "step" when that session
+    # had passed a proven second step or somebody confirmed it since, "paused" until
+    # somebody does, NULL for a password alone; and when. `scope.acting_managers`
+    # reads all three.
     manager_by: Mapped[str | None] = mapped_column(String(36))
     made_with: Mapped[str | None] = mapped_column(String(8))
+    manager_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

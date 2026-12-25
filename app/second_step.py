@@ -95,6 +95,22 @@ def required(session) -> bool:
     return not _off() and (settings.mfa_required or _values(session).get(_REQUIRED) == "1")
 
 
+# What a password alone did longer ago than this before a second step came to stand
+# isn't in doubt (§3.2): the person was mailed when it happened, and someone who
+# left a household long ago mustn't get a say in it.
+IN_DOUBT = timedelta(days=30)
+
+
+def doubt_from(session) -> datetime | None:
+    """Since when what was done with only a password waits, because the server
+    requires a second step. None: it doesn't. A person's own step marks what is
+    theirs when it is proven (`access_review.step_proven`)."""
+    if not required(session):
+        return None
+    since = int(_values(session).get(_SINCE) or 0)
+    return (datetime.fromtimestamp(since, timezone.utc) if since else _now()) - IN_DOUBT
+
+
 def enrolled(session, user) -> bool:
     """Has this person their own second step, set up and working?"""
     return session.query(UserMfa.id).filter(
@@ -352,6 +368,13 @@ def revoke_open_tokens(session) -> int:
         {PersonalApiToken.revoked_at: _now()}, synchronize_session=False)
 
 
+def _households_too(session) -> None:
+    """Logins approved with only a password wait from now on (§3.2)."""
+    from app import households, scope
+    session.flush()
+    households.shut(session, scope.in_doubt(session))
+
+
 def turn_on(session, admin: User, *, keep_tokens: bool = False) -> None:
     """Require a second step from everyone (§3). The caller has checked that
     `admin`'s own session passed a proven one, so they aren't locked out."""
@@ -362,6 +385,7 @@ def turn_on(session, admin: User, *, keep_tokens: bool = False) -> None:
             {PersonalApiToken.mfa_waived: True}, synchronize_session=False)
     _end_open(session, keep_tokens=keep_tokens)
     _put(session, _REQUIRED, "1", admin)
+    _households_too(session)
     audit(session, admin, "mfa_required_on", admin, "API tokens kept" if keep_tokens else "")
     session.commit()
     _tell_admins(session, f"{admin.username} turned on “Require a second step”. "
@@ -429,8 +453,11 @@ def _startup(session) -> None:
         session.query(PersonalApiToken).filter(*_open(
             PersonalApiToken, PersonalApiToken.mfa_waived.is_(False))).update(
             {PersonalApiToken.revoked_at: _now()}, synchronize_session=False)
-        _end_open(session, keep_tokens=True)           # the waived ones: an admin's choice
+        if values.get(_REQUIRED) != "1":               # or it would move `doubt_from` on
+            _end_open(session, keep_tokens=True)       # the waived ones: an admin's choice
     _put(session, _ENV, "1" if settings.mfa_required else "0")
+    if settings.mfa_required:
+        _households_too(session)
     state = "on" if settings.mfa_required else "off"
     session.add(AccountEvent(user_id=None, actor_id=None, action=f"mfa_required_{state}",
                              detail="TX_MFA_REQUIRED"))

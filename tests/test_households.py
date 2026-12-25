@@ -489,7 +489,7 @@ def test_two_yeses_at_once_join_one_household(w):
     for by in ("ana", "cam"):
         w.post(by, "invite", who=w.name("ben"))
     first, second = w.invitation("ben")
-    ben = SimpleNamespace(id=w.ids["ben"])
+    ben = SimpleNamespace(id=w.ids["ben"], passed_second_step=False)
     out = _at_once(lambda s: households.accept(s, ben, first),
                    lambda s: households.accept(s, ben, second))
     assert sorted(type(x).__name__ for x in out) == ["NoneType", "Refused"]
@@ -511,7 +511,7 @@ def test_two_managers_stepping_down_at_once_leave_one(w):
     w.create()
     w.join("ben")
     w.post("ana", f"members/{w.ids['ben']}/manager")
-    people = [SimpleNamespace(id=w.ids[n]) for n in ("ana", "ben")]
+    people = [SimpleNamespace(id=w.ids[n], passed_second_step=False) for n in ("ana", "ben")]
     out = _at_once(*(lambda s, u=u: households.step_down(s, u) for u in people))
     assert sorted(type(x).__name__ for x in out) == ["NoneType", "Refused"]
     assert sorted([w.role("ana"), w.role("ben")]) == ["manager", "member"]
@@ -906,7 +906,7 @@ def _just_before_the_lock(monkeypatch, happens):
 def test_deleting_an_account_whose_membership_just_ended(w, monkeypatch, ends):
     w.create()
     w.join("ben")
-    ana = SimpleNamespace(id=w.ids["ana"])
+    ana = SimpleNamespace(id=w.ids["ana"], passed_second_step=False)
     _just_before_the_lock(monkeypatch, lambda s: (
         households.remove(s, ana, w.ids["ben"]) if ends == "removed" else households.close(s, ana)))
     with SessionLocal() as s:
@@ -919,7 +919,7 @@ def test_a_change_never_lands_on_a_household_that_isnt_held(w, monkeypatch):
     """Ana moves to another household while her change waits for the first."""
     w.create()
     _make_managers(w, "cam")
-    ana = SimpleNamespace(id=w.ids["ana"])
+    ana = SimpleNamespace(id=w.ids["ana"], passed_second_step=False)
 
     def move(s):
         households.leave(s, ana)

@@ -260,7 +260,7 @@ def test_stepping_down_ends_it_even_for_who_added_them(w):
 def test_a_manager_who_steps_down_first_writes_nothing(w, monkeypatch):
     """The step-down lands after the page checked and before it holds the household."""
     mia = person(w)
-    ana = SimpleNamespace(id=w.ids["ana"])
+    ana = SimpleNamespace(id=w.ids["ana"], passed_second_step=False)
     _just_before_the_lock(monkeypatch, lambda s: households.step_down(s, ana))
     assert fill(w, mia)[0] == 404
     assert stored(mia) == [0, 0, 0]
@@ -269,7 +269,7 @@ def test_a_manager_who_steps_down_first_writes_nothing(w, monkeypatch):
 def test_a_child_linked_first_is_written_to_by_nobody(w, monkeypatch):
     mia = person(w)
     ask_for(w, "sam", f"Mia {w.tag}")
-    ben = SimpleNamespace(id=w.ids["ben"])
+    ben = SimpleNamespace(id=w.ids["ben"], passed_second_step=False)
     _just_before_the_lock(
         monkeypatch, lambda s: households.approve_link(s, ben, mia, w.ids["sam"]))
     assert fill(w, mia)[0] == 404 and stored(mia) == [0, 0, 0]
@@ -285,7 +285,7 @@ def test_a_write_and_a_step_down_at_once(w):
             raise households.NotManager
         s.add(m.HomeProfile(traveler_id=mia, kind="residence", label="once", lat=1.0, lon=1.0))
         s.commit()
-    out = _at_once(write, lambda s: households.step_down(s, SimpleNamespace(id=w.ids["ana"])))
+    out = _at_once(write, lambda s: households.step_down(s, SimpleNamespace(id=w.ids["ana"], passed_second_step=False)))
     assert out[1] is None and w.role("ana") == "member"
     assert stored(mia)[0] == (1 if out[0] is None else 0)
 
@@ -295,7 +295,7 @@ def test_two_accounts_cant_both_become_one_child(w):
     for who in ("sam", "ada"):
         ask_for(w, who, f"Mia {w.tag}")
     out = _at_once(*(lambda s, by=by, who=who: households.approve_link(
-        s, SimpleNamespace(id=w.ids[by]), mia, w.ids[who])
+        s, SimpleNamespace(id=w.ids[by], passed_second_step=False), mia, w.ids[who])
         for by, who in (("ana", "sam"), ("ben", "ada"))))
     assert sorted(type(x).__name__ for x in out) == ["NoneType", "NotFound"]
     with SessionLocal() as s:
@@ -724,10 +724,11 @@ def test_signing_up_can_say_who_plans_their_trips(w, monkeypatch):
 
 
 # ------------------------------------------------------------------ a trip that waits
-def test_a_login_opens_the_households_trips_and_the_rest_wait(w):
+def test_a_login_opens_the_approvers_trips_and_the_rest_wait(w):
     mia = person(w)
     fill(w, mia)
-    ours = trip(w, "ben", mia, w.travellers["ben"])
+    ours = trip(w, "ana", mia, w.travellers["ben"])
+    bens = trip(w, "ben", mia, name="Dunes")                  # the same household's
     theirs = trip(w, "cam", mia, w.travellers["cam"], name="Coast")
     nobodys = trip(w, None, mia, name="Loose")
     child_login(w, mia)
@@ -737,7 +738,7 @@ def test_a_login_opens_the_households_trips_and_the_rest_wait(w):
     # Theirs from here: neither parent can open or change it.
     assert fill(w, mia) == fill(w, mia, by="ben") == [404] * 4
     assert allergies(mia) == "hazelnut" and "Mia" not in w.page("ana")
-    assert sees(w, "sam", ours) and not sees(w, "sam", theirs) and not sees(w, "sam", nobodys)
+    assert sees(w, "sam", ours) and not any(sees(w, "sam", t) for t in (bens, theirs, nobodys))
 
     # Everything that reads the roster as accounts still says "a guest" on Cam's.
     with SessionLocal() as s:
@@ -1006,7 +1007,7 @@ def test_an_add_cant_slip_past_an_approval(w, monkeypatch):
 
     def approve(s):
         assert looked.wait(5)
-        households.approve_link(s, SimpleNamespace(id=w.ids["ana"]), mia, w.ids["sam"])
+        households.approve_link(s, SimpleNamespace(id=w.ids["ana"], passed_second_step=False), mia, w.ids["sam"])
     assert _at_once(add, approve) == [None, None]
     assert waits(second, mia) and not sees(w, "sam", second)
 
@@ -1190,7 +1191,7 @@ def test_an_admins_link_loses_to_bringing_them_in(w):
         tid = authn.resolve_traveler(s, traveler_id=str(zed), new_name=None)
         s.rollback()
         with SessionLocal() as other:
-            households.bring_in(other, SimpleNamespace(id=w.ids["ana"]), zed)
+            households.bring_in(other, SimpleNamespace(id=w.ids["ana"], passed_second_step=False), zed)
         with pytest.raises(authn.InHousehold):
             authn.link_traveller(s, s.get(m.User, w.ids["sam"]), tid)
         s.rollback()

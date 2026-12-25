@@ -19,11 +19,12 @@
       <button type="submit" hidden></button>
       <input type="hidden" name="next" value="{{ next }}">
       <input type="hidden" name="seen" value="{{ seen }}">
+      {% set labels = {"manager": "Make a member", "person": "Not me", "login": "Not me"} %}
       {% for heading, kinds in [("People on this server", ("roster", "share", "request")),
                                 ("People on other servers", ("link",)),
                                 ("API tokens and connected apps", ("token", "app")),
                                 ("Where your trips are sent", ("connection",)),
-                                ("Your household", ("manager", "invite", "done")),
+                                ("Your household", ("manager", "person", "login", "invite", "done")),
                                 ("Support access", ("support",))] %}
       {% set rows = items | selectattr("kind", "in", kinds) | list %}
       {% if rows %}
@@ -35,7 +36,7 @@
           {% if r.kind == "token" and due and can_finish %}
           <label style="display:flex;gap:8px;align-items:center;margin-top:6px;min-height:24px"><input type="checkbox" name="end" value="{{ r.key }}"{% if r.without %} checked{% endif %} style="width:auto"> Remove when I finish</label>
           {% endif %}</div>
-        {% if not r.fixed %}<button class="act" type="submit" name="remove" value="{{ r.key }}" aria-label="{{ "Make a member" if r.kind == "manager" else "Remove" }}: {{ r.title }}, {{ r.about }}">{{ "Make a member" if r.kind == "manager" else "Remove" }}</button>{% endif %}
+        {% if not r.fixed %}<button class="act" type="submit" name="remove" value="{{ r.key }}" aria-label="{{ labels.get(r.kind, "Remove") }}: {{ r.title }}, {{ r.about }}">{{ labels.get(r.kind, "Remove") }}</button>{% endif %}
       </div>
       {% endfor %}
       {% endif %}
@@ -48,7 +49,7 @@
       {% endif %}
       {% if due and can_finish %}
       <p class="why" style="margin-top:20px">Everything still listed stays, except the tokens you ticked.
-        Paused links start again, and managers who wait can manage the household.</p>
+        Paused links start again, and nobody in the household waits for you any more.</p>
       <button class="act primary" type="submit" name="done" value="1">This is all right</button>
       {% elif due %}
       <p class="why" style="margin-top:20px">To say this is all right, sign in with your second step.

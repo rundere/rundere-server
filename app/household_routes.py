@@ -29,7 +29,7 @@ from app.config import settings
 from app.confirm import web_user
 from app.db import get_session
 from app.email import send_email
-from app.models import Household, User
+from app.models import Household, TravelerIdentity, User
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "review" / "templates"))
@@ -59,7 +59,10 @@ def _page(request: Request, session: Session, user: User, **extra) -> HTMLRespon
         "people": [{"id": t.id, "name": t.display_name, "mine": t.owner_id == user.id}
                    for t in households.people(session, me.household_id)] if me else [],
         "can_bring": households.can_bring(session, user) if manager else [],
-        "link_requests": households.link_requests(session, me.household_id) if manager else [],
+        "link_requests": households.link_requests(session, user) if manager else [],
+        # Those a password brought in are closed to the others (SPEC-17 §3.2).
+        "open_people": {i for (i,) in session.query(TravelerIdentity.id).filter(
+            scope.managed_people(session, user))} if manager else set(),
         "max_person": households.MAX_PERSON_NAME,
         "read_only": demo.read_only(), "days": households.DAYS,
         "max_name": households.MAX_NAME, "msg": "", "err": "", **extra})
@@ -147,8 +150,6 @@ def _answer(session: Session, user: User, done: str, what, member_id: str) -> Re
 
 
 def _confirm(session: Session, user: User, member_id: str) -> None:
-    if member_id not in {m.user_id for m in households.to_answer(session, user)}:
-        raise households.NotFound
     households.confirm_manager(session, user, member_id)
     session.commit()
 
@@ -231,7 +232,7 @@ def household_approve_link(person_id: PersonId, user_id: str, user: User = Depen
     if "?msg=" in done.headers["location"] and them is not None and them.email:
         send_email(them.email, "Run·dere: your account is linked",
                    f"{user.username} linked your Run·dere account ({them.username}) to you as a "
-                   "traveller. Your profiles are yours now. Trips owned outside the household "
+                   "traveller. Your profiles are yours now. Trips owned by other people "
                    "open when their owner agrees.")
     return done
 

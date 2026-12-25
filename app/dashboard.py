@@ -269,7 +269,7 @@ def dashboard(request: Request, session: Session = Depends(get_session)):
         "household_invites": ([] if scope.household_of(session, user) is not None
                               else households.incoming(session, user)),    # SPEC-16 §6
         "link_requests": (
-            households.link_requests(session, scope.household_of(session, user).household_id)
+            households.link_requests(session, user)
             if scope.is_household_manager(session, user) and not demo.read_only() else []),
         "next_trip": _next_trip(trips, today, statuses),
         "next_up": _next_up(session, trips, today, user, now=nextup.now_key(now),

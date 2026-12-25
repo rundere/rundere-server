@@ -147,7 +147,7 @@ _ENTRIES: tuple[Entry, ...] = (
                         "is cleared"),
 
     # ---------------------------------------------------------------- §1.3 traveller and profiles
-    Entry("traveler_identities", PROFILE, EXPORT_OWN, CONDITIONAL, _u("owner_id", "profile_user_id"),
+    Entry("traveler_identities", PROFILE, EXPORT_OWN, CONDITIONAL, _u("owner_id", "profile_user_id", "brought_by"),
           parent="users.traveler_id",
           export_note="the person's own row, and people without a login whom they made or "
                       "look after as a household manager (SPEC-16); companions appear in "

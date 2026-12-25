@@ -118,17 +118,29 @@ def _household_rows(session, user, add) -> None:
         add("manager", m.user_id, names.get(m.user_id, ""),
             f"manages the household “{homes.get(m.household_id, '')}”: "
             + ("can do nothing there until you've looked" if waits else MANAGERS_CAN),
-            paused=waits, without=m.user_id in theirs, fixed=m.user_id not in theirs)
+            m.manager_at, paused=waits, without=waits, fixed=m.user_id not in theirs)
+    doubted = households.doubted(session, user)
+    for p in doubted:
+        if p["login"]:
+            add("login", p["id"], p["login"], f"got a login as {p['name']}, approved by you: is on "
+                "your trips only once you've looked", p["at"], without=True, paused=True)
+        else:
+            add("person", p["id"], p["name"], f"brought into the household “{p['household']}” by "
+                "you: closed to its other managers until you've looked", p["at"],
+                without=True, paused=True)
     if not manages or households.waits(session, me):
         return
     for i in households.waiting(session, me.household_id):
         add("invite", i.id, i.typed or "A one-time link",
             "invited to join the household as a member", i.created_at)
+    asked = {p["id"] for p in doubted}
     for e in households.lately(session, me.household_id):
+        if e["person_id"] in asked:
+            continue                             # above, with a button
         who = "you" if e["by_id"] == user.id else e["by"]
         add("done", e["id"], e["name"],
-            (f"got a login for one of the household's people, approved by {who}: is on the trips "
-             "of its accounts that person is on" if e["login"] else
+            (f"got a login for one of the household's people, approved by {who}: is on their "
+             "trips owned by that account" if e["login"] else
              f"added to the household by {who}: its managers can open their homes, travel "
              "details, packing and preferences"), e["at"], fixed=True)
 
@@ -163,7 +175,7 @@ def due(session, user, passed: bool = False) -> bool:
     return (waiting or user.access_review == WAITING
             or (passed and not user.access_review and _vouched(session, user)
                 and bool(items(session, user)))
-            or any(households.waits(session, m) for m in households.to_answer(session, user))
+            or bool(households.to_answer(session, user) or households.doubted(session, user))
             or any(link.joined_at is not None and trip_links.paused(session, link, trip)
                    for link, trip in trip_links.reviewable(session, user)))
 
@@ -226,6 +238,8 @@ def remove(session, user, key: str) -> bool:
                 break
     elif kind == "manager":
         households.refuse_manager(session, user, id_)
+    elif kind in ("person", "login"):
+        households.take_back(session, user, int(id_))
     elif kind == "invite":
         households.cancel_invite(session, user, id_)
     elif kind == "connection":
@@ -252,8 +266,11 @@ def finish(session, user, *, shown: str, end_tokens: list[str]) -> bool:
         return False
     trip_links.keep(session, [r["key"].partition(":")[2] for r in rows if r["kind"] == "link"])
     for r in rows:
+        id_ = r["key"].partition(":")[2]
         if r["kind"] == "manager" and not r["fixed"]:
-            households.confirm_manager(session, user, r["key"].partition(":")[2])
+            households.confirm_manager(session, user, id_)
+        elif r["kind"] in ("person", "login"):
+            households.stand_by(session, user, int(id_))
     user.access_review = DONE
     session.query(UserMfa).filter(UserMfa.user_id == user.id, UserMfa.proven.is_(True)).update(
         {UserMfa.reviewed_at: _now()}, synchronize_session=False)

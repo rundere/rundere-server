@@ -43,8 +43,12 @@
 
     {% if i_wait %}
     <p class="why"><b>You can't manage the household yet.</b> You were made a manager with only a
-      password, so whoever did it, or another manager, has to confirm it with their second step. If
-      nobody can, ask whoever runs the server.</p>
+      password, so whoever did it, or another manager, has to confirm it with their second step.</p>
+    {% endif %}
+    {% if not members | selectattr("manager") | rejectattr("waits") | list %}
+    <p class="why"><b>Nobody can manage this household now.</b> Its people stay as they are. Only
+      whoever runs the server can name a manager, with
+      <code style="overflow-wrap:anywhere">python -m app.cli household-manager &lt;username&gt;</code>.</p>
     {% endif %}
     <ul aria-label="Members" style="list-style:none;margin:12px 0 0;padding:0">
       {% for p in members %}
@@ -82,7 +86,9 @@
       {% for p in people %}
       <li style="padding:10px 0;border-bottom:1px solid var(--line)">
         <strong style="overflow-wrap:anywhere">{{ p.name }}</strong>
-        {% if manager %}
+        {% if manager and p.id not in open_people %}
+        <p class="why">Closed until whoever brought them in says it was them, under Account.</p>
+        {% elif manager %}
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
           <a class="act tiny" href="/review/home?for={{ p.id }}">Homes</a>
           <a class="act tiny" href="/trips/settings/travel-profile?for={{ p.id }}">Travel details</a>
@@ -194,7 +200,7 @@
     {% if manager and people %}
     <form id="hh-go" method="post" action="/settings/household/leave" style="margin:12px 0 0">
       <fieldset style="border:0;margin:0;padding:0"><legend class="why">Take a copy of</legend>
-      {% for p in people %}
+      {% for p in people if p.id in open_people %}
       <label style="display:flex;gap:8px;align-items:center;padding:4px 0;overflow-wrap:anywhere">
         <input type="checkbox" name="copies" value="{{ p.id }}" style="width:auto"> {{ p.name }}</label>
       {% endfor %}</fieldset>
