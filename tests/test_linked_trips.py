@@ -644,15 +644,18 @@ def test_a_host_in_trouble_keeps_the_copy_and_backs_off(me, host, status, error)
     assert (_link(trip_id).state, _link(trip_id).failures) == ("ok", 0)
 
 
-def test_a_host_that_says_when_to_come_back(me, host):
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_host_that_says_when_to_come_back(me, host, status):
     trip_id = _join(me, host)
     for said, seconds in (("7200", 7200), ("999999999", 86400), ("-5", 900), ("soon", 900)):
         _set(trip_id, failures=0)
-        host.answers["GET", "/link/v1/trip"] = lambda h, said=said: h.say(429, Retry_After=said)
+        host.answers["GET", "/link/v1/trip"] = lambda h, said=said: h.say(status, Retry_After=said)
         assert _refresh(trip_id) == "failed"
         link = _link(trip_id)
         assert (link.next_at - link.tried_at).total_seconds() == seconds
-        assert not linked_trips.stale(link)                   # opening the page doesn't ask
+        # Opening the page 10 minutes later doesn't ask, when the host said when to (§6.3).
+        link.tried_at -= timedelta(minutes=10)
+        assert linked_trips.stale(link) is (status == 503 and not said.isdigit())
 
 
 def test_the_host_stopped_sharing(me, host):
