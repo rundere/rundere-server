@@ -115,9 +115,9 @@ _ENTRIES: tuple[Entry, ...] = (
     Entry("archive_exports", ACCOUNT, EXPORT_NO, DELETE, _u("user_id"),
           export_note="build bookkeeping for the archive itself (SPEC-13 §2.5)",
           deletion_note="with the person's export folder"),
-    Entry("origins", ACCOUNT, EXPORT_NO, DELETE, _u("user_id"),
-          export_note="which rows came from another server (SPEC-14 §6.1); means nothing "
-                      "on a third one"),
+    Entry("origins", ACCOUNT, EXPORT_OWN, DELETE, _u("user_id"),
+          export_note="where the person's own imports came from, on the rows they made, so "
+                      "the server they left knows them again (D-295); never a linked copy's"),
     Entry("linked_trips", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id"),
           export_note="a credential for a trip on another server (SPEC-14 §6.1)",
           deletion_note="ciphertext and copy included; the host is told after the commit, "
@@ -227,8 +227,8 @@ _ENTRIES: tuple[Entry, ...] = (
           parent="trip_activities.id"),
     Entry("trip_expenses", TRIP, EXPORT_TRIP, WITH_TRIP, _u("owner_id"),
           parent="trips.id",
-          export_note="owned: the ones they can see (D-183); shared: the ones they "
-                      "entered. payer_id is a traveller, exported as a ref",
+          export_note="owned: the ones they can see (D-183), and how many they can't; "
+                      "shared: the ones they entered. payer_id is a traveller, exported as a ref",
           deletion_note="on a surviving trip the row stays and owner_id is cleared"),
     Entry("trip_expense_shares", TRIP, EXPORT_NAMES, DELETE_WITH_PARENT, _t("traveler_id"),
           parent="trip_expenses.id", export_note="with the expense"),
@@ -237,7 +237,8 @@ _ENTRIES: tuple[Entry, ...] = (
           deletion_note="their comments are deleted everywhere"),
     Entry("trip_budget_items", TRIP, EXPORT_TRIP, WITH_TRIP, _u("owner_id"),
           parent="trips.id",
-          export_note="owned: the ones they can see (D-183); shared: the ones they entered",
+          export_note="owned: the ones they can see (D-183), and how many they can't; "
+                      "shared: the ones they entered",
           deletion_note="on a surviving trip: deleted when it was planned only for the "
                         "leaver, otherwise kept with owner_id cleared"),
     Entry("trip_budget_travelers", TRIP, EXPORT_NAMES, DELETE_WITH_PARENT,
@@ -264,8 +265,9 @@ _ENTRIES: tuple[Entry, ...] = (
     Entry("ingest_batches", CAPTURE, EXPORT_NO, DELETE, _u("user_id"),
           export_note="raw captures are short-lived by design",
           deletion_note="deleted outright, tombstones included (SPEC-13 §3.5)"),
-    Entry("travel_items", CAPTURE, EXPORT_NO, DELETE, _u("owner_id"),
-          export_note="not in format 1 (SPEC-13 §2.6)",
+    Entry("travel_items", CAPTURE, EXPORT_OWN, DELETE, _u("owner_id"),
+          export_note="what was read from those still in review, never the original "
+                      "(SPEC-13 §2.4)",
           deletion_note="including ones filed to other people's trips; the timeline "
                         "items logged from them stay"),
     Entry("item_keys", CAPTURE, EXPORT_NO, DELETE_WITH_PARENT, parent="travel_items.id",

@@ -149,7 +149,8 @@ if DEPS:
             # A shared trip's file holds only what the person captured; the
             # helper still never labels a proposal for someone who can't see one.
             row = archive._activity(a, archive._People(s, viewer), {}, viewer,
-                                    owned=False, sees=False)
+                                    owned=False, sees=False,
+                                    origins=archive._Origins(s, viewer))
             doc = archive.trip_section(s, viewer, trip)
         assert row["proposal"] is None and row["plan_status"] == "firm"
         assert all(r["proposal"] is None for r in doc["timeline"])
