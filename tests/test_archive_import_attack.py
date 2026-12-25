@@ -833,3 +833,21 @@ def test_without_a_word_on_what_was_shown_nothing_is_replaced(sent, sent_back):
     form |= {f"seen-{k}": sent_back for k in _ASKED if sent_back}
     c.post(at, data={**form, **{f"value-{k}": "archive" for k in _ASKED}})
     assert _held_by(ada.traveler_id) == before
+
+
+def test_trying_a_failed_trip_again_leaves_the_values_that_were_taken(monkeypatch, sent):
+    ada, real = _user(), archive_import.trip_rows
+    c = _web(ada)
+
+    def broken(doc, *a):
+        if doc["name"] == "Lofoten by ferry":
+            raise RuntimeError
+        return real(doc, *a)
+    monkeypatch.setattr(archive_import, "trip_rows", broken)
+    assert _import(ada, _filled(sent), c)["failed"]
+    before = _held_by(ada.traveler_id)
+    monkeypatch.setattr(archive_import, "trip_rows", real)
+    assert c.post("/account/import/carry-on").status_code == 303
+    doc = import_jobs.state(ada.id)
+    assert _trip(ada) and not doc["notes"] and "Nationality" in doc["values"]
+    assert _held_by(ada.traveler_id) == before
