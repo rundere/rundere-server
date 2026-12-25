@@ -255,6 +255,9 @@ class SignInRefused(BaseModel):
     # D-287: a second step is needed, so a password alone gets no tokens. The app
     # signs in through the browser instead.
     mfa_required: bool = False
+    # SPEC-17 §4.2: with `mfa_required`, which sends apps that don't know this one to the
+    # browser too. It isn't about a second step: they have to choose their own password.
+    choose_password: bool = False
 
 
 def _deletion_pending_response() -> JSONResponse:
@@ -273,7 +276,7 @@ _REFUSED = {403: {"model": SignInRefused,
                                  "the account is waiting to be deleted "
                                  "(`deletion_pending`), or a second step is needed, "
                                  "or a password of their own, chosen in the browser "
-                                 "(`mfa_required`)."}}
+                                 "(`mfa_required`, and then `choose_password` too)."}}
 
 
 class AuthMethodsOut(BaseModel):
@@ -364,7 +367,7 @@ def api_login(body: LoginBody, request: Request, session: Session = Depends(get_
     if authn.must_choose_password(user):
         # SPEC-17 §4.2. The same flag, because the way on is the same: the browser.
         return JSONResponse({"detail": "choose your own password first: sign in on the web",
-                             "mfa_required": True}, status_code=403)
+                             "mfa_required": True, "choose_password": True}, status_code=403)
     from datetime import datetime, timezone
     user.last_login_at = datetime.now(timezone.utc)
     session.commit()

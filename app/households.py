@@ -45,6 +45,7 @@ MAX_PEOPLE = 20            # people without a login
 MAX_PERSON_NAME = 128      # traveler_identities.display_name
 MANAGER, MEMBER = "manager", "member"
 ACCEPTED, DECLINED = "accepted", "declined"
+COMMAND = "python -m app.cli household-manager <username>"
 _NOBODY = "0" * 36          # an id no account has, so a made-up name costs the same queries
 
 
@@ -161,6 +162,41 @@ def to_answer(session: Session, user) -> list[HouseholdMember]:
         or_(HouseholdMember.manager_by == user.id,
             HouseholdMember.household_id == (me.household_id if me else _NOBODY)))
     return [m for m in rows if answers_for(session, user, m)]
+
+
+def can_be_confirmed(session: Session, member: HouseholdMember) -> bool:
+    """Is there anybody left who could answer for this manager who waits? If not, only
+    whoever runs the server can (`by_operator`)."""
+    ids = {m.user_id for m in _all(session, member.household_id)} | {member.manager_by}
+    return any(answers_for(session, u, member) for u in session.query(User).filter(
+        User.id.in_(ids - {None}), scope.usable_account()))
+
+
+def any_can_be_confirmed(session: Session, me: HouseholdMember) -> bool:
+    return any(can_be_confirmed(session, m) for m in _all(session, me.household_id)
+               if waits(session, m))
+
+
+def logins_waiting(session: Session, user) -> list[dict]:
+    """Logins this person approved that wait on trips of others: whose yes each waits
+    for. By username only for accounts they know anyway (`scope.known_account_filter`)."""
+    rows = (session.query(User.username, Trip.owner_id).distinct()
+            .join(TravelerIdentity, TravelerIdentity.id == User.traveler_id)
+            .join(TripTraveler, TripTraveler.traveler_id == TravelerIdentity.id)
+            .join(Trip, Trip.id == TripTraveler.trip_id)
+            .filter(TravelerIdentity.brought_by == user.id, TripTraveler.awaiting_owner.is_(True),
+                    scope.not_linked(), func.coalesce(Trip.owner_id, "") != user.id,
+                    scope.usable_account()).all())
+    if not rows:
+        return []
+    known = dict(session.query(User.id, User.username).filter(
+        User.id.in_({o for _, o in rows if o}), scope.known_account_filter(session, user)).all())
+    out: dict[str, set[str]] = {}
+    for login, owner in rows:
+        out.setdefault(login, set()).add(
+            known.get(owner, "someone you don't know here") if owner else "an admin")
+    return [{"login": login, "whom": sorted(whom, key=lambda w: (w not in known.values(), w))}
+            for login, whom in sorted(out.items())]
 
 
 def _answering(session: Session, user, user_id: str) -> HouseholdMember:
@@ -285,6 +321,18 @@ def _mark(session: Session, word: str, *where) -> None:
             {"brought_with": word}, synchronize_session="fetch")
 
 
+def _made_by(session: Session, user_id: str, start: datetime) -> set[str]:
+    """The managers this account made since `start`, and whoever those made in turn."""
+    seen, made = {user_id}, [user_id]
+    while made:
+        made = [u for (u,) in session.query(HouseholdMember.user_id).filter(
+            HouseholdMember.role == MANAGER, HouseholdMember.manager_by.in_(made),
+            HouseholdMember.user_id.notin_(seen), HouseholdMember.manager_at >= start,
+            func.coalesce(HouseholdMember.made_with, "") != STEP)]
+        seen.update(made)
+    return seen - {user_id}
+
+
 def step_proven(session: Session, user) -> None:
     """This person's second step shows it's them from now on. What their password
     alone did in the 30 days before waits for them, also if they later turn the step
@@ -293,19 +341,27 @@ def step_proven(session: Session, user) -> None:
     from app.second_step import IN_DOUBT
     session.flush()
     start = _now() - IN_DOUBT
-    seen, made = {user.id}, [user.id]
-    while made:
-        made = [u for (u,) in session.query(HouseholdMember.user_id).filter(
-            HouseholdMember.role == MANAGER, HouseholdMember.manager_by.in_(made),
-            HouseholdMember.user_id.notin_(seen), HouseholdMember.manager_at >= start,
-            func.coalesce(HouseholdMember.made_with, "") != STEP)]
-        seen.update(made)
-    session.query(HouseholdMember).filter(
-        HouseholdMember.user_id.in_(seen - {user.id})).update(
-        {"made_with": PAUSED}, synchronize_session="fetch")
     theirs = TravelerIdentity.brought_by == user.id
-    _mark(session, PAUSED, theirs, TravelerIdentity.brought_with.is_(None),
-          TravelerIdentity.brought_at >= start)
+    brought = (theirs, TravelerIdentity.brought_with.is_(None),
+               TravelerIdentity.brought_at >= start)
+    held: set[str] = set()
+    while True:
+        # Every household it touches first, in the order `hold_for_deletion` takes them,
+        # then the people by id: closing one, or an account going, would else wait for this
+        # while this waits for it. Looked up again once they are held.
+        made = _made_by(session, user.id, start)
+        homes = {h for (h,) in session.query(HouseholdMember.household_id).filter(
+            HouseholdMember.user_id.in_(made))} | {
+            h for (h,) in session.query(TravelerIdentity.household_id).filter(
+                *brought, TravelerIdentity.household_id.isnot(None))}
+        if homes <= held:
+            break
+        for home_id in sorted(homes - held):
+            _lock(session, home_id)
+        held |= homes
+    session.query(HouseholdMember).filter(HouseholdMember.user_id.in_(made)).update(
+        {"made_with": PAUSED}, synchronize_session="fetch")
+    _mark(session, PAUSED, *brought)
     shut(session, theirs, TravelerIdentity.brought_with == PAUSED)
 
 
@@ -500,16 +556,54 @@ def remove(session: Session, user, user_id: str) -> None:
     session.commit()
 
 
+def with_nobody(session: Session, ids) -> list[TravelerIdentity]:
+    """Of these people without a login, those nobody could look after, not even once
+    someone has been confirmed (SPEC-17 §3.2)."""
+    session.flush()
+    out = []
+    for t in session.query(TravelerIdentity).filter(
+            TravelerIdentity.id.in_(set(ids)), scope.no_account()).order_by(
+            TravelerIdentity.display_name, TravelerIdentity.id).all():
+        if session.query(TravelerIdentity.id).filter(
+                TravelerIdentity.id == t.id, scope.in_doubt(session)).first() is not None:
+            whose = {t.brought_by}                       # only they can answer
+        elif t.household_id is None:
+            whose = {t.owner_id}
+        else:
+            whose = {m.user_id for m in _all(session, t.household_id) if m.role == MANAGER}
+        if session.query(User.id).filter(User.id.in_(whose - {None}),
+                                         scope.usable_account()).first() is None:
+            out.append(t)
+    return out
+
+
+def _alone(session: Session, ids, before: set[int]) -> list[TravelerIdentity]:
+    """`with_nobody` after a change, without those who were in that state `before`
+    and still have a household for a manager to be named in."""
+    return [t for t in with_nobody(session, ids) if t.id not in before or t.household_id is None]
+
+
+def _nobody_alone(session: Session, ids, before: set[int]) -> None:
+    """Ending a membership or a household must not lose a child: ask first."""
+    if left := [t.display_name for t in _alone(session, ids, before)]:
+        session.rollback()
+        raise Refused(f"Nobody could look after {', '.join(left)} any more. Ask whoever runs the "
+                      f"server to name a manager first, with {COMMAND}.")
+
+
 def leave(session: Session, user, copies=()) -> None:
     """The people without a login stay (§6). A manager who goes can take a copy
     of the ones they pick, traveller ids in `copies`."""
     me = _mine(session, user, manage=False)
     _may_go(session, me)
     home_id, picked = me.household_id, _picked(session, user, me, copies)
+    ids = [t.id for t in people(session, home_id)]
+    before = {t.id for t in with_nobody(session, ids)}
     _end(session, me)
     _pass_on(session, home_id, user.id)
     if not _all(session, home_id):        # its last member, who waited
         _close(session, home_id)
+    _nobody_alone(session, ids, before)
     for person in picked:                 # after: the originals' names are free now
         _copy(session, person, user.id)
     _log(session, user.id, user.id, "household_left")
@@ -524,7 +618,9 @@ def close(session: Session, user, copies=()) -> None:
     picked = _picked(session, user, me, copies)
     for m in _all(session, me.household_id):
         _log(session, m.user_id, user.id, "household_closed")
+    ids = [t.id for t in people(session, me.household_id)]
     _close(session, me.household_id, by=user.id)
+    _nobody_alone(session, ids, set())
     for person in picked:
         if person.owner_id != user.id:    # they get that one itself
             _copy(session, person, user.id)
@@ -540,7 +636,7 @@ def _all(session: Session, household_id: str) -> list[HouseholdMember]:
 
 def _close(session: Session, household_id: str, by: str | None = None) -> None:
     for person in session.query(TravelerIdentity).filter(
-            TravelerIdentity.household_id == household_id).all():
+            TravelerIdentity.household_id == household_id).order_by(TravelerIdentity.id).all():
         _hand_back(session, person, by)
     session.flush()
     for m in _all(session, household_id):
@@ -764,6 +860,9 @@ def _hand_back(session: Session, person: TravelerIdentity, by: str | None) -> No
     session.flush()
     if session.query(TravelerIdentity.id).filter(
             TravelerIdentity.id == person.id, scope.in_doubt(session)).first() is not None:
+        if by is None and person.owner_id is not None and person.owner_id == person.brought_by:
+            _out(session, person, person.owner_id)     # the last account goes, and they with it
+            return
         _out(session, person, session.query(User.id).filter(
             User.id == (person.brought_by or _NOBODY), scope.usable_account()).scalar())
         return
@@ -778,7 +877,7 @@ def _pass_on(session: Session, household_id: str, user_id: str) -> None:
     heir = next(iter(_managers(session, household_id)), None)
     for person in session.query(TravelerIdentity).filter(
             TravelerIdentity.household_id == household_id,
-            TravelerIdentity.owner_id == user_id).all():
+            TravelerIdentity.owner_id == user_id).order_by(TravelerIdentity.id).all():
         # The name is made free when they leave (_out).
         person.owner_id = heir.user_id if heir else None
     session.flush()
@@ -1181,6 +1280,33 @@ def hold_for_deletion(session: Session, user_id: str) -> list[str]:
     return [h for h in sorted(homes) if _lock(session, h)]
 
 
+def going(session: Session, user_id: str) -> tuple[dict[str, int], list[tuple[int, str]]]:
+    """`account_deleted`, and the people without a login it leaves with nobody: (id,
+    name), for whoever runs the server to give to someone (`give_to`)."""
+    me = _member(session, user_id)
+    ids = {t.id for t in people(session, me.household_id)} if me is not None else set()
+    ids |= {i for (i,) in session.query(TravelerIdentity.id).filter(
+        TravelerIdentity.brought_by == user_id, TravelerIdentity.household_id.isnot(None))}
+    before = {t.id for t in with_nobody(session, ids)}
+    gone = account_deleted(session, user_id)
+    return gone, [(t.id, t.display_name) for t in _alone(session, ids, before)]
+
+
+def left_by_deleting(session: Session, user_id: str) -> list[tuple[int, str]]:
+    """Whom `going` would name, for the page that asks first. The real thing, rolled
+    back, so it can't say something else: call it before the session holds anything."""
+    if _member(session, user_id) is None and session.query(TravelerIdentity.id).filter(
+            TravelerIdentity.brought_by == user_id).first() is None:
+        return []
+    try:
+        # As when it is really due: the account can't be the one to have them.
+        session.query(User).filter(User.id == user_id).update(
+            {"deletion_due_at": _now()}, synchronize_session=False)
+        return going(session, user_id)[1]
+    finally:
+        session.rollback()
+
+
 def account_deleted(session: Session, user_id: str) -> dict[str, int]:
     """What deleting an account does here (§6), in the purge's transaction.
     Returns how many rows went, by table."""
@@ -1191,6 +1317,12 @@ def account_deleted(session: Session, user_id: str) -> dict[str, int]:
     if me is not None and me.household_id in still:
         home_id, managed_it = me.household_id, me.role == MANAGER
         was = (me.manager_by, me.made_with, me.manager_at)
+        if waits(session, me):
+            # Passed on to them, but never theirs to open: not deleted along with them.
+            session.query(TravelerIdentity).filter(
+                TravelerIdentity.household_id == home_id, TravelerIdentity.owner_id == user_id,
+                func.coalesce(TravelerIdentity.brought_by, "") != user_id).update(
+                {"owner_id": None}, synchronize_session="fetch")
         _end(session, me)
         gone["household_members"] = 1
         # Only a manager's going hands it on: a plain member's must not promote
@@ -1272,6 +1404,8 @@ def by_operator(session: Session, user, beside: str | None = None) -> str:
     a member may have been planted too. The household's people in doubt are opened to
     its managers as well. Returns what is wrong, or ""."""
     _hold_account(session, user.id)
+    if not _open_account(session, user):
+        return f"{user.username}'s account is closed, or waiting to be deleted"
     me = _member(session, user.id)
     if me is None:
         other = _member(session, beside) if beside else None
@@ -1291,6 +1425,36 @@ def by_operator(session: Session, user, beside: str | None = None) -> str:
     session.flush()
     _mark(session, STEP, TravelerIdentity.household_id == me.household_id)
     _log(session, user.id, None, "household_manager_confirmed")
+    session.commit()
+    return ""
+
+
+def _open_account(session: Session, user) -> bool:
+    return session.query(User.id).filter(
+        User.id == user.id, scope.usable_account()).first() is not None
+
+
+def unclaimed(session: Session) -> list[TravelerIdentity]:
+    """People without a login in no household and with nobody, for the operator."""
+    return with_nobody(session, [i for (i,) in session.query(TravelerIdentity.id).filter(
+        TravelerIdentity.household_id.is_(None), TravelerIdentity.kind != "self",
+        TravelerIdentity.generic.is_(False), scope.own_people(), scope.no_account())])
+
+
+def give_to(session: Session, user, traveler_id: int) -> str:
+    """Whoever runs the server gives someone who has nobody to this account, who can
+    then bring them into a household. Returns what is wrong, or ""."""
+    _hold_account(session, user.id)
+    if not _open_account(session, user):
+        return f"{user.username}'s account is closed, or waiting to be deleted"
+    try:
+        person = _hold_person(session, traveler_id, TravelerIdentity.household_id.is_(None))
+    except NotFound:
+        person = None
+    if person is None or person.id not in {t.id for t in unclaimed(session)}:
+        return f"person {traveler_id} isn't one who has nobody"
+    _out(session, person, user.id)
+    _log(session, user.id, None, "household_person_handed_back")
     session.commit()
     return ""
 

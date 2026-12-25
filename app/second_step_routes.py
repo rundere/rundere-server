@@ -537,7 +537,13 @@ def access_submit(request: Request, next: str = Form(ACCOUNT), seen: str = Form(
         # With only the password, a thief could wave through what they made themselves.
         return _access_page(request, session, person, next, passed=passed, status=403,
                             error="Sign in with your second step to do this.")
-    if not access_review.finish(session, person, shown=seen, end_tokens=end):
+    try:
+        finished = access_review.finish(session, person, shown=seen, end_tokens=end)
+    except (households.NotFound, households.NotManager):   # between the list and the answers
+        session.rollback()
+        return _access_page(request, session, person, next, passed=passed, status=409,
+                            error="Something changed meanwhile. Look again.")
+    if not finished:
         return _access_page(request, session, person, next, passed=passed, status=409,
                             error="Something changed since you opened the page. Look again.")
     return RedirectResponse(_safe_next(next), status_code=303)

@@ -136,6 +136,8 @@ you turn it on. Otherwise use the command line on the server (in Docker, put
 | `python -m app.cli mfa-confirm <username>` | Says that the account's address and second step are theirs. It prints the address: check it |
 | `python -m app.cli mfa-clear <username>` | Removes a lost or doubtful second step, signs them out and prints a new link |
 | `python -m app.cli household-manager <username>` | Makes someone a manager of their household when nobody can manage it. Its people who wait are opened to its managers. For someone in no household, add `--with <a member's username>`. Ask the family first |
+| `python -m app.cli household-manager --unclaimed` | Lists people without a login, such as a child, whom nobody looks after since an account was deleted |
+| `python -m app.cli household-manager <username> --person <number>` | Gives one of them, by the number in that list, to an account |
 | `python -m app.cli set-email <username> <email>` | Puts an address back |
 
 **Wrong codes:** after ten, a browser waits, longer each time. After 60 in 30 days (40 from

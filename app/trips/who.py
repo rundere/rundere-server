@@ -339,6 +339,22 @@ def _elsewhere(session: Session, trip_id: str) -> bool:
     return scope.is_linked(session.get(Trip, trip_id))
 
 
+def closed(session: Session, trip_id: str, traveler_ids: Iterable[int]) -> set[int]:
+    """Of these people, those without a login whom somebody brought into a household with
+    only a password, and nobody has said was right (`scope.in_doubt`, SPEC-17 §3.2). What
+    was entered for them is read on the trips of the account they were brought in with,
+    and on nobody else's: adding them to one must not open what the household can't."""
+    from app import scope
+    from app.models import TravelerIdentity, Trip
+    if not settings.auth_required:
+        return set()
+    owner = session.query(Trip.owner_id).filter(Trip.id == trip_id).scalar()
+    return {i for (i,) in session.query(TravelerIdentity.id).filter(
+        TravelerIdentity.id.in_(set(traveler_ids)), scope.in_doubt(session), scope.no_account(),
+        sa.or_(TravelerIdentity.brought_by.is_(None),
+               TravelerIdentity.brought_by != (owner or NO_OWNER)))}
+
+
 def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
     """(who counts, who doesn't) on a trip, each by name. The one place that
     decides whose preferences are read for anyone but themself.
@@ -352,6 +368,7 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
       The exception is a profile that someone with a login used as their own
       (`profile_user_id`): with the account unlinked, it still counts only
       where that person said yes, whichever trips the traveller joins later.
+      Nor while it isn't sure who brought them into a household (`closed`).
     - A "no" on the row always wins: over a yes beside it, over a profile
       someone else saved since, and with no login left to take it back.
     - With sign-in off there is nobody to ask, so nobody is waited for or
@@ -363,6 +380,7 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
         return [], []
     asking = settings.auth_required
     logins = with_login(session, rows) if asking else set()
+    shut = closed(session, trip_id, rows)
     counted, left_out = [], []
     for ident in (session.query(TravelerIdentity)
                   .filter(TravelerIdentity.id.in_(rows), TravelerIdentity.generic.is_(False))
@@ -370,7 +388,7 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
         row = rows[ident.id]
         needs_yes = asking and (ident.id in logins or ident.profile_user_id is not None)
         said_yes = row.prefs_yes_at is not None and not row.awaiting_owner   # SPEC-16 §6
-        counts = row.prefs_no_at is None and (said_yes or not needs_yes)
+        counts = row.prefs_no_at is None and ident.id not in shut and (said_yes or not needs_yes)
         (counted if counts else left_out).append(ident)
     return counted, left_out if asking else []
 

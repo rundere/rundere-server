@@ -44,13 +44,19 @@ CopyIds = Annotated[list[Annotated[int, Field(ge=1, le=2**31 - 1)]], Form()]
 def _page(request: Request, session: Session, user: User, **extra) -> HTMLResponse:
     me = scope.household_of(session, user)
     manager = scope.is_household_manager(session, user)
+    i_wait = me is not None and households.waits(session, me)
+    members = households.members(session, me.household_id) if me else []
+    nobody = me is not None and not any(m["manager"] and not m["waits"] for m in members)
     resp = templates.TemplateResponse(request, "household.html", {
         "home": session.get(Household, me.household_id) if me else None,
         "me_id": user.id, "manager": manager,
         # The role alone: they can step down, or leave, also while they wait.
         "is_manager": me is not None and me.role == households.MANAGER,
-        "i_wait": me is not None and households.waits(session, me),
-        "members": households.members(session, me.household_id) if me else [],
+        "i_wait": i_wait, "nobody_manages": nobody, "members": members,
+        # Else only whoever runs the server can say who manages it (SPEC-17 §3.2).
+        "can_be_confirmed": (households.can_be_confirmed(session, me) if i_wait
+                             else nobody and households.any_can_be_confirmed(session, me)),
+        "logins_waiting": households.logins_waiting(session, user),
         "to_answer": {m.user_id for m in households.to_answer(session, user)},
         # Managers only: what they typed can be someone's email address.
         "waiting": households.waiting(session, me.household_id) if manager else [],

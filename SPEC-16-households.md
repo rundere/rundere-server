@@ -226,6 +226,8 @@ shown to anyone outside it.
     session brought in, and logins it approved, wait in the same way.
   - If an admin closes the only manager's account, nobody can manage the household until the
     account is opened again or deleted. Members can still leave.
+  - *(build)* Leaving and closing are refused while they would leave someone without a login with
+    nobody to look after them (SPEC-17 §3.2).
 - **People without a login stay with the household** when the manager who added them
   leaves, so the other parent keeps them. The one leaving is offered a copy of each. When
   a household closes, each goes to the manager who added them.

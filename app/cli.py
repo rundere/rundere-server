@@ -28,6 +28,9 @@
                                                       # D-287: this person manages their household,
                                                       # when nobody there can say so. --with: puts
                                                       # someone in no household into that member's
+    python -m app.cli household-manager --unclaimed   # people without a login who have nobody
+    python -m app.cli household-manager <username> --person <number>
+                                                      # give one of them to this account
     python -m app.cli oauth-client create <name> --redirect <uri> [--redirect <uri>…] [--confidential]
                                                       # pre-register an OAuth client (e.g. for
                                                       # claude.ai's advanced settings); prints
@@ -293,8 +296,20 @@ def _household_manager_cmd(session, args: list[str]) -> int:
     confirmed and nobody is left who could."""
     from app import households
     from app.models import User
-    if len(args) not in (1, 3) or (len(args) == 3 and args[1] != "--with"):
-        print("usage: household-manager <username> [--with <someone in the household>]")
+    if args == ["--unclaimed"]:
+        for t in households.unclaimed(session):
+            print(f"  {t.id}  {t.display_name}")
+        return 0
+    if len(args) == 3 and args[1] == "--person" and args[2].isdecimal():
+        user = session.query(User).filter_by(username=args[0]).one_or_none()
+        problem = "no such user" if user is None else households.give_to(session, user, int(args[2]))
+        print(problem or f"{user.username} looks after them now, and can bring them into a household")
+        return 1 if problem else 0
+    if len(args) not in (1, 3) or args[0].startswith("--") or (
+            len(args) == 3 and args[1] != "--with"):
+        print("usage: household-manager <username> [--with <someone in the household>]\n"
+              "       household-manager <username> --person <number>\n"
+              "       household-manager --unclaimed")
         return 2
     people = [session.query(User).filter_by(username=n).one_or_none() for n in args[::2]]
     if None in people:
@@ -303,6 +318,14 @@ def _household_manager_cmd(session, args: list[str]) -> int:
     problem = households.by_operator(session, people[0], people[1].id if len(people) > 1 else None)
     print(problem or f"{people[0].username} manages their household")
     return 1 if problem else 0
+
+
+def _say_alone(people: list[tuple[int, str]]) -> None:
+    if people:
+        print("  left with nobody to look after them (household-manager <username> --person <number>, "
+              "or name a manager if they are in a household):")
+        for i, name in people:
+            print(f"    {i}  {name}")
 
 
 def _delete_account_cmd(session, args: list[str]) -> int:
@@ -344,6 +367,7 @@ def _delete_account_cmd(session, args: list[str]) -> int:
             print(f"  {table:28} {n}")
         print(f"  folders to remove: {len(res.folders)}, emails to move to Trash: "
               f"{len(res.mail_ids)}")
+        _say_alone(res.alone)
         return 0
     if "--now" in args:
         uid, name = user.id, user.username
@@ -354,6 +378,7 @@ def _delete_account_cmd(session, args: list[str]) -> int:
             return 1
         print(f"deleted {name}: {res.trips_deleted} trip(s) deleted, "
               f"{res.trips_handed} handed to someone else")
+        _say_alone(res.alone)
         return 0
     if deletion.pending(user):
         print(f"{user.username} is already waiting to be deleted on "

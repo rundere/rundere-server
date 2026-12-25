@@ -157,7 +157,11 @@ What was given away with only a password doesn't outlive the person's second ste
     listed where the page lists them anyway. Mails went out when they happened, and somebody who
     left a household long ago mustn't get a say in it. A server without email has only the
     account's log and the page for that. Links to other servers have no such limit: only the
-    person's own trips hang on them.
+    person's own trips hang on them. So a manager somebody planted more than 30 days before still
+    acts. They are listed on the page, and on a server without email no notice of it was ever sent.
+  - **What was already taken isn't undone.** Whoever could manage a person before the step came to
+    stand may have read what was entered for them, and may have kept a copy (SPEC-16 §6), or the
+    person themself by taking them out of the household.
   - **Nobody gains by saying no.** An answer takes something away, and never gives the one who
     answers a power.
 - **A household's managers** record who made them, when, and whether that session had
@@ -174,12 +178,20 @@ What was given away with only a password doesn't outlive the person's second ste
     make a sure one with a second step of their own. When a manager nobody was sure of steps down,
     leaves or is deleted, the ones they made count as made by whoever made that one *(build)*.
   - **An heir is as sure as the manager they follow,** when the last one's account is deleted
-    (SPEC-16 §6). A manager who waits doesn't count as one who is left, and can always step down
-    or leave.
+    (SPEC-16 §6). A manager who waits doesn't count as one who is left. They can always step down,
+    and leave unless that leaves someone with nobody (below).
   - **If nobody is left who can manage it,** the household has no acting manager. Its people stay as
     they are, the household's page says so, and only whoever runs the server can name
     one, which also settles its people who wait: `python -m app.cli household-manager <username>`, with `--with <member>` for someone who is
-    in no household. No page or admin can: a member may have been planted too.
+    in no household. No page or admin can: a member may have been planted too. While somebody can
+    still confirm one who waits, the page says that instead.
+  - *(build)* **Nobody without a login is left with nobody.** Leaving or closing the household is
+    refused while it would leave such a person with no account that could look after them, not even
+    once a manager is confirmed. The refusal names the command. Deleting an account is never
+    refused: the page before it names who would be left, an admin is told how many, and the command
+    line's dry run and deletion print them. They are kept, with nobody, and
+    `household-manager <username> --person <number>` gives one to an account; `--unclaimed` lists
+    them. Someone the deleted account had been passed while it waited is kept in the same way.
   - Managers from before 5.3 count as made with only a password, by whoever the account log names
     and when it says.
 - **People brought into a household and logins approved** record the same
@@ -187,16 +199,20 @@ What was given away with only a password doesn't outlive the person's second ste
   inside `scope.can_act_for`. Whose words the homes and details are (D-294) is asked after that, so
   what an unlinked account entered stays hidden from whoever may open the person.
   - **A person who waits** is open only to the manager who brought them, while they manage that
-    household. The other managers see the name. *(build)* An account that left, or is a plain
+    household. The other managers see the name. *(build)* So it is on trips: their nationality and
+    preferences are read only on trips of the account they were brought in with, and on any other
+    they are among those not included (`who.closed`). *(build)* An account that left, or is a plain
     member by now, can answer but not open them (D-291).
-  - **A login that waits** is off the trips of the account it was approved with.
+  - **A login that waits** is off the trips of the account it was approved with. *(build)* Whoever
+    approved a login sees on the household's page which owners it still waits for on trips of others,
+    by username only if they know that account anyway.
   - **Both are asked about on this page,** also when the account is a plain member or has left.
     "This is all right" opens them. *(build)* "Not me" gives a person back to the account, when
     they are still its own. Otherwise they stay closed to everyone, and a login stays off the
     trips, which can still be let in on each trip. Both answers take a proven step.
   - A login that is unlinked, or replaced by another account's, takes the record with it.
-  - When the household closes, a person who waits goes to the account that brought them, or to
-    nobody when that is gone.
+  - When the household closes, a person who waits goes to the account that brought them. When that
+    is gone, closing is refused as above.
 - **Mails.** The account in whose name it was done is mailed when it joins or leaves a household,
   steps down, closes it, names a manager, brings a person in or takes one out, or approves a login.
   The managers are mailed about new managers and logins. No names, not to an address in doubt, at
@@ -292,7 +308,8 @@ An admin who creates an account types its first password, and so could sign in a
 
 - **The person chooses their own** at the next sign-in, after the code and before anything
   opens. The same after the operator's `set-password` and `create-user`. The apps' password
-  sign-in is refused until then.
+  sign-in is refused until then, with `mfa_required` so that today's apps open the browser, and
+  `choose_password` *(build)* so that an app can say which of the two it is.
 - **Until they have, no admin can** clear their second step, hand over a setup link, confirm
   them (§3.1), or turn an SSO account's password sign-in back on. Any of these could complete
   a way in for someone who knows the password. An account nobody has signed in to is the
@@ -397,6 +414,9 @@ QR code.
   once the person has a second step or one is required, and can't be confirmed by another such one.
 - Whatever household somebody with only a password brings a person into, its other managers can't open
   them once a step stands in between, and a login approved there opens none of the owner's trips.
+- Nothing entered for a person who waits is read by anybody else, on a trip, in an export or on a
+  profile page. One test walks every reader.
+- Leaving or closing a household leaves nobody without a login with nobody.
 - Somebody who left a household more than 30 days before can't pause its manager or answer about
   them. Saying no makes nobody a manager. An heir is no surer than the one before.
 - An SSO sign-in with no `amr`, and no statement from the admin, is asked for a code.

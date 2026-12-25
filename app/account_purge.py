@@ -127,6 +127,8 @@ class Result:
     mail_ids: list[str] = field(default_factory=list)     # Captured mail to move to Trash
     # Hosts to tell once this is committed, each with its credential (SPEC-14 §6.2).
     farewells: list = field(default_factory=list, repr=False)
+    # People without a login whom nobody looks after now: (id, name) (SPEC-17 §3.2).
+    alone: list[tuple[int, str]] = field(default_factory=list)
     traveller: str = ""                                    # "", "guest" or "deleted"
 
     def add(self, table: str, n: int | None) -> None:
@@ -204,7 +206,11 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
     """Delete the account `user_id` and everything of theirs. The caller
     commits (then calls `remove_files`) or rolls back. `actor_id` and
     `by_admin` only shape the one audit row that remains."""
+    from app import households
     _one_at_a_time(session, user_id)
+    # Before the trips: approving a login holds the household, then changes who is on
+    # them. The people of both follow in `_hold_everyone`.
+    households.hold_for_deletion(session, user_id)
     user = session.get(User, user_id)
     if user is None:
         raise Refused("no such account")
@@ -623,7 +629,8 @@ def _owned_travellers(session: Session, uid: str, res: Result) -> None:
 # --- the household (SPEC-16 §6) ---------------------------------------------------------
 def _household(session: Session, uid: str, res: Result) -> None:
     from app import households
-    for table, n in households.account_deleted(session, uid).items():
+    gone, res.alone = households.going(session, uid)
+    for table, n in gone.items():
         res.add(table, n)
 
 

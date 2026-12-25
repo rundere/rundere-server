@@ -651,7 +651,9 @@ for admins. It is driven by the registry of §1.1, and these rules hold:
     details, homes and profiles the leaver entered are deleted (SPEC-16). "Name (2)" when
     that owner has someone by the name. One that nothing lists and
     no other account is goes, with its profiles. A guest nobody owns and nobody
-    put on a trip is left alone.
+    put on a trip is left alone. *(build)* So is a person of a household the leaver was passed
+    but could never open, when it closes with them: the operator can give them to an account
+    (SPEC-17 §3.2).
   - A traveller someone made that is another account's goes to that account, not to a
     trip's owner (D-294).
   - Homes, travel details, packing and discovery profiles the leaver kept on a traveller

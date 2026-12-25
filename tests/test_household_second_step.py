@@ -8,20 +8,21 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from sqlalchemy import event, or_
 
 pytest.importorskip("fastapi")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import (access_review, account_purge, accounts_routes, authn, cli, households, scope,  # noqa: E402
-                 second_step, support)
+                 second_step, support, trip_links)
 from app.auth import RateLimiter  # noqa: E402
 from app.config import settings  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
-from app.models import (AccountEvent, Household, HouseholdInvite, HouseholdMember,  # noqa: E402
-                        TravelerIdentity, Trip, TripMember, TripTraveler, User,
+from app.db import SessionLocal, engine  # noqa: E402
+from app.models import (AccountEvent, DiscoveryProfile, HomeProfile, Household,  # noqa: E402
+                        HouseholdInvite, HouseholdMember, PackingProfile, TravelerIdentity, Trip, TripMember, TripTraveler, User,
                         UserIntegration, UserMfa)
-from app.trips import who  # noqa: E402
-from tests.test_second_step import (PW, _access, _all_right, _browser, _enrol,  # noqa: E402
+from app.trips import trip_preferences, who  # noqa: E402
+from tests.test_second_step import (PW, _access, _all_right, _browser, _confirmed, _enrol,  # noqa: E402
                                     _require, _signed_in, _sso, _user,
                                     mail)  # noqa: F401  (the server's settings, and its clean-up)
 
@@ -34,6 +35,11 @@ def _clean():
         homes = [h for (h,) in s.query(Household.id).filter(Household.name.like("St %"))]
         s.query(HouseholdInvite).filter(HouseholdInvite.household_id.in_(homes)).delete()
         s.query(HouseholdMember).filter(HouseholdMember.household_id.in_(homes)).delete()
+        # What the tests entered for them, or SQLite's next traveller by that id has it.
+        theirs = s.query(TravelerIdentity.id).filter(or_(
+            TravelerIdentity.owner_id.in_(ids), TravelerIdentity.display_name == "Mia st"))
+        for model in (HomeProfile, PackingProfile, DiscoveryProfile):
+            s.query(model).filter(model.traveler_id.in_(theirs)).delete()
         s.query(TravelerIdentity).filter(TravelerIdentity.owner_id.in_(ids)).delete()
         s.query(UserIntegration).filter(UserIntegration.user_id.in_(ids)).delete()
         s.query(Household).filter(Household.id.in_(homes)).delete()
@@ -759,3 +765,249 @@ def test_behind_a_proxy_that_asks_for_one_home_has_the_line(monkeypatch, home):
     assert "/account/access" in c.get("/").text
     assert _all_right(c).status_code == 303
     assert "/account/access" not in c.get("/").text
+
+
+# ------------------------------------------------------------------ what is read elsewhere, and who is left
+def _closed_mia(ids, required=False):
+    """Pat's household has Mia, whom "Ana" brought with a password before she left. Now
+    Ana has a step. Everything is entered for Mia."""
+    with SessionLocal() as s:
+        mia = s.get(TravelerIdentity, ids["mia"])
+        mia.nationality, mia.notes, mia.aliases = "NZ", "zqx-notes", ["zqx-alias"]
+        s.add(DiscoveryProfile(traveler_id=mia.id, values={
+            "food": {"allergies": "zqx-nuts", "dietary_restrictions": ["vegan"]},
+            "practical": {"mobility": "wheelchair"}}))
+        s.add(PackingProfile(traveler_id=mia.id, values={"questionnaire": {"style": "zqx-pack"}}))
+        s.add(HomeProfile(traveler_id=mia.id, kind="residence", label="zqx-home", lat=1.0,
+                          lon=1.0, radius_km=5))
+        s.commit()
+    ids["pat"] = _user("st-pat")
+    _enrol(ids["pat"])
+    pat = _signed_in(ids["pat"], mfa=True)
+    pat.post(f"{PAGE}/create", data={"name": "St thief"})
+    as_ana = _join(ids, "ana", pat)
+    pat.post(f"{PAGE}/members/{ids['ana']}/manager")
+    as_ana.post(f"{PAGE}/people/bring", data={"traveler_id": ids["mia"]})
+    as_ana.post(f"{PAGE}/leave")
+    if required:
+        _require()
+    _enrol(ids["ana"])
+    return pat
+
+
+def _everything_read(uid, trip, mia):
+    """Every way to what is entered for someone else: the trip (page, PDF, API, which MCP's
+    get_trip returns as it is, the combined preferences, a Discover run, the roster, what a
+    linked server is sent), their own pages and API for a manager, and the export. A name on a
+    ticket is still matched with their other names, which shows those to nobody."""
+    from app import archive, link_payload
+    from app.models import TripLink
+    from app.trips import pdf
+    from app.trips import trip_preferences
+    from app.trips.routes import _travelers_context
+    client = _signed_in(uid, mfa=True)
+    with SessionLocal() as s:
+        user, row = s.get(User, uid), s.get(Trip, trip)
+        token = {"Authorization": f"Bearer {authn.issue_access_token(user, mfa=True)}"}
+        out = {
+            "trip page": client.get(f"/trips/{trip}").text,
+            "pdf": pdf.render_timeline_html(s, row, user=user),
+            "combined": trip_preferences.combined_values(s, trip),
+            "discover": trip_preferences.discover_profile(s, row, user, None),
+            "roster": [t for t in _travelers_context(s, trip, user)["travelers"]
+                       if t["id"] == mia],
+            "export": archive.people_section(s, user),
+            "linked": link_payload.document(
+                s, TripLink(id="0" * 36, trip_id=trip, role="viewer", details=True), row)}
+    out["api trip"] = _browser().get(f"/api/v1/trips/{trip}", headers=token).text
+    for path in ("discovery-profile", "packing-profile"):
+        out[f"api {path}"] = _browser().get(f"/api/v1/me/{path}?for={mia}", headers=token).text
+    for path in ("/review/home", "/trips/settings/travel-profile",
+                 "/trips/settings/packing-profile", "/trips/settings/discovery-profile"):
+        out[path] = client.get(f"{path}?for={mia}").text
+    return {k: str(v) for k, v in out.items()}
+
+
+def _told(read):
+    return {k for k, v in read.items() if "zqx-" in v or "'NZ'" in v or ">NZ<" in v}
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_nothing_entered_for_someone_in_doubt_is_read_anywhere(home, required):
+    pat = _closed_mia(home, required)
+    trip = _trip(home["pat"])
+    assert pat.post(f"/trips/{trip}/travelers", data={"traveler_id": home["mia"]}).status_code < 400
+    read = _everything_read(home["pat"], trip, home["mia"])
+    assert "Mia st" in read["roster"] and _told(read) == set()
+    # Ana's own trips go on as they were, and once she says it was her, so does Pat's.
+    hers = _trip(home["ana"], home["mia"])
+    with SessionLocal() as s:
+        assert trip_preferences.combined_values(s, hers)["food"]["allergies"] == ["zqx-nuts"]
+    _all_right(_signed_in(home["ana"], mfa=True))
+    assert _told(_everything_read(home["pat"], trip, home["mia"])) == {
+        "trip page", "combined", "discover", "roster", "export", "api trip",
+        "api discovery-profile", "api packing-profile", "/review/home",
+        "/trips/settings/travel-profile", "/trips/settings/discovery-profile"}
+
+
+def _alone_with_ben(ids):
+    """Ana makes Ben a manager and leaves, and so does Eve; then a step is required."""
+    _make(ids, "ben")
+    for n in ("eve", "ana"):
+        assert "msg=" in _signed_in(ids[n], mfa=False).post(f"{PAGE}/leave").headers["location"]
+    _require()
+    assert not _acts(ids, "ben")
+
+
+def _mia(ids):
+    with SessionLocal() as s:
+        t = s.get(TravelerIdentity, ids["mia"])
+        return t and (t.household_id, t.owner_id)
+
+
+def test_the_last_one_cannot_leave_a_child_with_nobody(home, capsys):
+    _alone_with_ben(home)
+    _enrol(home["ben"])
+    ben = _signed_in(home["ben"], mfa=True)
+    r = ben.post(f"{PAGE}/leave").headers["location"]
+    assert "err=" in r and "Mia+st" in r and "household-manager" in r
+    ben.post(f"{PAGE}/step-down")                       # nor by going round
+    assert "err=" in ben.post(f"{PAGE}/leave").headers["location"]
+    assert _mia(home)[0] == home["home"] and _row(home, "ben")[0] == "member"
+    # What it says to do works: he manages it, and closing it gives him Mia.
+    assert cli.main(["household-manager", "st-ben"]) == 0
+    assert "msg=" in ben.post(f"{PAGE}/close").headers["location"]
+    assert _mia(home) == (None, home["ben"])
+
+
+def test_closing_cannot_leave_one_with_nobody_either(home, capsys):
+    """Ana brought Mia in with a password, made Ben a manager with a step, and is gone."""
+    _make(home, "ben", mfa=True)
+    with SessionLocal() as s:
+        s.get(HouseholdMember, home["ben"]).made_with = "step"
+        s.get(TravelerIdentity, home["mia"]).brought_with = "paused"
+        s.commit()
+    _delete(home["ana"])
+    ben = _signed_in(home["ben"], mfa=False)
+    assert "household-manager" in ben.post(f"{PAGE}/close").headers["location"]
+    assert _mia(home)[0] == home["home"]
+    assert cli.main(["household-manager", "st-ben"]) == 0
+    assert "msg=" in ben.post(f"{PAGE}/close").headers["location"]
+
+
+def test_deleting_an_account_says_who_is_left_and_the_operator_can_give_them(home, capsys):
+    _alone_with_ben(home)
+    cli.main(["delete-account", "st-ben", "--dry-run"])
+    assert f"{home['mia']}  Mia st" in capsys.readouterr().out
+    _enrol(home["ben"])
+    page = _signed_in(home["ben"], mfa=True).get("/account/delete").text
+    assert "Nobody would be left to look after Mia st" in page
+    assert _mia(home) == (home["home"], home["ben"])       # only looked
+    assert cli.main(["household-manager", "st-eve", "--person", str(home["mia"])]) == 1
+    _delete(home["ben"])
+    assert _mia(home) == (None, None)
+    capsys.readouterr()
+    cli.main(["household-manager", "--unclaimed"])
+    assert f"{home['mia']}  Mia st" in capsys.readouterr().out
+    assert cli.main(["household-manager", "st-eve", "--person", str(home["mia"])]) == 0
+    assert _mia(home) == (None, home["eve"])
+    # Hers now: nobody else's to be given again.
+    assert cli.main(["household-manager", "st-ana", "--person", str(home["mia"])]) == 1
+    # Deleting an account that leaves nobody behind says nothing of it.
+    assert "Nobody would be left" not in _signed_in(home["ana"], mfa=True).get("/account/delete").text
+
+
+def test_an_admin_deleting_an_account_hears_how_many_not_who(home):
+    _alone_with_ben(home)
+    boss = _user("st-boss", admin=True)
+    key, _ = _enrol(boss)
+    r = _confirmed(boss, "st-boss", key).post(f"/users/{home['ben']}/delete",
+                                              data={"confirm_username": "st-ben"})
+    assert "1+without+a+login" in r.headers["location"] and "Mia" not in r.headers["location"]
+
+
+@pytest.mark.parametrize("extra", [[], ["--with", "st-ben"]])
+def test_the_operator_naming_a_closed_account_is_told_so(home, capsys, extra):
+    if extra:
+        _signed_in(home["eve"], mfa=False).post(f"{PAGE}/leave")
+    with SessionLocal() as s:
+        s.get(User, home["eve"]).is_active = False
+        s.commit()
+    assert cli.main(["household-manager", "st-eve", *extra]) == 1
+    assert "st-eve's account is closed" in capsys.readouterr().out
+    assert (_row(home, "eve") or ("member",))[0] == "member"
+
+
+def test_something_that_changed_between_the_list_and_the_answer(home, monkeypatch):
+    _planted(home)
+    ana = _signed_in(home["ana"], mfa=True)
+
+    def meanwhile(session, _links):
+        session.query(HouseholdMember).filter_by(user_id=home["eve"]).update(
+            {"role": "member", "made_with": None})
+    monkeypatch.setattr(trip_links, "keep", meanwhile)
+    r = _all_right(ana)
+    assert r.status_code == 409 and "Something changed meanwhile. Look again." in r.text
+
+
+# ------------------------------------------------------------------ the order things are held in
+@pytest.fixture
+def written():
+    """The tables written to, in order."""
+    seen = []
+
+    def on(conn, cursor, statement, *_):
+        if m := re.match(r"(?:UPDATE|DELETE FROM|INSERT INTO) (\w+)", statement):
+            seen.append(m.group(1))
+    event.listen(engine, "before_cursor_execute", on)
+    yield seen
+    event.remove(engine, "before_cursor_execute", on)
+
+
+def test_a_proven_step_holds_the_household_before_its_people(home, written):
+    """Closing it holds them in that order, so on Postgres each would wait for the other."""
+    _with_a_password(home)
+    _make(home, "eve")
+    with SessionLocal() as s:
+        ana = s.get(User, home["ana"])
+        written.clear()
+        households.step_proven(s, ana)
+        s.rollback()
+    assert written[0] == "households" and {"household_members", "traveler_identities"} <= set(written)
+
+
+def test_deleting_an_account_holds_the_household_before_the_trips(home, written):
+    """As approving a login does, which then changes who is on them."""
+    _trip(home["eve"], home["mia"])
+    with SessionLocal() as s:
+        written.clear()
+        account_purge.purge(s, home["eve"])
+        s.rollback()
+    assert written.index("households") < written.index("trip_travelers")
+
+
+# ------------------------------------------------------------------ what the pages say
+def test_the_household_page_says_who_can_still_confirm(home):
+    _make(home, "ben")
+    _signed_in(home["ana"], mfa=False).post(f"{PAGE}/leave")
+    _require()
+    only, other = "Only whoever runs the server", "has to confirm it with their second step"
+    _enrol(home["ben"]), _enrol(home["eve"])
+    ben, eve = (_signed_in(home[n], mfa=True) for n in ("ben", "eve"))
+    assert other in (page := ben.get(PAGE).text) and only not in page
+    assert "until a" in (page := eve.get(PAGE).text) and only not in page
+    _delete(home["ana"])
+    assert only in (page := ben.get(PAGE).text) and other not in page
+    assert only in eve.get(PAGE).text
+
+
+def test_whoever_approved_a_login_sees_whom_it_waits_for(home):
+    _make(home, "ben", mfa=True)
+    _trip(home["ana"], home["mia"])
+    _trip(_user("st-cy"), home["mia"])
+    ben = _signed_in(home["ben"], mfa=False)
+    _approve(home, ben, "ben")
+    page = ben.get(PAGE).text
+    assert "st-kid, whose login you approved" in page
+    assert re.search(r"st-ana, someone you don(&#39;|')t know here", page) and "st-cy" not in page
+    assert "whose login you approved" not in _signed_in(home["ana"], mfa=False).get(PAGE).text

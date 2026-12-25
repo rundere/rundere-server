@@ -10,6 +10,12 @@
   {% if err %}<div class="violations">{{ err }}</div>{% endif %}
 
   <div style="padding:16px;max-width:640px">
+  {% if alone %}
+    <div class="violations">Nobody would be left to look after {{ alone | join(", ") }}. Before the
+      account is deleted, make someone in your household a manager. If you can't, whoever runs the
+      server can name one, or give them to an account later, with
+      <code style="overflow-wrap:anywhere">python -m app.cli household-manager</code>.</div>
+  {% endif %}
   {% if pending %}
     <p><strong>This account is locked and will be deleted on {{ due.strftime("%-d %B %Y") }}.</strong></p>
     <p class="why">Until then nothing has been deleted. You are signed out of the apps, and

@@ -41,15 +41,21 @@
       Any member can add another to a trip. Food, budget and mobility preferences, allergies
       included, count in that trip's plans only if the person added says yes.</p>
 
-    {% if i_wait %}
+    {% if i_wait and can_be_confirmed %}
     <p class="why"><b>You can't manage the household yet.</b> You were made a manager with only a
       password, so whoever did it, or another manager, has to confirm it with their second step.</p>
-    {% endif %}
-    {% if not members | selectattr("manager") | rejectattr("waits") | list %}
-    <p class="why"><b>Nobody can manage this household now.</b> Its people stay as they are. Only
-      whoever runs the server can name a manager, with
+    {% elif i_wait or (nobody_manages and not can_be_confirmed) %}
+    <p class="why"><b>{{ "You can't manage the household" if i_wait else "Nobody can manage this household now" }}.</b>
+      Its people stay as they are. Only whoever runs the server can name a manager, with
       <code style="overflow-wrap:anywhere">python -m app.cli household-manager &lt;username&gt;</code>.</p>
+    {% elif nobody_manages %}
+    <p class="why"><b>Nobody can manage this household now.</b> Its people stay as they are until a
+      manager who waits is confirmed.</p>
     {% endif %}
+    {% for l in logins_waiting %}
+    <p class="why">{{ l.login }}, whose login you approved, still waits on trips that aren't yours. To
+      let them in, each trip's owner has to agree on the trip's page: {{ l.whom | join(", ") }}.</p>
+    {% endfor %}
     <ul aria-label="Members" style="list-style:none;margin:12px 0 0;padding:0">
       {% for p in members %}
       <li style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 0;border-bottom:1px solid var(--line)">

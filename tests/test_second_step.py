@@ -77,6 +77,12 @@ def mail(monkeypatch):
     sent = []
     monkeypatch.setattr(email_mod, "send_email",
                         lambda to, subject, body: sent.append((to, subject, body)) or True)
+    # One moment for every code of a test. The server's clock moved on between two of them
+    # made another, and the first was no longer the one just used.
+    _held[:] = [time.time()]
+    match = second_step._match
+    monkeypatch.setattr(second_step, "_match",
+                        lambda key, code, now=None: match(key, code, now or _held[0]))
     _forget_tries()
     _wipe()
     yield sent
@@ -122,8 +128,11 @@ def _enrol(uid, *, proven=True):
     return key, codes
 
 
+_held = [0.0]                       # when the codes below are made, and checked (`mail`)
+
+
 def _code(key, at=None):
-    return second_step.totp(base64.b32decode(key), int((at or time.time()) // 30))
+    return second_step.totp(base64.b32decode(key), int((at or _held[0]) // 30))
 
 
 def _renew(uid):
@@ -677,6 +686,24 @@ def test_signing_in_with_a_code_or_a_recovery_code_each_once(mail):
     _enrol(_user("st-ben"))
     c, r = _sign_in_code("st-ben", codes[1])
     assert r.status_code == 401 and not _inside(c)
+
+
+def test_a_used_code_stays_used_while_the_clock_moves_on():
+    key, _ = _enrol(_user("st-ana"))
+    _held[0] = 1_900_000_010
+    used = _code(key)
+    assert _sign_in_code("st-ana", used)[1].status_code == 303
+    assert _sign_in_code("st-ana", used)[1].status_code == 401
+    _held[0] += 30                                          # the next code, and it still fits
+    assert second_step._match(key, used) is not None
+    assert _sign_in_code("st-ana", used)[1].status_code == 401
+    assert _sign_in_code("st-ana", _code(key))[1].status_code == 303
+    assert _sign_in_code("st-ana", used)[1].status_code == 401
+    # A phone that runs ahead: the code before the one used is no good either.
+    _held[0] += 60
+    before = _code(key)
+    assert _sign_in_code("st-ana", _code(key, _held[0] + 30))[1].status_code == 303
+    assert _sign_in_code("st-ana", before)[1].status_code == 401
 
 
 def test_a_household_link_is_no_way_round_the_second_step():
@@ -1595,6 +1622,7 @@ def test_a_password_an_admin_chose_opens_nothing_until_its_owner_chooses(mail):
     r = _password(c, "st-ana", FIRST)
     assert r.headers["location"] == "/second-step/password?next=%2Faccount" and not _inside(c)
     api = c.post("/api/v1/auth/login", json={"username": "st-ana", "password": FIRST})
+    assert api.json()["choose_password"] and api.json()["mfa_required"]     # both: see §4.2
     assert api.status_code == 403 and "access" not in api.json()
     assert _choose(c, FIRST).status_code == 400 and not _inside(c)         # the same one
     with SessionLocal() as s:
