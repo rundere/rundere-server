@@ -285,7 +285,7 @@ _PROFILES = (HomeProfile, PackingProfile, DiscoveryProfile)
 # Not carried to a copy: what a row is, and for the person whose they are.
 _ROW = {"id", "traveler_id", "created_at", "updated_at"}
 _WHOSE = {"display_name", "owner_id", "household_id", "kind", "airtrail_user_id",
-          "profile_user_id"}
+          "profile_user_id", "details_user_id", "homes_user_id", "packing_user_id"}
 
 
 def people(session: Session, household_id: str) -> list[TravelerIdentity]:
@@ -435,9 +435,6 @@ def remove_person(session: Session, user, traveler_id: int) -> None:
     _drop_requests(session, person.id, askers)
     if account_purge._referenced(session, person.id):
         _out(session, person, person.owner_id)
-        person.aliases = []
-        person.airtrail_user_id = None
-        person.nationality = person.base_currency = person.timezone = person.notes = None
         who.nobodys_words(session, person)
     else:
         session.delete(person)
@@ -491,18 +488,20 @@ def _picked(session: Session, me: HouseholdMember, ids) -> list[TravelerIdentity
 def _copy(session: Session, person: TravelerIdentity, owner_id: str) -> None:
     """The person as they are now, as a traveller of `owner_id`'s own: name,
     travel details, homes, packing and preferences. On no trip, and from here on
-    the two are changed separately. Not the preferences an account now unlinked
-    entered as its own: no manager may see those (D-289)."""
+    the two are changed separately. Not what an account now unlinked entered as its
+    own: no manager may see that (D-294)."""
     from app.trips import who
     def carried(row, but=frozenset()) -> dict:
         return {c.key: copy.deepcopy(getattr(row, c.key)) for c in row.__table__.columns
                 if c.key not in _ROW | but}
-    twin = TravelerIdentity(**carried(person, _WHOSE), kind="guest", owner_id=owner_id,
+    hidden = {p for p in who.PARTS if who.profile_hidden(person, None, p)}
+    whose = _WHOSE | (set(who.DETAILS) if "details" in hidden else set())
+    twin = TravelerIdentity(**carried(person, whose), kind="guest", owner_id=owner_id,
                             display_name=_free_name(session, person, owner_id))
     session.add(twin)
     session.flush()
-    for model in _PROFILES:
-        if model is DiscoveryProfile and who.profile_hidden(person, None):
+    for part, model in zip(("homes", "packing", "preferences"), _PROFILES):
+        if part in hidden:
             continue
         for row in session.query(model).filter(model.traveler_id == person.id).all():
             session.add(model(**carried(row), traveler_id=twin.id))
@@ -847,18 +846,24 @@ def decline(session: Session, user, invite_id: str) -> None:
 
 
 # ------------------------------------------------------------------ housekeeping
+def hold_for_deletion(session: Session, user_id: str) -> list[str]:
+    """The households `account_deleted` changes, held. All of them before anything
+    is read, and in one order, so two accounts going at once can't wait for each
+    other. The purge asks first of all, as people are held after households."""
+    _hold_account(session, user_id)
+    homes = {h for (h,) in session.query(HouseholdInvite.household_id).filter(
+        HouseholdInvite.created_by == user_id)}
+    homes |= {h for (h,) in session.query(HouseholdMember.household_id).filter(
+        HouseholdMember.user_id == user_id)}
+    return [h for h in sorted(homes) if _lock(session, h)]
+
+
 def account_deleted(session: Session, user_id: str) -> dict[str, int]:
     """What deleting an account does here (§6), in the purge's transaction.
     Returns how many rows went, by table."""
     gone = {}
-    _hold_account(session, user_id)
     sent = HouseholdInvite.created_by == user_id
-    homes = {h for (h,) in session.query(HouseholdInvite.household_id).filter(sent)}
-    homes |= {h for (h,) in session.query(HouseholdMember.household_id).filter(
-        HouseholdMember.user_id == user_id)}
-    # All of them before anything is read, and in one order, so two accounts
-    # going at once can't wait for each other.
-    still = [h for h in sorted(homes) if _lock(session, h)]
+    still = hold_for_deletion(session, user_id)
     me = _member(session, user_id)        # afresh: a manager may have removed them meanwhile
     if me is not None and me.household_id in still:
         home_id, managed_it = me.household_id, me.role == MANAGER

@@ -34,14 +34,22 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def profile_row(session: Session, traveler_id: int | None, *,
-                owner: bool = False) -> PackingProfile | None:
+def profile_row(session: Session, traveler_id: int | None, *, owner: bool = False,
+                account=None) -> PackingProfile | None:
     """ONE person's packing profile row (D-123, 4.1). Their traveller's own row;
-    the deployment owner (the `self` traveller, or `owner` = auth off) also
-    keeps the pre-4.1 unassigned row. Anyone else without a row of their own
-    gets None — never the owner's preferences."""
+    with auth off the deployment owner (the `self` traveller, or `owner`) also
+    keeps the row that names nobody. Anyone else without a row of their own
+    gets None — never the owner's preferences, and with sign-in on nobody gets the
+    row that names nobody: nothing says whose it is (D-294). `account` is who asks: the user
+    whose own it is, or None for anyone else. Another account's is None (D-294)."""
+    from app.config import settings
     from app.models import TravelerIdentity
+    from app.trips import who
+    if owner and not settings.auth_required:
+        account = who.ANYONE
     if traveler_id is not None:
+        if who.profile_hidden(session.get(TravelerIdentity, traveler_id), account, "packing"):
+            return None
         own = session.query(PackingProfile).filter_by(traveler_id=traveler_id).first()
         if own is not None:
             return own
@@ -50,15 +58,17 @@ def profile_row(session: Session, traveler_id: int | None, *,
             return None
     elif not owner:
         return None
+    if settings.auth_required:
+        return None
     return (session.query(PackingProfile).filter_by(traveler_id=None)
             .order_by(PackingProfile.created_at).first())
 
 
 def load_profile(session: Session, traveler_id: int | None = None, *,
-                 owner: bool = True) -> dict:
+                 owner: bool = True, account=None) -> dict:
     """The packing profile values for one person (see profile_row), over the
     engine defaults. This is the per-traveller lookup D-82 anticipated."""
-    row = profile_row(session, traveler_id, owner=owner)
+    row = profile_row(session, traveler_id, owner=owner, account=account)
     return {**default_profile(), **(row.values or {})} if row else default_profile()
 
 
@@ -79,9 +89,10 @@ class PackingProfileRequired(HTTPException):
         super().__init__(status_code=409, detail=PROFILE_REQUIRED)
 
 
-def profile_ready(session: Session, traveler_id: int | None, *, owner: bool) -> bool:
+def profile_ready(session: Session, traveler_id: int | None, *, owner: bool,
+                  account=None) -> bool:
     """Has this person saved the packing questionnaire (§6.7.1)?"""
-    row = profile_row(session, traveler_id, owner=owner)
+    row = profile_row(session, traveler_id, owner=owner, account=account)
     return bool(row and (row.values or {}).get("questionnaire_saved_at"))
 
 
@@ -96,7 +107,7 @@ def answer_questionnaire(session: Session, *, user_id: str | None,
     from planning import inventory
     values = {**(prefs or {}), "questionnaire": answers,
               "questionnaire_saved_at": datetime.now(timezone.utc).isoformat()}
-    row = profile_row(session, traveler_id, owner=user_id is None)
+    row = profile_row(session, traveler_id, owner=user_id is None, account=user_id)
     if row is None:
         session.add(PackingProfile(traveler_id=traveler_id, values=values))
     else:
@@ -228,8 +239,8 @@ def reassign_bags(session: Session, plan: PackingPlan, user_id: str | None,
     The caller commits."""
     picked = picked_bags(session, plan, user_id)
     items = catalog.items(session)
-    one_bag = load_profile(session, traveler_id,
-                           owner=user_id is None).get("packing_style") == "one_bag"
+    one_bag = load_profile(session, traveler_id, owner=user_id is None,
+                           account=user_id).get("packing_style") == "one_bag"
     rows = (session.query(PackingItem)
             .filter(PackingItem.trip_id == plan.trip_id, PackingItem.user_id == user_id,
                     PackingItem.status == "draft", PackingItem.edited.is_(False)).all())
@@ -286,7 +297,7 @@ def generate_plan(session: Session, trip, *, resolve_airport, geocoder,
     templates the trip suggests. `bag_ids`, the bags picked for the trip
     (D-232), is carried forward the same way."""
     owner = user_id is None
-    if not profile_ready(session, traveler_id, owner=owner):
+    if not profile_ready(session, traveler_id, owner=owner, account=user_id):
         raise PackingProfileRequired()
     if manual_archetypes is None:
         manual_archetypes = _latest_manual_archetypes(session, trip.id, user_id)
@@ -321,7 +332,8 @@ def generate_plan(session: Session, trip, *, resolve_airport, geocoder,
                                   home_countries)
         ctx = derive_context(acts, derived, weather, start_date=trip.start_date,
                              end_date=trip.end_date,
-                             profile=load_profile(session, traveler_id, owner=owner),
+                             profile=load_profile(session, traveler_id, owner=owner,
+                                                  account=user_id),
                              home_countries=home_countries,
                              trip_text=f"{trip.name or ''} {trip.notes or ''}")
         # Customs are a destination's: home's never make the list's notes.

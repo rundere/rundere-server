@@ -40,11 +40,11 @@ from sqlalchemy.orm import Session
 from app import ownership, scope
 from app.models import (AccountDeletion, AccountEvent, AiCall, AlertState, ApiKey,
                         ArchiveExport, Artifact, Bag, CommitAttempt, DiscoveryExclusion,
-                        DiscoveryFinding, DiscoveryItem, DiscoveryProfile, DiscoveryRun,
-                        Document, HomeProfile, InboxAddress, InboxMessage, IngestBatch,
+                        DiscoveryFinding, DiscoveryItem, DiscoveryRun,
+                        Document, InboxAddress, InboxMessage, IngestBatch,
                         InventoryItem, ItemKey, JournalEntry, NotificationTarget,
                         OAuthClient, OAuthCode, OAuthGrant, Origin, PackingItem, PackingPlan,
-                        PackingProfile, PackingTemplate, PackingTemplateItem,
+                        PackingTemplate, PackingTemplateItem,
                         PasswordResetToken, PersonalApiToken, PlaceList, PlaceListMember,
                         RefreshToken, RosterWait, SavedPlace, SavedPlaceFiling, ServerSetting,
                         TravelItem, TravelerIdentity, Trip, TripActivityTraveler,
@@ -223,6 +223,7 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
     _per_person(session, uid, res)
     _own(session, uid, res)
     _captures(session, uid, res)
+    _hold_everyone(session, uid, tid, doomed_guests)
     # Before the travellers: the people without a login whom the leaver added stay
     # with the household, as another manager's (SPEC-16 §6).
     _household(session, uid, res)
@@ -254,6 +255,9 @@ def _one_at_a_time(session: Session, user_id: str) -> None:
     else:                                          # SQLite: its one writer
         session.query(User).filter(User.id == user_id).update(
             {"id": User.id}, synchronize_session=False)
+    # And the account, before any traveller, as authn.link_traveller does: an admin
+    # can't unlink it while this is deleting what is on its traveller.
+    session.query(User.id).filter(User.id == user_id).with_for_update().all()
     session.expire_all()
 
 
@@ -461,50 +465,108 @@ def _referenced(session: Session, traveler_id: int) -> bool:
         .filter(TripBudgetTraveler.traveler_id == traveler_id).count())
 
 
+def _hold_traveller(session: Session, traveler_id: int) -> TravelerIdentity | None:
+    """The traveller as it is now, held until the commit. A link being made or a
+    page being saved (authn.link_traveller, acting.hold) comes before this and is
+    seen, or waits and finds the row gone. The write is what waits; then look."""
+    session.flush()
+    if not session.query(TravelerIdentity).filter(TravelerIdentity.id == traveler_id).update(
+            {"kind": TravelerIdentity.kind}, synchronize_session=False):
+        return None
+    return session.get(TravelerIdentity, traveler_id, populate_existing=True)
+
+
+def _marked(session: Session, uid: str) -> set[int]:
+    """The travellers that still hold something of the leaver's own (D-294)."""
+    from app.trips import who
+    return {i for (i,) in session.query(TravelerIdentity.id).filter(
+        or_(*(getattr(TravelerIdentity, c) == uid for c in who.PARTS.values())))}
+
+
+def _hold_everyone(session: Session, uid: str, tid: int | None,
+                   doomed_guests: set[int]) -> None:
+    """Everyone the steps below may change, held at once: the households, then the
+    people by id, as an account being linked holds the two it moves between
+    (authn.link_traveller). Taken step by step, each could wait for the other. The
+    steps look again, and find nobody they don't already hold."""
+    from app import households
+    session.flush()
+    households.hold_for_deletion(session, uid)
+    owned = {i for (i,) in session.query(TravelerIdentity.id)
+             .filter(TravelerIdentity.owner_id == uid)}
+    for i in sorted(_marked(session, uid) | owned | doomed_guests | ({tid} - {None})):
+        _hold_traveller(session, i)
+
+
+def _delete_parts(session: Session, res: Result, row: TravelerIdentity, parts) -> None:
+    from app.trips import who
+    for part in parts:
+        if part == "details":
+            who.clear_details(row)
+        else:
+            q = who.stored(session, row, part)
+            res.add(q.column_descriptions[0]["entity"].__tablename__,
+                    q.delete(synchronize_session=False))
+
+
+def _parts(row: TravelerIdentity, *accounts) -> set[str]:
+    """The parts of a traveller marked as one of these accounts', None for nobody's."""
+    from app.trips import who
+    return {p for p, column in who.PARTS.items() if getattr(row, column) in accounts}
+
+
 def _traveller(session: Session, uid: str, tid: int | None, doomed_guests: set[int],
                res: Result) -> None:
     from app.trips import who
     session.flush()
-    # A traveller they were linked to once, whose discovery profile is still
-    # theirs (D-289): it goes with the account, whoever is linked there now.
-    for row in (session.query(TravelerIdentity)
-                .filter(TravelerIdentity.profile_user_id == uid).all()):
-        if row.id != tid:
-            _delete(session, res, DiscoveryProfile, DiscoveryProfile.traveler_id == row.id)
-            who.account_deleted(session, row.id, uid)
-    if tid is not None:
-        for model in (HomeProfile, PackingProfile, DiscoveryProfile):
-            _delete(session, res, model, model.traveler_id == tid)
-        who.stop_waiting(session, tid)
-        row = session.get(TravelerIdentity, tid)
-        if row is not None and _referenced(session, tid):
-            # Other people's timelines still say who flew: the name stays, as a
-            # guest with no account behind it, and nothing else does.
-            row.kind = "guest"
-            row.aliases = []
-            row.airtrail_user_id = None
-            row.nationality = row.base_currency = row.timezone = row.notes = None
-            who.account_deleted(session, tid, uid)      # D-289: their answers were theirs
-            res.traveller = "guest"
-        elif row is not None:
-            session.delete(row)
-            res.add("traveler_identities", 1)
+    # What is the leaver's goes (D-294): on their traveller, with what nobody in
+    # particular entered there, and on any they were linked to once, whoever is
+    # linked there now. Never what another account finds again when it is linked.
+    for i in sorted(_marked(session, uid) | ({tid} if tid is not None else set())):
+        row = _hold_traveller(session, i)
+        if row is None:
+            continue
+        theirs = _parts(row, uid, None) if i == tid else _parts(row, uid)
+        _delete_parts(session, res, row, theirs)
+        if i == tid:
+            who.stop_waiting(session, tid)
+        who.account_deleted(session, i, uid, theirs)   # D-289: their answers were theirs
+        waits = len(_parts(row, None)) < len(who.PARTS)
+        if i == tid:
+            if waits or _referenced(session, i):
+                # Other people's timelines still say who flew: the name stays, as a
+                # guest with no account behind it, and nothing else of theirs does.
+                if not waits:
+                    row.kind = "guest"
+                res.traveller = "guest"
+                continue
             res.traveller = "deleted"
+        # Not theirs any more: the name goes too when nothing else is left on it.
+        elif (waits or row.owner_id is not None or row.household_id is not None
+              or row.kind == "self" or any(getattr(row, f) for f in who.DETAILS)
+              or any(who.stored(session, row, p).count() for p in who.PARTS if p != "details")
+              or who.with_login(session, [i]) or _referenced(session, i)):
+            continue
+        session.delete(row)
+        res.add("traveler_identities", 1)
     # Guests who were only on the leaver's deleted trips, are on no other trip
     # and are linked to no account. The ids come from the leaver's own trips. Not
     # someone who belongs to another account: a parent's child, with all that was
     # entered for them, isn't the owner of a trip's to delete (SPEC-16 §6).
     for gid in sorted(doomed_guests):
-        row = session.get(TravelerIdentity, gid)
+        row = _hold_traveller(session, gid)
         if row is None or row.generic or row.kind == "self" or row.household_id is not None:
+            continue
+        # Nor someone holding what another account, unlinked since, will find again
+        # when it is linked (D-294). The leaver's own marks are cleared above.
+        if len(_parts(row, None)) < len(who.PARTS):
             continue
         if session.query(User).filter(or_(User.traveler_id == gid, and_(
                 User.id == row.owner_id, User.id != uid))).count():
             continue
         if _referenced(session, gid):
             continue
-        for model in (HomeProfile, PackingProfile, DiscoveryProfile):
-            _delete(session, res, model, model.traveler_id == gid)
+        _delete_parts(session, res, row, who.PARTS)
         session.delete(row)
         res.add("traveler_identities", 1)
     session.flush()
@@ -515,15 +577,29 @@ def _owned_travellers(session: Session, uid: str, res: Result) -> None:
     lists passes to the owner of the earliest such trip (the backfill's rule,
     migration 0062), or to nobody (admins only), as a name: what the leaver
     entered for them, such as a child's homes and allergies, isn't the next
-    owner's to read. One that nothing lists, and no account is, was only the
-    leaver's and goes, with its profiles."""
+    owner's to read. One that is another account's traveller passes to that account.
+    One that nothing lists, and no account is, was only the leaver's and goes, with
+    its profiles."""
     from app import households
     from app.trips import who
-    for row in (session.query(TravelerIdentity)
-                .filter(TravelerIdentity.owner_id == uid).all()):
-        linked = session.query(User).filter(User.traveler_id == row.id,
-                                            User.id != uid).count()
-        if linked or _referenced(session, row.id):
+    for (i,) in (session.query(TravelerIdentity.id)
+                 .filter(TravelerIdentity.owner_id == uid).order_by(TravelerIdentity.id).all()):
+        row = _hold_traveller(session, i)
+        if row is None or row.owner_id != uid:        # linked meanwhile: their own
+            continue
+        linked = (session.query(User.id).filter(User.traveler_id == row.id, User.id != uid)
+                  .order_by(User.created_at, User.id).first())
+        if linked:                       # never a trip owner's: they are their own (D-265)
+            households.give(session, row, linked[0])
+            continue
+        unmarked = _parts(row, None)
+        if len(unmarked) < len(who.PARTS):
+            # Another account's, unlinked since, which finds it again when it is
+            # linked (D-294): only what the leaver entered goes. The admins' now.
+            row.owner_id = None
+            _delete_parts(session, res, row, unmarked)
+            continue
+        if _referenced(session, row.id):
             heir = (session.query(Trip.owner_id).join(
                         TripTraveler, TripTraveler.trip_id == Trip.id)
                     .filter(TripTraveler.traveler_id == row.id, Trip.owner_id.isnot(None),
@@ -533,16 +609,10 @@ def _owned_travellers(session: Session, uid: str, res: Result) -> None:
                 households.give(session, row, heir[0])     # who may have a Mia already
             else:
                 row.owner_id = None
-            if not linked:
-                for model in (HomeProfile, PackingProfile, DiscoveryProfile):
-                    _delete(session, res, model, model.traveler_id == row.id)
-                row.aliases = []
-                row.airtrail_user_id = None
-                row.nationality = row.base_currency = row.timezone = row.notes = None
-                who.nobodys_words(session, row)
+            _delete_parts(session, res, row, who.PARTS)
+            who.nobodys_words(session, row)
             continue
-        for model in (HomeProfile, PackingProfile, DiscoveryProfile):
-            _delete(session, res, model, model.traveler_id == row.id)
+        _delete_parts(session, res, row, who.PARTS)
         session.delete(row)
         res.add("traveler_identities", 1)
     session.flush()

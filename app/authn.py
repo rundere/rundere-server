@@ -584,6 +584,8 @@ def create_user(session, username: str, password: str | None = None, *,
         # D-289: a traveller who gets a login is asked on the trips they're on.
         from app.trips import who
         session.flush()                       # its id
+        if session.query(User.id).filter(User.id != user.id).first() is None:
+            who.first_account(session, traveler_id)
         who.login_added(session, traveler_id, user.id)
     session.commit()
     session.refresh(user)
@@ -701,6 +703,13 @@ def link_traveller(session, user: User, traveler_id: int | None, *,
     # The account first, then the traveller: the purge takes them in that order.
     session.query(User.id).filter(User.id == user.id).with_for_update().all()
     session.refresh(user, ["traveler_id"])
+    if traveler_id != user.traveler_id:
+        # The one they leave as well (D-294): a save of their own on its way there
+        # comes before this or finds itself unlinked (acting.hold_own). By id, as
+        # the purge takes them.
+        for t in sorted(t for t in (traveler_id, user.traveler_id) if t is not None):
+            session.query(TravelerIdentity).filter(TravelerIdentity.id == t).update(
+                {"kind": TravelerIdentity.kind}, synchronize_session=False)
     if traveler_id is not None and traveler_id != user.traveler_id:
         _claim_traveller(session, traveler_id, user.id, household_id)
         session.refresh(user, ["traveler_id"])          # SQLite: now the only writer

@@ -107,16 +107,28 @@ def self_traveler_id(session: Session) -> int | None:
     return row[0] if row else None
 
 
-def home_rows_query(session: Session, who):
+def home_rows_query(session: Session, who, *, account=None):
     """HomeProfile rows for `who`: a traveller id, OWNER_HOMES (the self
     traveller's rows plus the unassigned legacy rows), or None (nobody: a user
-    with no traveller linked has no homes)."""
+    with no traveller linked has no homes).
+
+    `account` is who asks (D-294): the user whose own homes they are, or None for
+    anyone else, which is what a caller that says nothing gets. Homes another
+    account kept are no rows at all. OWNER_HOMES is the server asking, so there
+    it is homes left by an account no longer linked."""
     from sqlalchemy import false, or_
-    from app.models import HomeProfile
+    from app.models import HomeProfile, TravelerIdentity
+    from app.trips import who as whose
     q = session.query(HomeProfile)
     if who is None:
         return q.filter(false())
     self_id = self_traveler_id(session)
+    tid = self_id if who is OWNER_HOMES else who
+    ident = session.get(TravelerIdentity, tid) if tid is not None else None
+    hidden = (ident is not None and bool(whose.left_behind(session, [ident], "homes"))
+              if who is OWNER_HOMES else whose.profile_hidden(ident, account, "homes"))
+    if hidden:
+        return q.filter(false())
     if who is OWNER_HOMES or who == self_id:
         cond = HomeProfile.traveler_id.is_(None)
         if self_id is not None:
@@ -138,18 +150,21 @@ def home_traveler_for_user(session: Session, user_id: str | None):
     return user.traveler_id
 
 
-def load_home_profiles(session: Session, who=OWNER_HOMES) -> list[HomeProfileRef]:
-    """One person's home profiles (default: the deployment owner's)."""
+def load_home_profiles(session: Session, who=OWNER_HOMES, *,
+                       account=None) -> list[HomeProfileRef]:
+    """One person's home profiles (default: the deployment owner's), as `account`
+    may use them (home_rows_query)."""
     return [HomeProfileRef(
         id=str(p.id), kind=p.kind, label=p.label, iata=p.iata,
         lat=p.lat, lon=p.lon, radius_km=p.radius_km or 50.0,
         country=p.country, effective_from=p.effective_from,
         effective_to=p.effective_to)
-        for p in home_rows_query(session, who).all()]
+        for p in home_rows_query(session, who, account=account).all()]
 
 
 def load_homes_for_user(session: Session, user_id: str | None) -> list[HomeProfileRef]:
-    return load_home_profiles(session, home_traveler_for_user(session, user_id))
+    return load_home_profiles(session, home_traveler_for_user(session, user_id),
+                              account=user_id)
 
 
 def _capturer_identity(session: Session, item: TravelItem,

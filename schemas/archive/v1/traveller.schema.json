@@ -25,7 +25,10 @@
       ],
       "properties": {
         "name": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "aliases": {
           "type": "array",

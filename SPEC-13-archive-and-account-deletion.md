@@ -81,13 +81,14 @@ rules.
 
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
-| `traveler_identities` | A person on trips: name, aliases, nationality, base currency, time zone | `users.traveler_id` points at it; `owner_id` made it (D-265); `household_id` when a household's managers look after them (SPEC-16); `profile_user_id`: the account whose own discovery profile it holds (D-289) | The person's own row, and the people without a login they made or manage, in `people.json`. Companions appear in trip files as names only | Kept as a guest name when a surviving trip still lists it, with every other field cleared. Otherwise deleted (§3.5). A household's people stay with it, as another manager's (SPEC-16 §6) |
+| `traveler_identities` | A person on trips: name, aliases, nationality, base currency, time zone | `users.traveler_id` points at it; `owner_id` made it (D-265); `household_id` when a household's managers look after them (SPEC-16); `profile_user_id`, `details_user_id`, `homes_user_id`, `packing_user_id`: the account whose own discovery profile, travel details, homes and packing profile it holds (D-294) | The person's own row, and the people without a login they made or manage, in `people.json`. Companions appear in trip files as names only | Kept as a guest name when a surviving trip still lists it, with every other field cleared. Otherwise deleted (§3.5). A household's people stay with it, as another manager's (SPEC-16 §6) |
 | `home_profiles` | Homes and home airports, by date | `traveler_id` | Their own, and in `people.json` those of the people without a login they made or manage | Deleted |
 | `packing_profiles` | Packing preferences | `traveler_id` | Their own, and in `people.json` those of the people without a login they made or manage | Deleted |
 | `discovery_profiles` | Discovery preferences | `traveler_id` | Their own, and in `people.json` those of the people without a login they made or manage | Deleted |
 
 Rows with a NULL `traveler_id` are the server's defaults. They are never
-exported and never deleted with an account.
+exported and never deleted with an account, except where the account's traveller is the
+server's own (`self`), whose pages show them as its (D-294).
 
 ### 1.4 Own-only content (10 tables)
 
@@ -300,7 +301,11 @@ rows.
 
 **`profile/traveller.json`**: the person's traveller (name, aliases,
 nationality, base currency, time zone, notes) and their homes and home
-airports with their dates.
+airports with their dates. An account whose login was unlinked still gets what is marked
+as its own (D-294), here and in the next two files: `name` is then `null`, as it may be
+about someone else by now, and where it left things on several travellers, all the homes
+and the latest of each other part are in it. Once linked to another traveller, the archive
+holds that one's and nothing of an earlier one's.
 
 **`profile/discovery.json`**: the Discovery profile's values.
 
@@ -312,6 +317,8 @@ looks after as a household's manager, or made themself and no household has (D-2
 SPEC-16 §8). For each: what `traveller.json` holds, whether they are in the household, and
 the values of their Discovery and packing profiles. Nobody with an account is in it, nor a
 trip's placeholder guests, and a member who isn't a manager gets none of the household's.
+What an account since unlinked entered as its own is left empty, here and in the
+`profile/` files of another account linked there (D-294).
 
 **`trips/<id>.json`**, for a trip the person **owns** (`trips.owner_id`):
 
@@ -643,8 +650,13 @@ for admins. It is driven by the registry of §1.1, and these rules hold:
     that owner has someone by the name. One that nothing lists and
     no other account is goes, with its profiles. A guest nobody owns and nobody
     put on a trip is left alone.
-  - A discovery profile the leaver kept on a traveller they are no longer linked to
-    is deleted too, and `profile_user_id` is cleared (D-289, SPEC-3.2).
+  - A traveller someone made that is another account's goes to that account, not to a
+    trip's owner (D-294).
+  - Homes, travel details, packing and discovery profiles the leaver kept on a traveller
+    they are no longer linked to are deleted too, and their marks cleared (D-294). The
+    traveller goes with them when nothing is left on it, it has no owner and no trip lists
+    it. What another unlinked account kept isn't deleted with this one, on the leaver's own
+    traveller either: that then stays, with no owner.
   - A kept guest name stays unique for its owner (D-265). If the same person
     comes back, they pick a new traveller name, or an admin links the new
     account to the old name, which is audited as it is today.

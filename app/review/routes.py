@@ -17,11 +17,13 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
 from sqlalchemy.orm.attributes import flag_modified
 
 import rules as rules_module
 from app import authn, scope
 from app.db import SessionLocal, get_session
+from app.forms import form_data
 from app.models import TravelItem, Trip
 from app.review import jobs
 from app.review import reasons as reason_text
@@ -664,8 +666,9 @@ def _rule_shape(item: TravelItem) -> dict:
 
 
 @router.post("/item/{item_id}/save", response_class=HTMLResponse)
-async def save(item_id: str, request: Request, bucket: str = "attention",
-               session: Session = Depends(get_session)):
+def save(item_id: str, request: Request, bucket: str = "attention",
+         form: FormData = Depends(form_data),
+         session: Session = Depends(get_session)):
     """Apply the reviewer's edits, then re-resolve the item.
 
     Every edited pointer becomes a FIELD LOCK (D-13/RULE-15): a later capture
@@ -677,7 +680,6 @@ async def save(item_id: str, request: Request, bucket: str = "attention",
     if item is None:
         return HTMLResponse("", status_code=404)
 
-    form = await request.form()
     from app.review import service
     fields = {k[2:]: str(v) for k, v in form.multi_items() if k.startswith("f:")}
     # Passengers come from checkboxes (pax:<identity_id>), never free text; the
@@ -740,8 +742,9 @@ def manual_fields(item_id: str, request: Request, item_type: str = "",
 
 
 @router.post("/item/{item_id}/manual", response_class=HTMLResponse)
-async def manual_save(item_id: str, request: Request, bucket: str = "attention",
-                      session: Session = Depends(get_session)):
+def manual_save(item_id: str, request: Request, bucket: str = "attention",
+                form: FormData = Depends(form_data),
+                session: Session = Depends(get_session)):
     """Manual entry (SPEC-12 §6, D-228): save what was typed for a capture with
     no details. Refused with the reasons until it passes the schema gate; then
     the re-resolve runs the rules, as for any capture."""
@@ -752,7 +755,6 @@ async def manual_save(item_id: str, request: Request, bucket: str = "attention",
     if item.extraction:                          # it has details: the editor owns it now
         return HTMLResponse("This already has its details; edit them instead.",
                             status_code=409)
-    form = await request.form()
     item_type = str(form.get("item_type") or "")
     fields = {k[2:]: str(v) for k, v in form.multi_items() if k.startswith("f:")}
     problems = manual.apply(session, item, item_type, fields)
