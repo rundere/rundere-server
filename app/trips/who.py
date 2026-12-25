@@ -111,7 +111,18 @@ def set_travelers(session: Session, activity_id: str, trip_id: str,
     return ids
 
 
+def _hold(session: Session, activity_ids: list[str]) -> None:
+    """The items' own rows before their tags', the order everywhere. A change from another
+    server holds the item and then writes its tags (app/link_edits.py); the other way round
+    the two would wait for each other. SQLite has one writer and ignores this."""
+    from app.models import TripActivity
+    session.flush()
+    session.query(TripActivity.id).filter(TripActivity.id.in_(activity_ids)).order_by(
+        TripActivity.id).with_for_update().all()
+
+
 def clear_activity(session: Session, activity_id: str) -> None:
+    _hold(session, [activity_id])
     session.query(TripActivityTraveler).filter(
         TripActivityTraveler.activity_id == activity_id).delete(synchronize_session=False)
 
@@ -119,6 +130,7 @@ def clear_activity(session: Session, activity_id: str) -> None:
 def clear_activities(session: Session, activity_ids: Iterable[str]) -> None:
     ids = list(activity_ids)
     if ids:
+        _hold(session, ids)
         session.query(TripActivityTraveler).filter(
             TripActivityTraveler.activity_id.in_(ids)).delete(synchronize_session=False)
 
@@ -134,6 +146,34 @@ def remove_from_trip(session: Session, trip_id: str, traveler_id: int) -> None:
             TripActivityTraveler.activity_id.in_(act_ids),
             TripActivityTraveler.traveler_id == traveler_id,
         ).delete(synchronize_session=False)
+
+
+# --------------------------------------------------------------------------- who did it
+def author(traveler_id: int | None) -> str:
+    """How `proposed_by` and `cancelled_by` name someone without an account here: a
+    person on another server who changed a trip here, or one there on a linked trip's
+    copy (SPEC-14 §9). Not a user id, so it matches no account. None: somebody, and it
+    isn't known who, which isn't the same as the server's own suggestion."""
+    return f"t:{'' if traveler_id is None else traveler_id}"
+
+
+def author_names(session: Session, acts) -> dict[str, str]:
+    """{`proposed_by`: the name a card shows}: a person's name as a traveller, else their
+    username. Someone without an account is named only while they are on the trip."""
+    from app.models import TravelerIdentity, User
+    acts = [a for a in acts if a.proposed_by]
+    if not acts:
+        return {}
+    ids = {a.proposed_by for a in acts}
+    out = {u.id: name or u.username for u, name in session.query(
+        User, TravelerIdentity.display_name).outerjoin(
+        TravelerIdentity, TravelerIdentity.id == User.traveler_id).filter(User.id.in_(ids))}
+    if any(i.startswith("t:") for i in ids):
+        out.update((author(tid), name) for tid, name in session.query(
+            TravelerIdentity.id, TravelerIdentity.display_name).join(
+            TripTraveler, TripTraveler.traveler_id == TravelerIdentity.id).filter(
+            TripTraveler.trip_id.in_({a.trip_id for a in acts})))
+    return out
 
 
 # --------------------------------------------------------------------------- the trip roster
@@ -297,7 +337,14 @@ def quick_add_guest(session: Session, trip_id: str, name: str, user=None, *, by=
 def remove_from_roster(session: Session, trip_id: str, traveler_id: int) -> bool:
     """Take a traveller off the trip and drop their activity tags. False when
     they weren't on it."""
-    row = session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": traveler_id})
+    from app import trip_links
+    key = {"trip_id": trip_id, "traveler_id": traveler_id}
+    if session.get(TripTraveler, key) is None:
+        return False
+    # The trip, its links, its items, their tags: the order in which a change from
+    # another server takes them (app/link_edits.py). Someone may have been first.
+    trip_links.lock(session, trip_id)
+    row = session.get(TripTraveler, key, populate_existing=True)
     if row is None:
         return False
     if row.awaiting_owner:
@@ -305,7 +352,6 @@ def remove_from_roster(session: Session, trip_id: str, traveler_id: int) -> bool
     session.delete(row)
     remove_from_trip(session, trip_id, traveler_id)
     # Off the roster is off the trip, on another server too (SPEC-14 §5.4).
-    from app import trip_links
     from app.models import TripLink
     trip_links.end(session, TripLink.trip_id == trip_id, TripLink.traveler_id == traveler_id)
     session.flush()

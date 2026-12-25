@@ -62,6 +62,7 @@ JOIN_DAYS = 8                            # an invitation's 7 days, and one to be
 # (opening an old copy, "Try again"). So an app that opens trips never blocks Join.
 ask_limiter = RateLimiter(20, 10 * 60)
 refresh_limiter = RateLimiter(60, 10 * 60)
+edit_limiter = RateLimiter(120, 10 * 60)  # changes sent to a joined trip's host (§9)
 PER_PERSON = 2                           # of link_client.MAX_AT_ONCE, the background included
 _asking: dict[str, int] = {}
 _asking_lock = threading.Lock()
@@ -273,9 +274,9 @@ def _origins(session: Session, link: LinkedTrip, kind: str, local_ids) -> dict[s
         Origin.local_id.in_(local_ids))}
 
 
-def _origin(link: LinkedTrip, kind: str, ref: str, local_id) -> Origin:
+def _origin(link: LinkedTrip, kind: str, ref: str, local_id, version=None) -> Origin:
     return Origin(user_id=link.user_id, via=VIA, server_id=link.host_server_id, kind=kind,
-                  origin_id=ref, local_id=str(local_id))
+                  origin_id=ref, local_id=str(local_id), version=version)
 
 
 def _copy(session: Session, link: LinkedTrip, ref: str) -> Trip:
@@ -336,10 +337,10 @@ def _people(session: Session, link: LinkedTrip, trip: Trip, sent: list[dict]) ->
             Origin.server_id == link.host_server_id, Origin.kind == "person",
             Origin.origin_id.in_([p["ref"] for p in sent if p["ref"] not in known])).first():
         raise HostError(link_client.BAD_ANSWER)
-    out, roles, new = {}, {}, []
+    out, roles, new, link.you = {}, {}, [], None
     for p in sent:
         if p["is_you"] and mine is not None:
-            out[p["ref"]] = mine.id
+            out[p["ref"]], link.you = mine.id, p["ref"]
             roles[mine.id] = who.roster_role(mine)
             continue
         row = here.get(int(known[p["ref"]].local_id)) if p["ref"] in known else None
@@ -404,6 +405,7 @@ def _timeline(session: Session, link: LinkedTrip, trip: Trip, sent: list[dict],
             TripActivityTraveler.activity_id.in_(list(here))):
         tagged.setdefault(aid, set()).add(tid)
 
+    from app.trips import who
     # Written in a few statements, however many rows: SQLite has one writer, and everyone
     # else's changes wait for this one.
     now, keep, fresh, everyone = _now(), set(), [], set(people.values())
@@ -414,20 +416,27 @@ def _timeline(session: Session, link: LinkedTrip, trip: Trip, sent: list[dict],
         values = {"type": item["type"], "starts_at": item["values"].get("when", ""),
                   "values": item["values"], "geo": item["geo"],
                   "cancel_reason": item["cancel_reason"] if item["cancelled"] else None}
+        proposed = item.get("proposed") or {}
+        by = who.author(people[proposed["by"]] if proposed["by"] else None) if (
+            proposed and not proposed["suggested"]) else None
+        values |= {"proposed_start": proposed.get("start"), "proposed_end": proposed.get("end"),
+                   "proposed_by": by}
         if item["ref"] in known:
             aid = known[item["ref"]].local_id
             row = here[aid]
-            _set(row, **values,
+            _set(known[item["ref"]], version=item.get("version"))
+            _set(row, **values, proposed_at=(row.proposed_at or now) if proposed else None,
                  cancelled_at=(row.cancelled_at or now) if item["cancelled"] else None)
         else:
             aid = str(uuid.uuid4())
             # Not session.add: a new item's insert hook would give a hotel a proposed
             # time (D-252) that nobody on the host proposed.
             fresh.append({"id": aid, "trip_id": trip.id, **values,
+                          "proposed_at": now if proposed else None,
                           "cancelled_at": now if item["cancelled"] else None})
             origins.append({"user_id": link.user_id, "via": VIA, "kind": "activity",
                             "server_id": link.host_server_id, "origin_id": item["ref"],
-                            "local_id": aid})
+                            "local_id": aid, "version": item.get("version")})
         keep.add(aid)
         want = {people[r] for r in item["for"]}
         want = set() if want == everyone else want
@@ -463,11 +472,13 @@ def _write(session: Session, link: LinkedTrip, doc: dict | None, etag: str | Non
         trip = _copy(session, link, doc["trip"]["ref"])
         sent = doc["trip"]
         _set(trip, name=sent["name"], start_date=sent["start_date"], end_date=sent["end_date"],
-             cancelled_at=(trip.cancelled_at or now) if sent["cancelled"] else None)
+             cancelled_at=(trip.cancelled_at or now) if sent["cancelled"] else None,
+             notes=sent.get("notes"), cancel_reason=sent.get("cancel_reason"))
         whole = _timeline(session, link, trip, doc["timeline"],
                           _people(session, link, trip, doc["people"]))
         trip.updated_at = now
         link.role, link.name, link.etag = doc["role"], sent["name"], etag if whole else None
+        link.editing = doc.get("editing", False)
         from app import trip_themes
         trip_themes.forget(link.user_id)
         if first:
@@ -631,7 +642,7 @@ def parse(typed: str) -> tuple[str, str]:
 def _check_host(session: Session, user_id: str, server_id: str, host_url: str) -> None:
     """A server says its own id, so it could say another's. One this person already has
     trips from is known by its address too."""
-    if server_id == server_identity.server_id():
+    if server_id == server_identity.server_id(session):
         raise Refused(OWN_SERVER)
     known = session.query(LinkedTrip.host_url).filter(
         LinkedTrip.user_id == user_id, LinkedTrip.host_server_id == server_id,
@@ -662,7 +673,7 @@ def introduces(session: Session, user) -> tuple[str | None, str | None]:
     me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
     own = _own_address()
     return (me.display_name if me is not None else None,
-            own if own and link_client.re.fullmatch(r"[a-z0-9.-]+(:\d{1,5})?", own) else None)
+            own if own and link_client.re.fullmatch(r"[a-z0-9.-]+(:[0-9]{1,5})?", own) else None)
 
 
 def _start(session: Session, user_id: str, host_url: str, code: str) -> tuple[str, bool]:

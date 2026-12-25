@@ -210,6 +210,9 @@ _ENTRIES: tuple[Entry, ...] = (
                         "with created_by cleared, and unused invitations are deleted. On "
                         "any other trip: the leaver's unused invitations are deleted, and "
                         "created_by is cleared on the rest"),
+    Entry("trip_link_edits", TRIP, EXPORT_NO, WITH_TRIP, _t("traveler_id"), parent="trips.id",
+          export_note="which link changed an item, and when (SPEC-14 §9); bookkeeping",
+          deletion_note="goes with the trip, or after a year"),
     Entry("trip_travelers", TRIP, EXPORT_NAMES, WITH_TRIP, _t("traveler_id"),
           export_note="and the person's own answer on whether their preferences count "
                       "(D-289), never anyone else's",
