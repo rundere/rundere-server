@@ -610,5 +610,5 @@ The first is `scripts/check_links.py`: two real servers, one on Postgres when gi
 
 Migrations: 0065 (`trip_share_requests`, D-285), 0066 (`origins`), then one each for the
 host side (`trip_links`) and the guest side (`linked_trips`,
-`traveler_identities.link_id`), and 0073 (after 0075) for editing (`trip_link_edits`,
+`traveler_identities.link_id`), and 0073 (after 0076) for editing (`trip_link_edits`,
 `linked_trips.editing` and `you`, `origins.version`). Re-check the numbers after merging `main`.
