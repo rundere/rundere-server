@@ -14,6 +14,7 @@ in TX_INTEGRATION_ALLOWED_HOSTS here, as it would be on a home network.
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -217,6 +218,53 @@ def walk(host: Server, guest: Server) -> None:
                     if not x.get("ended_at")]) and time.monotonic() < until:
         time.sleep(0.2)
     assert not left, left
+
+    step("a traveller changes the trip through the host")
+    r = ok(ana.post(f"{there}/links", json={"role": "traveller", "name": "Benji Example"}))
+    here = join(r.json()["url"].replace("https://", "http://", 1))
+    link, mine = r.json()["link"]["id"], f"/api/v1/trips/{here}/activities"
+    assert copy(here)["trip"]["can_edit_items"] is True
+
+    def on_host(name: str) -> dict:
+        return next(a for a in ok(ana.get(there)).json()["activities"] if a["title"] == name)
+
+    new = ok(ben.post(mine, json={"type": "dining", "propose": True, "values": {
+        "name": "Lakeside Example", "when": "2031-05-05T19:00"}})).json()
+    assert on_host("Lakeside Example")["proposed_by"] == "Benji Example"
+    ok(ben.post(f"{mine}/{new['id']}/lock"))
+    assert on_host("Lakeside Example")["starts_at"] == "2031-05-05T19:00"
+    ok(ben.patch(f"{mine}/{new['id']}", json={"cancelled": True, "cancel_reason": "Closed"}))
+    assert "Cancelled by Benji Example" in ok(ana.get(f"/trips/{trip}")).text
+    ok(ben.patch(f"{mine}/{new['id']}", json={"cancelled": False}))
+    ok(ben.delete(f"{mine}/{new['id']}"), 403)
+
+    # Changed on both servers: Ben's form still has what he typed, and shows Ana's.
+    typed = {"activity_kind": "dining", "name": "Lakeside by Ben", "when": "2031-05-05T19:00"}
+
+    def form() -> dict:
+        page = ok(ben.get(f"/trips/{here}/activity/{new['id']}/edit")).text
+        return typed | dict(re.findall(r'name="(edit_id|version)" value="([^"]*)"', page))
+    opened = form()
+    ok(ana.patch(f"{there}/activities/{on_host('Lakeside Example')['id']}", json={"values": {
+        "name": "Lakeside by Ana", "when": "2031-05-05T19:00"}}))
+    said = ok(ben.post(f"/trips/{here}/activity/{new['id']}", data=opened)).text
+    assert "Lakeside by Ben" in said and "Lakeside by Ana" in said and on_host("Lakeside by Ana")
+
+    # The host is down: nothing changes on either side, and saving the same form works later.
+    opened = form()
+    host.stop()
+    said = ok(ben.post(f"/trips/{here}/activity/{new['id']}", data=opened)).text
+    assert "may not have been saved" in said and "Lakeside by Ben" in said
+    ok(ben.post(mine, json={"type": "tour", "values": {"name": "Lost"}}), 503)
+    assert "Lakeside by Ana" in names(here) and "Lost" not in names(here)
+    host.start()
+    ok(ben.post(f"/trips/{here}/activity/{new['id']}", data=opened))
+    assert on_host("Lakeside by Ben") and "Lakeside by Ben" in names(here)
+
+    ok(ana.delete(f"{there}/links/{link}"))
+    ok(ben.post(f"{mine}/{new['id']}/unlock"), 404)
+    copy(here, 404)
+    assert on_host("Lakeside by Ben")["starts_at"]
 
     step("the trip is deleted on the host")
     here = join(invite("Ben once more"))

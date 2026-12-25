@@ -14,7 +14,7 @@ removes its credentials and files, but nothing deletes an account.
 
 This spec has three parts, in the order the work depends on them:
 
-1. **The table-ownership map** (§1): what each of the 69 tables holds, how a
+1. **The table-ownership map** (§1): what each of the 70 tables holds, how a
    row is tied to a person, and what export and deletion do with it.
 2. **D-241, the Run·dere archive** (§2): a versioned export of a person's own
    data.
@@ -109,7 +109,7 @@ it), so each one is exported in full and deleted in full.
 | `bags` | Their bags | `user_id` | All | Deleted |
 | `documents` | Uploaded files (PDF, .ics, .eml). Bytes at `<TX_DOCUMENTS_DIR>/<owner_id>/<sha256>` | `owner_id`, and the folder | The files still stored, plus the list of ones already removed by retention | Rows deleted and the person's whole folder removed (D-153, D-196) |
 
-### 1.5 Trips and what hangs off them (14 tables)
+### 1.5 Trips and what hangs off them (15 tables)
 
 A trip belongs to its owner and is shared with its travellers and viewers
 (D-122, D-199). §2.4 says what an archive holds for an owned trip and for a
@@ -122,6 +122,7 @@ hands on. "With the trip" below means the row follows its trip either way.
 | `trip_members` | View-only shares | `user_id` (who it's shared with) | No | The person's own shares deleted. Shares of a deleted trip go with the trip |
 | `trip_share_requests` | Requests to share a trip, waiting up to 30 days (D-285) | `requested_by`, `user_id` (the account it matched) | No | The person's own requests deleted. One sent to them loses its `user_id` but stays until it expires, with the username or email its sender typed: removing it would tell the sender there was an account |
 | `trip_links` | People on other servers a trip is shared with (SPEC-14 §5.1). Hashes of codes and credentials | `created_by`; `traveler_id` | Never | With a deleted trip: the link ends, and the mark it leaves names neither the trip nor a person. On a trip handed over: a link stays, for the new owner to keep or remove, with `created_by` cleared. Unused invitations are deleted. On any other trip (an admin's, for an ownerless one): the person's unused invitations are deleted, and `created_by` is cleared on the rest |
+| `trip_link_edits` | Which link changed which timeline item, and when (SPEC-14 §9). Nothing of what the change said | Its trip; `traveler_id` is who the link was made for | No: bookkeeping | With the trip, or after a year. Until then that person's row stays, as a name, so that no later traveller with the same id is credited |
 | `trip_travelers` | The roster | `traveler_id` | As names. Owned: the whole roster. Shared: only the people their exported rows name. With it, the person's own answer on whether their preferences count (D-289), never anyone else's | With the trip. On a surviving trip the row stays, now a guest; it no longer waits for the trip's owner (`awaiting_owner`, SPEC-16 §6), and their answer is cleared |
 | `roster_waits` | Someone taken off a trip while their new account waited for its owner (SPEC-16 §6), so that adding them again waits too | `owner_id` (the trip's owner), `traveler_id` | No: it says only that someone has an account | Deleted, the owner's and the traveller's. The new owners of the leaver's trips get a copy first |
 | `trip_activities` | Timeline items | Its trip. No author column | Owned: all. Shared: only items logged from the person's own captures | With the trip |

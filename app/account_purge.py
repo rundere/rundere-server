@@ -64,7 +64,8 @@ _PURGE_LOCK = 0x72756E01                # any fixed number no other advisory loc
 _STEPS: dict[str, str] = {
     # trips (§3.4)
     "trips": "trips", "trip_travelers": "trips", "trip_activities": "trips",
-    "trip_activity_travelers": "trips", "trip_expense_shares": "trips",
+    "trip_activity_travelers": "trips", "trip_link_edits": "trips",
+    "trip_expense_shares": "trips",
     "trip_budget_travelers": "trips",
     "trip_members": "surviving_trips", "trip_links": "surviving_trips",
     "trip_share_requests": "surviving_trips",
@@ -454,8 +455,10 @@ def _captures(session: Session, uid: str, res: Result) -> None:
 # --- profiles and the traveller (§1.3, §3.5) -----------------------------------------
 def _referenced(session: Session, traveler_id: int) -> bool:
     """Does any trip still name this traveller: on a roster, on a timeline
-    item, as a payer, on a share or on a planned cost?"""
-    return bool(
+    item, as a payer, on a share, on a planned cost, or as who changed something from
+    another server (SPEC-14 §9)? SQLite gives a deleted one's id out again."""
+    from app import link_edits
+    return link_edits.credited(session, traveler_id) or bool(
         session.query(TripTraveler).filter(TripTraveler.traveler_id == traveler_id).count()
         or session.query(TripActivityTraveler)
         .filter(TripActivityTraveler.traveler_id == traveler_id).count()

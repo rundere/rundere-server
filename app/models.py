@@ -781,6 +781,28 @@ class TripLink(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class TripLinkEdit(Base):
+    """SPEC-14 §9: one change somebody on another server made to a trip here, written in
+    the same transaction as the change. Only app/link_edits.py reads or writes this table.
+
+    It answers three questions: was this request applied before (`request_id`, the guest
+    server's own, once per link, and `body_hash`), who changed an item last, and how much
+    has this link added. It holds nothing of what the change said. `traveler_id` is who the
+    link was made for: the link itself forgets them when it ends."""
+    __tablename__ = "trip_link_edits"
+    __table_args__ = (UniqueConstraint("link_id", "request_id", name="uq_trip_link_edit"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    link_id: Mapped[str] = mapped_column(String(36))
+    request_id: Mapped[str] = mapped_column(String(64))
+    body_hash: Mapped[str] = mapped_column(String(64))
+    trip_id: Mapped[str] = mapped_column(String(36), index=True)
+    activity_id: Mapped[str] = mapped_column(String(36))
+    traveler_id: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(16))                  # app/link_edits.ACTIONS
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class LinkedTrip(Base):
     """SPEC-14 §6.1 (D-272): a trip on another server that a person here joined,
     the other end of that server's `trip_links`. Only app/linked_trips.py reads or
@@ -800,7 +822,8 @@ class LinkedTrip(Base):
     `credential_ct` is encrypted and bound to the row (D-151). `invite_hash` is a
     digest of the invitation, so joining again finds the same credential.
     `claim` and `claim_until` let one request or process at a time talk to the host
-    and write the copy. `last_error` is one of this server's own codes, never
+    and write the copy. `editing`: the host takes this person's changes (§9). `you` is
+    what the host calls them among the trip's people. `last_error` is one of this server's own codes, never
     anything the host said."""
     __tablename__ = "linked_trips"
     __table_args__ = (UniqueConstraint("user_id", "invite_hash", name="uq_linked_trip_invite"),)
@@ -812,6 +835,8 @@ class LinkedTrip(Base):
     host_server_id: Mapped[str | None] = mapped_column(String(36))
     seen_server_id: Mapped[str | None] = mapped_column(String(36))
     role: Mapped[str | None] = mapped_column(String(16))             # viewer | traveller
+    editing: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    you: Mapped[str | None] = mapped_column(String(32))
     name: Mapped[str | None] = mapped_column(String(200))            # the trip's, for a notice
     credential_ct: Mapped[str | None] = mapped_column(Text)
     invite_hash: Mapped[str | None] = mapped_column(String(64))
@@ -895,8 +920,9 @@ class TripActivity(Base):
     geo: Mapped[dict | None] = mapped_column(JsonCol, nullable=True)
     # 5.1 (D-252, SPEC-8 §16): a PROPOSED time beside the firm one above. ISO
     # local "YYYY-MM-DDTHH:MM", one proposal per item, last write wins; it
-    # changes nothing until someone locks it in. `proposed_by` is a user id,
-    # NULL for one the server seeded (a hotel's 3 PM / 11 AM). The status is
+    # changes nothing until someone locks it in. `proposed_by` is a user id, or
+    # `who.author` for someone without an account here (SPEC-14 §9), and NULL
+    # for one the server seeded (a hotel's 3 PM / 11 AM). The status is
     # derived from which times are set, never stored (migration 0060).
     proposed_start: Mapped[str | None] = mapped_column(String(16))
     proposed_end: Mapped[str | None] = mapped_column(String(16))
@@ -1862,6 +1888,9 @@ class Origin(Base):
     server_id: Mapped[str] = mapped_column(String(36), default="", server_default="")
     kind: Mapped[str] = mapped_column(String(24))                    # trip, activity, …
     origin_id: Mapped[str] = mapped_column(String(64))
+    # A linked trip's item: the host's name for its present state, which a change
+    # to it has to give back (SPEC-14 §9). Opaque here.
+    version: Mapped[str | None] = mapped_column(String(32))
     local_id: Mapped[str] = mapped_column(String(36), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 

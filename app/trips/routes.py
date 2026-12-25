@@ -10,6 +10,8 @@ filter and the modals swap partials.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 import uuid
@@ -22,7 +24,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 from starlette.datastructures import FormData
 
@@ -332,7 +334,7 @@ def _activity_display(a: TripActivity, tagged: list[int] | None = None,
     }
 
 
-def _plan_display(row: dict, a: TripActivity, people: dict[int, str]) -> dict:
+def _plan_display(row: dict, a: TripActivity, people: dict[str, str]) -> dict:
     """An editor's view of one item (SPEC-8 §16.4, D-252): where its proposal
     puts it, the firm time it would replace, who proposed it, and which of
     lock / unlock / move / unschedule apply. Viewers never get here, so their
@@ -366,20 +368,6 @@ def _plan_display(row: dict, a: TripActivity, people: dict[int, str]) -> dict:
     # A seeded hotel time has no proposer (§16.1): Run·dere suggested it.
     row["proposer"] = people.get(a.proposed_by, "") if a.proposed_by else "Run·dere"
     return row
-
-
-def _proposer_names(session: Session, acts) -> dict[int, str]:
-    """User id → the name a card shows ("proposed by Ben"): the person's
-    traveller name when linked, else their username."""
-    from app.models import User
-    ids = {a.proposed_by for a in acts if getattr(a, "proposed_by", None)}
-    if not ids:
-        return {}
-    out = {}
-    for u in session.query(User).filter(User.id.in_(ids)).all():
-        t = session.get(TravelerIdentity, u.traveler_id) if u.traveler_id else None
-        out[u.id] = (t.display_name if t else None) or u.username
-    return out
 
 
 def _roster_names(session: Session, trip_id: str) -> dict[int, str]:
@@ -493,7 +481,12 @@ def timeline_day_groups(session: Session, trip: Trip, acts=None, *,
     acts.sort(key=lambda a: (at(a) or "￿"))
     names = _roster_names(session, trip.id)
     tags = who.activity_map(session, [a.id for a in acts]) if len(names) > 1 else {}
-    people = _proposer_names(session, acts) if proposals_shown else {}
+    people = who.author_names(session, acts) if proposals_shown else {}
+    # SPEC-14 §9: the trip's own people see who changed what from another server.
+    from app import link_edits, linked_edits
+    versions = linked_edits.versions(session, trip) if proposals_shown else {}
+    edits = (link_edits.last(session, trip) if proposals_shown and not scope.is_linked(trip)
+             else {})
     day_groups: list[dict] = []
     index: dict[str, dict] = {}
     for a in acts:
@@ -506,6 +499,12 @@ def timeline_day_groups(session: Session, trip: Trip, acts=None, *,
             index[key] = grp
             day_groups.append(grp)
         row = _activity_display(a, tags.get(a.id), names)
+        row["version"] = versions.get(a.id)
+        if a.id in edits:
+            e = edits[a.id]
+            # Not that they are on another server: only the owner is shown the links (§5.3).
+            row["link_edit"] = (f"{e['did']} by {e['by']} · "
+                                f"{fmt_date_short(e['at'].date().isoformat())}")
         grp["activities"].append(_plan_display(row, a, people) if proposals_shown else row)
     # The sort put both undated groups after every day; Notes goes very last.
     day_groups.sort(key=lambda g: g["key"] == NOTES)
@@ -524,10 +523,13 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
         # The copy of a trip on another server (SPEC-14 §6), or None.
         "linked": linked_trips.view(session, trip),
         "my_role": my_role,
-        "view_only": my_role == "viewer",
+        # On a linked trip only the timeline can change (§9): the rest of the page is as
+        # for a viewer.
+        "view_only": my_role == "viewer" or scope.is_linked(trip),
         # No edit controls: a viewer, or anyone on a demo server (D-198), where
         # can_edit_trip is always false but every tab still shows.
         "read_only": not scope.can_edit_trip(session, user, trip),
+        "timeline_read_only": not _edits_timeline(session, trip, user),
         "can_make_file": user is not None and my_role == "owner",      # D-276
         "trip": {
             "id": trip.id, "name": trip.name,
@@ -567,12 +569,14 @@ def _timeline_context(session: Session, trip: Trip, user) -> dict:
                                      proposals_shown=sees)
     rows = [a for g in day_groups for a in g["activities"]]
     pending = [a["id"] for a in rows if a.get("can_lock")]
-    can_drag = sees and scope.can_edit_trip(session, user, trip)
+    can_drag = sees and _edits_timeline(session, trip, user)
     if can_drag:
         day_groups = _with_empty_days(trip, day_groups)
     return {
         "day_groups": day_groups,
         "can_drag": can_drag,
+        # A linked trip's items are changed one at a time and never deleted from here.
+        "through_host": scope.is_linked(trip),
         # §16.3: where a drop onto an empty day lands; the drag readout shows it.
         "day_start": (getattr(user, "day_start_time", None) or proposals.DEFAULT_DAY_START),
         "has_activities": bool(rows),
@@ -3944,6 +3948,152 @@ def _activity_modal_ctx(request: Request, trip_id: str, *, mode: str,
     }
 
 
+# ----------------------------------------------------------------- a trip on another server
+# SPEC-14 §9. A traveller's change to a linked trip goes to its host, through
+# app/linked_edits.py. Each route below that changes an item asks `_through_host` before
+# anything else; one that doesn't refuses, because can_edit_trip is False for a copy.
+
+def _through_host(request: Request, session: Session, trip_id: str) -> bool:
+    return scope.edits_through_host(session, scope.user_of(request), session.get(Trip, trip_id))
+
+
+def _linked_form(request: Request, session: Session, trip_id: str, *, activity_id: str | None,
+                 kind: str | None, values: dict, tagged: list[int] | None = None,
+                 edit_id: str = "", version: str = "", **extra) -> HTMLResponse:
+    """The item form on a linked trip. It carries the version it shows and an id of its
+    own, so that saving twice changes things once."""
+    from app import linked_edits
+    path = f"/trips/{trip_id}/activity"
+    ctx = _activity_modal_ctx(request, trip_id, mode="edit" if activity_id else "create",
+                              action=f"{path}/{activity_id}" if activity_id else path,
+                              atype=kind, values=values, session=session, tagged=tagged)
+    ctx.update(edit_id=edit_id or linked_edits.new_request(), version=version, **extra)
+    return templates.TemplateResponse(request, "_activity_modal.html", ctx)
+
+
+def _save_through_host(request: Request, session: Session, trip_id: str, form,
+                       activity_id: str | None = None) -> HTMLResponse:
+    """Save the item form on the host. When that fails the form comes back with everything
+    typed in it and the reason; nothing here has changed."""
+    from app import linked_edits
+    user = scope.user_of(request)
+    t = _type_or_none(form.get("activity_kind"))
+    tagged = form.getlist("traveler_ids") if "travelers_shown" in form else None
+    shown = {"tagged": [int(x) for x in tagged if x.isdigit()] if tagged is not None else None}
+    typed = _collect_values(t, form) if t else {"mapLink": (form.get("mapLink") or "").strip()}
+    mine = {"edit_id": form.get("edit_id") or "", "version": form.get("version") or ""}
+    if t is None:
+        return _linked_form(request, session, trip_id, activity_id=activity_id, kind=None,
+                            values=typed, type_error="Choose a type for this activity.",
+                            **mine, **shown)
+    whole = dict.fromkeys((f["key"] for f in t.fields), None) | typed
+    # The item as the form was filled in from it, when the copy hasn't moved on since.
+    a = session.get(TripActivity, activity_id) if activity_id else None
+    opened = dict(a.values or {}) if a is not None and a.type == t.key and mine["version"] and (
+        linked_edits.versions(session, session.get(Trip, trip_id)).get(a.id) == mine["version"]
+        ) else None
+    was_for = _tagged(session, trip_id, _people_of(session, a.id)) if opened is not None else None
+    try:
+        linked_edits.send(session, user, trip_id, linked_edits.Change(
+            action="change" if activity_id else "add", kind=t.key, values=whole, form=True,
+            travelers=tagged, version=mine["version"], request_id=mine["edit_id"]), activity_id)
+        return _redirect(f"/trips/{trip_id}")
+    except linked_edits.NotSaved as why:
+        reason, said = why.why, str(why)
+    now = None
+    session.expire_all()
+    if reason in (linked_edits.STALE, linked_edits.REUSED, linked_edits.MISSING):
+        mine["edit_id"] = ""                          # what is saved next is another change
+        a = session.get(TripActivity, activity_id) if activity_id else None
+        if a is not None and a.trip_id == trip_id:
+            mine["version"] = linked_edits.versions(session, session.get(Trip, trip_id)).get(
+                a.id, "")
+            # What they left alone is as it is now, so saving again doesn't undo it.
+            if a.type == t.key:
+                typed |= {k: (a.values or {}).get(k, "") for k in (f["key"] for f in t.fields)
+                          if opened is not None
+                          and _typed_text(typed.get(k)) == opened.get(k, "")}
+            if opened is not None and _tagged(session, trip_id, shown["tagged"]) == was_for:
+                shown["tagged"] = sorted(_tagged(session, trip_id, _people_of(session, a.id)))
+            now = _how_it_is_now(session, a, t, typed, shown["tagged"])
+            said += _SAVE_AGAIN
+        elif activity_id:
+            activity_id, mine["version"] = None, ""
+            said += " What you typed is still here. Save to add it as a new item."
+        else:
+            said += " Look on the timeline before you save this again."
+    elif reason == linked_edits.UNSURE:
+        said += " What you typed is still here, and saving again won't do it twice."
+    else:
+        said += " What you typed is still here."
+    return _linked_form(request, session, trip_id, activity_id=activity_id, kind=t.key,
+                        values=typed, save_error=said, now=now, **mine, **shown)
+
+
+def _people_of(session: Session, activity_id: str) -> list[int]:
+    return who.activity_map(session, [activity_id]).get(activity_id) or []
+
+
+def _tagged(session: Session, trip_id: str, ids: list[int] | None) -> set[int]:
+    """The people an item is for. Nobody named means everyone."""
+    roster = set(who.roster_ids(session, trip_id))
+    return set(ids or ()) & roster or roster
+
+
+def _typed_text(value) -> str:
+    return (value or "").replace("\r\n", "\n")
+
+
+_SAVE_AGAIN = " What you typed is still here. Save again to put it in place of what's there."
+
+
+def _how_it_is_now(session: Session, a: TripActivity, t, typed: dict,
+                   tagged: list[int] | None) -> list[dict]:
+    """What of the item differs from what was typed and ticked, as it is. `tagged`: None
+    when the form didn't ask who it is for."""
+    values, rows = a.values or {}, []
+    if a.type != t.key:
+        rows.append({"label": "Type", "value": activity_types.get_type(a.type).label})
+    if proposals.is_cancelled(a):
+        rows.append({"label": "Cancelled", "value": a.cancel_reason or "yes"})
+    for f in activity_types.get_type(a.type).fields:
+        if (values.get(f["key"]) or "") != _typed_text(typed.get(f["key"])):
+            rows.append({"label": f["label"], "value": values.get(f["key"]) or "(empty)"})
+    people = _tagged(session, a.trip_id, _people_of(session, a.id))
+    if tagged is not None and _tagged(session, a.trip_id, tagged) != people:
+        names = [n for (n,) in session.query(TravelerIdentity.display_name).filter(
+            TravelerIdentity.id.in_(people)).order_by(TravelerIdentity.display_name)]
+        rows.append({"label": "For", "value": ", ".join(names)})
+    return rows
+
+
+def _linked_step(request: Request, session: Session, trip_id: str, activity_id: str,
+                 done: str = "", **change) -> HTMLResponse:
+    """Lock, move, cancel and the other buttons, on the host. Answers with the timeline as
+    it is now either way; `done` is what it says when the host agreed."""
+    from app import linked_edits
+    user, failed = scope.user_of(request), ""
+    trip = session.get(Trip, trip_id)
+    a = session.get(TripActivity, activity_id)
+    if a is None or a.trip_id != trip_id:
+        raise HTTPException(404, "activity not found")
+    try:
+        linked_edits.send(session, user, trip_id, linked_edits.Change(**change), activity_id)
+    except linked_edits.NotSaved as why:
+        failed = str(why)
+        if change.get("reason"):
+            failed += f" Your reason was: “{change['reason']}”"
+        elif change.get("proposed"):
+            failed += f" You chose {fmt_datetime(change['proposed'][0])}."
+        if why.why == linked_edits.GONE:
+            return HTMLResponse("", headers={"HX-Redirect": "/trips"})
+    session.expire_all()
+    trip = session.get(Trip, trip_id)
+    if trip is None:
+        return HTMLResponse("", headers={"HX-Redirect": "/trips"})
+    return _timeline_fragment(request, session, trip, message=failed or done, failed=failed)
+
+
 def _modal_fields(t: activity_types.ActivityType, values: dict) -> list[dict]:
     """The type's own fields, without the Map link: that one field sits under
     the type picker (D-209), so the form never shows two."""
@@ -3986,6 +4136,8 @@ def new_activity(trip_id: str, request: Request, type: str = "",
                  session: Session = Depends(get_session)):
     if scope.trip_or_none(session, request, trip_id) is None:
         return HTMLResponse("", status_code=404)
+    if _through_host(request, session, trip_id):
+        return _linked_form(request, session, trip_id, activity_id=None, kind=type, values={})
     return templates.TemplateResponse(request, "_activity_modal.html",
         _activity_modal_ctx(request, trip_id, mode="create",
                             action=f"/trips/{trip_id}/activity",
@@ -4020,7 +4172,8 @@ def activity_from_link(trip_id: str, request: Request,
         ctx = _activity_modal_ctx(request, trip_id, mode="create",
                                   action=f"/trips/{trip_id}/activity", atype=atype,
                                   values=values, session=session, tagged=tagged)
-        ctx.update(discovery_item_id=q.get("discovery_item_id") or None, **extra)
+        ctx.update(discovery_item_id=q.get("discovery_item_id") or None,
+                   edit_id=q.get("edit_id") or None, **extra)
         return templates.TemplateResponse(request, "_activity_modal.html", ctx)
 
     atype = chosen.key if chosen else None
@@ -4112,11 +4265,24 @@ def edit_activity(trip_id: str, activity_id: str, request: Request,
     if (a is None or a.trip_id != trip_id or trip is None
             or not scope.visible_activities(session, scope.user_of(request), trip, [a])):
         return HTMLResponse("", status_code=404)
+    if _through_host(request, session, trip_id):
+        from app import linked_edits
+        return _linked_form(request, session, trip_id, activity_id=a.id, kind=a.type,
+                            values=a.values or {},
+                            tagged=who.activity_map(session, [a.id]).get(a.id),
+                            version=linked_edits.versions(session, trip).get(a.id, ""))
     return templates.TemplateResponse(request, "_activity_modal.html",
         _activity_modal_ctx(request, trip_id, mode="edit",
                             action=f"/trips/{trip_id}/activity/{a.id}",
                             atype=a.type, values=a.values or {}, session=session,
-                            tagged=who.activity_map(session, [a.id]).get(a.id)))
+                            tagged=_people_of(session, a.id))
+        | {"version": _form_version(session, a)})
+
+
+def _form_version(session: Session, a: TripActivity) -> str:
+    """A digest of what the item form writes: the type, the fields and who it is for."""
+    return hashlib.sha256(json.dumps([a.type, a.values or {}, _people_of(session, a.id)],
+                                     sort_keys=True).encode()).hexdigest()[:32]
 
 
 def _collect_values(t: activity_types.ActivityType, form) -> dict:
@@ -4132,6 +4298,8 @@ def _collect_values(t: activity_types.ActivityType, form) -> dict:
 @router.post("/{trip_id}/activity", response_class=HTMLResponse)
 def create_activity(trip_id: str, request: Request, form: FormData = Depends(form_data),
                     session: Session = Depends(get_session)):
+    if _through_host(request, session, trip_id):
+        return _save_through_host(request, session, trip_id, form)
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
         return HTMLResponse("", status_code=404)
@@ -4168,14 +4336,39 @@ def create_activity(trip_id: str, request: Request, form: FormData = Depends(for
 def update_activity(trip_id: str, activity_id: str, request: Request,
                     form: FormData = Depends(form_data),
                     session: Session = Depends(get_session)):
+    if _through_host(request, session, trip_id):
+        return _save_through_host(request, session, trip_id, form, activity_id)
     a = session.get(TripActivity, activity_id)
     if (a is None or a.trip_id != trip_id
             or scope.trip_or_none(session, request, trip_id) is None):
         return HTMLResponse("", status_code=404)
+    return _save_here(request, session, a, form)
+
+
+def _save_here(request: Request, session: Session, a: TripActivity, form) -> HTMLResponse:
+    """Save the item form. One that was open while someone else changed the item, here or on
+    another server, comes back with both instead (D-296): their change isn't undone by
+    somebody who never saw it. A form without a version is from before there was one."""
+    trip_id, activity_id, version = a.trip_id, a.id, form.get("version") or ""
     t = activity_types.get_type(form.get("activity_kind") or a.type)
-    values, geo = prepare_activity(t.key, _collect_values(t, form),
+    typed = _collect_values(t, form)
+    if version and version != _form_version(session, a):
+        return _changed_meanwhile(request, session, a, t, typed, form)
+    values, geo = prepare_activity(t.key, typed,
                                    old_geo=a.geo if a.type == t.key else None,
                                    session=session, trip_id=trip_id, activity_id=a.id)
+    # Looked at again with the item held, as a change from another server holds it. An
+    # UPDATE, because SQLite ignores FOR UPDATE; it changes nothing.
+    if not session.execute(text("UPDATE trip_activities SET id = id WHERE id = :id"),
+                           {"id": a.id}).rowcount:
+        return HTMLResponse("", status_code=404)
+    session.refresh(a)
+    if version and version != _form_version(session, a):
+        session.rollback()                       # let go of it, and read it again
+        a = session.get(TripActivity, activity_id, populate_existing=True)
+        if a is None:                            # deleted in between
+            return HTMLResponse("", status_code=404)
+        return _changed_meanwhile(request, session, a, t, typed, form)
     a.type = t.key
     a.values = values
     a.geo = geo
@@ -4186,6 +4379,20 @@ def update_activity(trip_id: str, activity_id: str, request: Request,
         who.set_travelers(session, a.id, trip_id, form.getlist("traveler_ids"))
     session.commit()
     return _redirect(f"/trips/{trip_id}")
+
+
+def _changed_meanwhile(request: Request, session: Session, a: TripActivity, t, typed: dict,
+                       form) -> HTMLResponse:
+    tagged = ([int(x) for x in form.getlist("traveler_ids") if x.isdecimal()]
+              if "travelers_shown" in form else None)
+    ctx = _activity_modal_ctx(request, a.trip_id, mode="edit",
+                              action=f"/trips/{a.trip_id}/activity/{a.id}", atype=t.key,
+                              values=typed, session=session, tagged=tagged)
+    ctx.update(version=_form_version(session, a),
+               now=_how_it_is_now(session, a, t, typed, tagged),
+               save_error="Someone changed this item in the meantime, so your change wasn't "
+                          "saved." + _SAVE_AGAIN)
+    return templates.TemplateResponse(request, "_activity_modal.html", ctx)
 
 
 @router.post("/{trip_id}/activity/{activity_id}/delete", response_class=HTMLResponse)
@@ -4214,7 +4421,11 @@ def delete_activity(trip_id: str, activity_id: str, request: Request,
 @router.post("/{trip_id}/activity/{activity_id}/cancel", response_class=HTMLResponse)
 def cancel_activity(trip_id: str, activity_id: str, request: Request,
                     reason: str | None = Depends(_reason_of),
+                    form: FormData = Depends(form_data),
                     session: Session = Depends(get_session)):
+    if _through_host(request, session, trip_id):
+        return _linked_step(request, session, trip_id, activity_id, "Cancelled.",
+                            cancelled=True, reason=reason, version=form.get("version"))
     trip, a = _proposal_item(session, request, trip_id, activity_id)
     _step(lambda: proposals.cancel(a, by=_user_id(request), reason=reason))
     session.commit()
@@ -4222,8 +4433,11 @@ def cancel_activity(trip_id: str, activity_id: str, request: Request,
 
 
 @router.post("/{trip_id}/activity/{activity_id}/restore", response_class=HTMLResponse)
-def restore_activity(trip_id: str, activity_id: str, request: Request,
+def restore_activity(trip_id: str, activity_id: str, request: Request, version: str = Form(""),
                      session: Session = Depends(get_session)):
+    if _through_host(request, session, trip_id):
+        return _linked_step(request, session, trip_id, activity_id, "Restored.",
+                            cancelled=False, version=version)
     trip, a = _proposal_item(session, request, trip_id, activity_id)
     proposals.restore(a)
     session.commit()
@@ -4250,19 +4464,31 @@ def _user_id(request: Request):
 
 
 def _timeline_fragment(request: Request, session: Session, trip: Trip,
-                       undo: list[dict] | None = None, message: str = "") -> HTMLResponse:
+                       undo: list[dict] | None = None, message: str = "",
+                       failed: str = "") -> HTMLResponse:
     """The Timeline tab's body, re-rendered after a step. `undo` is what a lock
-    replaced (§16.3: no confirm, but ten seconds to take it back)."""
+    replaced (§16.3: no confirm, but ten seconds to take it back). `failed`: why
+    another server didn't make the change, for the day view on top of it."""
     import json
     user = scope.user_of(request)
     ctx = {"request": request, "trip": {"id": trip.id},
-           "read_only": not scope.can_edit_trip(session, user, trip),
+           "read_only": not _edits_timeline(session, trip, user),
            **_timeline_context(session, trip, user),
            "undo": json.dumps(undo) if undo else "", "toast": message}
     resp = templates.TemplateResponse(request, "_timeline.html", ctx)
     # Costs and the map count only firm items: tell them the timeline changed.
-    resp.headers["HX-Trigger"] = "rundere:timeline"
+    resp.headers["HX-Trigger"] = (json.dumps({"rundere:timeline": {"failed": failed}}) if failed
+                                  else "rundere:timeline")
     return resp
+
+
+def _edits_timeline(session: Session, trip: Trip, user) -> bool:
+    """Offer to change timeline items: on this server's trips to their editors, on a
+    linked one to a traveller whose host takes their changes (SPEC-14 §9)."""
+    if scope.can_edit_trip(session, user, trip):
+        return True
+    from app import linked_edits
+    return linked_edits.open_now(session, user, trip)
 
 
 def _step(fn):
@@ -4305,14 +4531,15 @@ def move_activity_form(trip_id: str, activity_id: str, request: Request,
     if a is None or a.trip_id != trip_id:
         return HTMLResponse("", status_code=404)
     user = scope.user_of(request)
-    if not scope.can_edit_trip(session, user, trip):
+    if not _edits_timeline(session, trip, user):
         return HTMLResponse("", status_code=403)
     if a.type == proposals.NOTE:
         return HTMLResponse("", status_code=409)
     t = activity_types.get_type(a.type)
     shown = proposals.shown_start(a)
+    from app import linked_edits
     return templates.TemplateResponse(request, "_move_modal.html", {
-        "trip_id": trip_id, "act": {"id": a.id, "title": t.title(a.values or {})},
+        "trip_id": trip_id, "version": linked_edits.versions(session, trip).get(a.id), "act": {"id": a.id, "title": t.title(a.values or {})},
         "days": _day_choices(session, trip, user),
         "current_day": shown[:10], "current_time": shown[11:16],
         "is_firm": proposals.has_firm_date(a)})
@@ -4322,7 +4549,7 @@ def move_activity_form(trip_id: str, activity_id: str, request: Request,
 def move_activity(trip_id: str, activity_id: str, request: Request,
                   day: str = Form(""), time: str = Form(""),
                   after_id: str = Form(""), before_id: str = Form(""),
-                  same_day: str = Form(""),
+                  same_day: str = Form(""), version: str = Form(""),
                   session: Session = Depends(get_session)):
     """Write a proposal (§16.3): an exact `time` on `day`, or a placement — an
     hour after `after_id`, an hour before `before_id`, else after the day's last
@@ -4330,14 +4557,32 @@ def move_activity(trip_id: str, activity_id: str, request: Request,
     proposal to Unscheduled; a firm item is unlocked first (the two-click
     shortcut, confirmed in the form). `same_day` is the day view's move (D-261):
     409 unless the new start is on the day the item is shown on now."""
+    if _through_host(request, session, trip_id):
+        trip, a = session.get(Trip, trip_id), session.get(TripActivity, activity_id)
+        if a is None or a.trip_id != trip_id:
+            raise HTTPException(404, "activity not found")
+        start = _move_start(session, request, trip, a, day, time, after_id, before_id, same_day)
+        step = ({"action": "withdraw", "unlock": True} if start is None
+                else {"proposed": (start, None)})
+        return _linked_step(request, session, trip_id, activity_id, version=version, **step)
     trip, a = _proposal_item(session, request, trip_id, activity_id)
     uid = _user_id(request)
+    start = _move_start(session, request, trip, a, day, time, after_id, before_id, same_day)
+    if start is None:
+        _step(lambda: proposals.withdraw(a, unlock_first=True, by=uid))
+    else:
+        _step(lambda: proposals.propose(a, start, by=uid))
+    session.commit()
+    return _timeline_fragment(request, session, trip)
+
+
+def _move_start(session: Session, request: Request, trip: Trip, a: TripActivity, day: str,
+                time: str, after_id: str, before_id: str, same_day: str) -> str | None:
+    """The proposed start a move means; None is Unscheduled. Changes nothing."""
     if same_day and day == "unscheduled":
         raise HTTPException(409, "the day view can't unschedule an item (D-261)")
     if day == "unscheduled":
-        _step(lambda: proposals.withdraw(a, unlock_first=True, by=uid))
-        session.commit()
-        return _timeline_fragment(request, session, trip)
+        return None
     if time:
         start = f"{day}T{time}"
     else:
@@ -4345,7 +4590,7 @@ def move_activity(trip_id: str, activity_id: str, request: Request,
             if not aid:
                 return None
             n = session.get(TripActivity, aid)
-            if n is None or n.trip_id != trip_id:      # never another trip's times
+            if n is None or n.trip_id != trip.id:      # never another trip's times
                 raise HTTPException(400, "after_id/before_id: not an item on this trip")
             return n
         after, before = neighbour(after_id), neighbour(before_id)
@@ -4357,20 +4602,22 @@ def move_activity(trip_id: str, activity_id: str, request: Request,
                             key=proposals.shown_start)
             after = on_day[-1] if on_day else None
         from app.models import User
+        uid = _user_id(request)
         user = session.get(User, uid) if uid else None
         start = _step(lambda: proposals.place(day, after=after, before=before,
                                               day_start=getattr(user, "day_start_time", None)))
     if same_day:
         _step(lambda: proposals.keep_day(a, start))
-    _step(lambda: proposals.propose(a, start, by=uid))
-    session.commit()
-    return _timeline_fragment(request, session, trip)
+    return start
 
 
 @router.post("/{trip_id}/activity/{activity_id}/lock", response_class=HTMLResponse)
-def lock_activity(trip_id: str, activity_id: str, request: Request,
+def lock_activity(trip_id: str, activity_id: str, request: Request, version: str = Form(""),
                   session: Session = Depends(get_session)):
     """Lock it in: the proposed times become the firm ones (§16.3)."""
+    if _through_host(request, session, trip_id):
+        return _linked_step(request, session, trip_id, activity_id, "Locked in.",
+                            action="lock", version=version)
     trip, a = _proposal_item(session, request, trip_id, activity_id)
     before = _lock_snapshot(a)
     _step(lambda: proposals.lock(a))
@@ -4455,10 +4702,13 @@ def undo_lock(trip_id: str, request: Request, undo: str = Form(""),
 
 
 @router.post("/{trip_id}/activity/{activity_id}/unlock", response_class=HTMLResponse)
-def unlock_activity(trip_id: str, activity_id: str, request: Request,
+def unlock_activity(trip_id: str, activity_id: str, request: Request, version: str = Form(""),
                     session: Session = Depends(get_session)):
     """Firm to proposed at the same times: it stays on its day, dashed, and
     stops counting towards planning (§16.3 step 1)."""
+    if _through_host(request, session, trip_id):
+        return _linked_step(request, session, trip_id, activity_id, action="unlock",
+                            version=version)
     trip, a = _proposal_item(session, request, trip_id, activity_id)
     _step(lambda: proposals.unlock(a, by=_user_id(request)))
     session.commit()
@@ -4467,9 +4717,12 @@ def unlock_activity(trip_id: str, activity_id: str, request: Request,
 
 @router.post("/{trip_id}/activity/{activity_id}/proposal/withdraw", response_class=HTMLResponse)
 def withdraw_proposal(trip_id: str, activity_id: str, request: Request,
-                      session: Session = Depends(get_session)):
+                      version: str = Form(""), session: Session = Depends(get_session)):
     """Discard a firm item's proposal (the booking stays), or move a pure
     proposal to Unscheduled. Never deletes the item: Dismiss is Delete."""
+    if _through_host(request, session, trip_id):
+        return _linked_step(request, session, trip_id, activity_id, "The proposed time is gone.",
+                            action="withdraw", version=version)
     trip, a = _proposal_item(session, request, trip_id, activity_id)
     outcome = _step(lambda: proposals.withdraw(a, by=_user_id(request)))
     session.commit()
@@ -4491,14 +4744,16 @@ def _hour_label(h: int) -> str:
 
 def _day_view_context(session: Session, trip: Trip, user, day: str) -> dict:
     from app.trips import dayview
+    from app import linked_edits
     sees = scope.sees_proposals(session, user, trip)
-    can_edit = scope.can_edit_trip(session, user, trip)
+    can_edit = _edits_timeline(session, trip, user)
+    versions = linked_edits.versions(session, trip)
     # D-252: what this person may see, where they see it — a viewer gets firm
     # items at firm times and never a proposal, exactly as on the timeline.
     acts = scope.visible_activities(session, user, trip)
     names = _roster_names(session, trip.id)
     tags = who.activity_map(session, [a.id for a in acts]) if len(names) > 1 else {}
-    people = _proposer_names(session, acts) if sees else {}
+    people = who.author_names(session, acts) if sees else {}
     days = {day, *(d.isoformat() for d in _trip_days(trip))}
     items = []
     for a in acts:
@@ -4511,6 +4766,7 @@ def _day_view_context(session: Session, trip: Trip, user, day: str) -> dict:
         else:
             start, end = a.starts_at or "", (a.values or {}).get("endWhen") or ""
         row = _activity_display(a, tags.get(a.id), names)
+        row["version"] = versions.get(a.id)
         if sees:
             row = _plan_display(row, a, people)
         if proposals.is_day(start[:10]):

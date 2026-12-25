@@ -174,6 +174,8 @@
       values = { day: p.day };
       if (p.over) values[p.before ? "before_id" : "after_id"] = p.over.getAttribute("data-id");
     }
+    // Another server's trip (SPEC-14 §9): which version of the item was dragged.
+    if (d.card.hasAttribute("data-version")) values.version = d.card.getAttribute("data-version");
     var trip = body().getAttribute("data-trip");
     htmx.ajax("POST", "/trips/" + trip + "/activity/" + d.card.getAttribute("data-id") + "/move",
               { target: "#timeline-body", swap: "outerHTML", values: values });

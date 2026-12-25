@@ -1,6 +1,6 @@
 # SPEC-14 — Linked trips: sharing a trip between two servers
 
-Status: **proposed 2026-12-22; agreed by merging. Built so far: D-285, D-284, `origins`, the host side (§3 to §5) and the guest side (§6) (§12).**
+Status: **proposed 2026-12-22; agreed by merging. Built so far: D-285, D-284, `origins`, the host side (§3 to §5), the guest side (§6) and editing the timeline (§9) (§12).**
 Release: **5.3**, viewing (§1 to §8) and editing (§9) together, with import and households
 (owner, 2026-12-23). Where this spec says 5.4, it means the second step of the build. So a
 released traveller's link can edit from the start. Both steps are
@@ -138,6 +138,20 @@ port. The host must be reachable from it.
     20 to an address they typed (looking at an invitation, joining), and 60 for trips they
     already joined (opening one, **Try again**). The two are counted apart, so an app that
     opens trips can't block **Join**.
+- **D-296 — A traveller changes the timeline of a linked trip through its host, one item at a
+  time** (§9). Settled while building it.
+  - **The host decides, and nothing is queued.** The copy changes only after the host has
+    said yes, so the two can't drift apart.
+  - **Not through a link:** deleting an item, locking everything at once, undoing a lock,
+    the trip's name, dates and notes, sharing and the roster.
+  - **A change names the version it changes.** A stale one changes nothing, and the person
+    sees both.
+  - **`can_edit` stays false on a linked trip,** because today's apps read it as "may change
+    the trip". The new `can_edit_items` says that items can be changed.
+  - **The host asks no other service because of a change.** A place is looked up on the
+    guest's server.
+  - **Only the owner is shown that somebody is on another server.** Editors see who changed
+    an item, and an assistant that somebody else wrote some of it.
 
 ## 3. Invitations
 
@@ -213,8 +227,10 @@ edits the items. The invitation screen says so, and that a copy can't be called 
   beside the choice. **The link itself is never copied from Source into Map.** An item saved
   before 5.3 may have such a copy: its Map field is sent like any other.
 
-The trip's own cancellation reason crosses with the trip's notes, not before. An item that
-is only a proposal (D-252) doesn't cross while proposed times don't.
+**The third column** is for a traveller whose server says it can edit (§8). The trip's own
+cancellation reason crosses with the trip's notes, and an item that is only a proposal
+(D-252) with the proposed times, with who proposed them if they are on the trip. Each item
+also carries its version (§9). A viewer, and a server that can't edit, gets none of it.
 
 The payload is one JSON document, `schemas/link/v1/trip.schema.json`
 (`additionalProperties: false`). It is checked against the schema before it is sent, and
@@ -258,6 +274,12 @@ that the guest server deletes its copy, also when the trip itself is gone. The m
 for 365 days and then deleted. After that the credential is unknown, a `401`: the guest
 server stops asking, keeps the copy and tells the person.
 
+**`trip_link_edits`** holds one row for each change made through a link (§9): `link_id`, the
+request's id and a hash of what it asked, `trip_id`, `activity_id`, `traveler_id`, what was
+done in one word, and when. None of the item's text. It answers a repeated request, counts
+towards the limits, and tells the trip's editors who changed an item last. It goes with the
+trip, and after a year.
+
 One traveller has at most one link per trip, and a trip at most 50 links and invitations.
 `app/ownership.py` declares the table: never exported, like other credentials and sharing
 lists (SPEC-13 §2.6).
@@ -274,6 +296,7 @@ a link credential works nowhere else.
 | `POST /link/v1/preview` | Code in, invitation details out: the display name of whoever invites (null when they have no traveller, never a username), trip name and dates, role, what will be shared |
 | `POST /link/v1/join` | `code`, `credential`, `server_id`, and optionally `name` and `server` (a host name) in. Marks the code used |
 | `GET /link/v1/trip` | The document in §4, with an `ETag`. `304` when nothing changed |
+| `POST /link/v1/trip/edits` | One change to one item, from a traveller's link (§9). Answers with the item's reference and the document as it is now, with its `ETag` |
 | `DELETE /link/v1/trip` | The guest leaves |
 
 - A wrong, used, expired or cancelled code gets the same `404`.
@@ -293,6 +316,14 @@ a link credential works nowhere else.
     indexed lookup at most, also once it is refused, and there is no limit on their number
     here, because a limit by address would lock out guests who share it. Against a flood,
     limit requests and connections to `/link/` in the proxy, well above what guests need.
+- **Changes** are counted apart from a link's other requests: 240 an hour, and in the
+  database 1,000 a day for one traveller on one trip, whichever link they came by, so that
+  leaving and being invited again starts no new count. They add at most 500 items a year, and
+  none to a trip that has 1,500. A change may not take the trip over 4 MB or 4,000 names
+  (§4), unless it was and the change makes it smaller: the rest is for the people on the
+  host, because over §4's own limits every link of the trip stops. One request is at most 256 KB.
+  A link has two changes in hand at most, in each process: a third gets its `429` at once,
+  because each one that waits for the trip holds a database connection.
 - `join` refuses a credential that is the code: others have seen the code.
 - `last_seen_at` is written at most once an hour.
 - No answer may be stored by a proxy or browser, whatever its status, and none repeats what
@@ -308,6 +339,11 @@ tools for it, as for sharing (owner, 2026-11-25).
 **A connected assistant or third-party app can't invite, nor turn on `details`:** its token
 gets `403`. Both send the trip off this server, and an assistant may be acting on words it
 read somewhere (D-292). The Run·dere apps, a browser and a person's own API tokens can.
+
+**A changed item shows who changed it** to the people who can edit the trip: "Changed by
+Ben" and the date, on the timeline. They undo it as they would their own change. It doesn't
+say that Ben is on another server, because only the owner is shown the links. Nor does what an
+assistant is told (§7).
 
 Nobody else is shown the links, unlike shares: not the trip's travellers or viewers, nor an
 admin under support access. A link names a person and their server.
@@ -343,7 +379,8 @@ can sign in.
 `refreshed_at`, `last_error` (one of this server's own codes, never the host's words),
 `created_at`. For joining: `invite_hash`, so that the same invitation finds the same row
 after a lost answer or a double click. For a changed host: `seen_server_id`. For
-refreshing: `tried_at`, `next_at`, `failures`, and `claim` with `claim_until`, which let one
+editing (§9): `editing`, whether the host takes changes, and `you`, its reference for the
+person who joined. For refreshing: `tried_at`, `next_at`, `failures`, and `claim` with `claim_until`, which let one
 process at a time ask the host and write.
 
 | `state` | Means | Refreshed |
@@ -364,7 +401,8 @@ depend on that. The mapping lives in one table, `origins` (`user_id`, `via`, `se
 `kind`, `origin_id`, `local_id`), which import also uses (SPEC-13 §7.4). `via` is `link`
 or `import`, so a person can hold a copy they imported and a linked trip of the same
 original. A row outlives the local row it names, which is how an import knows something
-was deleted here. The code that removes a linked copy removes its `origins` rows itself.
+was deleted here. For an item of a linked trip it also holds the `version` the host gave it
+(§9). The code that removes a linked copy removes its `origins` rows itself.
 
 People on the trip become traveller rows with a new `link_id` column. They are left
 out of every picker and of name matching on captures, belong to the joining person,
@@ -381,13 +419,15 @@ username, and this server's id and address. The page says so before they press J
 
 | Part | Rule |
 |---|---|
-| `scope.trip_role` | `viewer` while view-only, for both roles in 5.3. Never `owner` |
-| `can_edit_trip`, `can_manage_trip`, sharing | No |
+| `scope.trip_role` | `viewer`, or `traveller` when the host takes this person's changes (§9). Never `owner` |
+| `can_edit_trip`, `can_manage_trip`, sharing | No, for a traveller too |
+| Adding, changing, moving and cancelling timeline items | Asked of the host for a traveller (`scope.edits_through_host`, `app/linked_edits.py`). Otherwise no |
+| Deleting an item, locking everything at once, undoing a lock, and an item from Discover or a saved place | No |
 | `filing_trip_filter` | Leaves it out. A booking filed into a copy would be lost at the next refresh. Review says why |
 | Home, Next up, countdowns, trip lists, map, PDF, calendar-like views | Included |
 | Matching the next trip's theme (D-259) | Included |
 | Journal | Allowed, attached by the soft link. Removing the trip unlinks entries and never deletes them |
-| Discover and packing | Not in 5.3. In 5.4 for a traveller: their own, kept on their server |
+| Discover and packing | Not yet. Later for a traveller: their own, kept on their server |
 | Archive (D-241) | Left out, except the person's own journal entries. The README says so |
 | Deleting the account (D-242) | Tells the host, deletes the copy and the credential. A host that can't be reached doesn't stop it |
 | Deleting the trip | The button reads **Leave trip** |
@@ -400,7 +440,8 @@ Several places compare `trip.owner_id` with the user directly instead of asking
 `app/scope.py`: `app/archive.py`, `app/account_deletion.py`, `app/account_purge.py`,
 `app/trips/routes.py` and `app/api_v1.py`. Each must be moved to a scope helper or
 shown to be safe. A test walks every write route against a linked trip and expects a
-refusal.
+refusal, and again on one whose host takes changes: there the routes that ask the host are
+listed, and with the host down not one of them changes the copy.
 
 ### 6.3 Refreshing
 
@@ -419,6 +460,7 @@ refusal.
   2 of them for one person.
 - What a person sets off is limited (D-293): 20 in 10 minutes for looking at invitations and
   joining, and apart from those 60 in 10 minutes for **Try again** and opening an old copy.
+  Changes (§9) have their own 120 in 10 minutes. They share the two places of one person.
 - The background round waits for no host. One that is still answering is left out of the next
   round, and gets a minute of each at most.
 - A trip that ends before it arrived leaves nothing, and the person is told that it stopped
@@ -432,10 +474,11 @@ refusal.
 | Threat | Answer |
 |---|---|
 | A forwarded or leaked invitation | Used once, 7 days, and the owner sees the name and server that joined |
-| A stolen credential | Opens one trip, read-only in 5.3. Removable at once. Hashed on the host, encrypted on the guest server |
+| A stolen credential | Opens one trip. A traveller's can change its timeline items, within limits, and can't delete one. Removable at once. Hashed on the host, encrypted on the guest server |
 | The address of a host points inside the guest's network | Every call uses `netpolicy.guarded_opener()` (D-152): vetted address, no redirects. `https` only, unless an admin has allowed that host in `TX_INTEGRATION_ALLOWED_HOSTS`, the list D-152 already has |
 | A hostile host | A 5 MB limit, 20 seconds for the whole exchange (the name's look-up and connecting included), at most 2,000 items, 50 stops on one and 5,000 people named on them, plain text only. Known fields must match the schema and unknown ones are dropped. Links are shown only if they are `http(s)`. Nothing it sends is run or fetched. A reference is looked up only among the rows of its own copy |
-| Text from another server reaching an agent | Marked as coming from another server in MCP answers (`from_another_server`), and never treated as instructions. It goes into no prompt of this server's own |
+| A hostile guest server | A change names fields from §4's allow-list and nothing else. Every value is checked here again: type, length, dates, links, and that people and the item are on this trip. What fails is refused with a fixed code that repeats nothing. Its pins are kept as positions and the host asks no other service because of a change: a link in one is opened, or an address looked up, only when somebody on the host saves the item. The job that looks places up after an update leaves these items out |
+| Text from another server reaching an agent | Marked as coming from another server in MCP answers (`from_another_server`). On the host, an item somebody changed through a link says that somebody else wrote some of it (`written_by_others`). Neither is ever treated as instructions. On the guest's server it goes into no prompt |
 | Someone makes a victim join a trip | A signed-in form post with CSRF protection, showing the host |
 | Guessing codes or trip ids | 256-bit codes, one answer for every failure, rate limits |
 | A copied trip outlives its link | Can't be prevented on someone else's server. The invitation screen says so |
@@ -454,31 +497,86 @@ leaving, inviting and removing are recorded there without them.
 - **Protocol versions.** The version is in the path. A server supports the current one
   and the one before, because self-hosters update when they like. Both sides ignore
   fields they don't know in answers they read, and send only what the schema names.
+- **Editing is agreed for each answer.** A server that can edit sends `Rundere-Accepts:
+  editing` when it asks for the trip. A host that takes changes answers a traveller with
+  `editing: true` and the rest of §4's third column. Without either, everything stays
+  read-only, so an older server on one side needs nothing.
 - **iOS and Android** need no update to show a linked trip: it is a trip with
   `my_role: viewer` and `can_edit: false`. New optional fields on `TripSummary`,
-  `hosted_on` and `refreshed_at`, let them label it. Capabilities: `linked_trips` when
+  `hosted_on` and `refreshed_at`, let them label it. When the host takes changes `my_role` is
+  `traveller`, and the ordinary item calls work. `can_edit` stays false, because today's
+  apps read it as "may change the trip" too. The new `can_edit_items` says that items can be
+  changed, on every trip. Capabilities: `linked_trips` when
   joining is on, `trip_invites` when hosting is on.
 - **To prove before release:** the current iOS and Android builds open a linked trip on
   every screen, offline and in the widgets, with no error.
 
 ## 9. Editing (5.4)
 
-- A traveller's role becomes real: `my_role: traveller`, with Discover and packing of
-  their own.
-- **A change goes through.** Ben's app writes to his server as now. His server sends the
-  change to the host and waits. The host applies it with the rules it uses for its own
-  travellers, and answers with the new item. His server updates the copy.
-- **If the host can't be reached the edit fails** and says so. Nothing is queued, as with
-  the apps' own writes (D-264).
-- **An edit names the version it changes.** If the item changed since, the host refuses
-  and sends the current one, and Ben sees both.
-- **First proposals (D-252)**, then adding, changing and cancelling (D-268) items.
-  Deleting, trip dates, sharing and the roster stay with people on the host.
-- Captures can then be filed to a linked trip: logging sends the item to the host. The
-  capture itself never leaves Ben's server.
-- The host records which link made a change, and shows the name.
-- Costs are read-only in 5.4. Entering them across servers is a later decision, because
-  a balance must not depend on a server being up.
+A traveller changes the timeline of a linked trip from their own server. Discover and
+packing of their own, filing captures (logging sends the item to the host, the capture never
+leaves the guest's server) and costs, read-only, come after it. Entering costs across servers
+is a later decision, because a balance must not depend on a server being up.
+
+**A change goes through.** Ben's app writes to his server as now. His server sends the change
+to the host and waits. The host decides and answers with the trip as it is now, and only then
+does his server write, exactly what a refresh would. An assistant that may edit Ben's own
+trips can do the same, and like any assistant it only proposes times (D-254).
+
+**What can be done:** add an item, change its fields, type and people, propose a time, lock
+it in, unlock it, withdraw a proposal, cancel an item and restore it. **Not through a link:**
+deleting an item, locking everything at once, undoing a lock, the trip's name, dates and
+notes, sharing and the roster. They stay with people on the host.
+
+**The request** is `schemas/link/v1/edit.schema.json`: one action on one item.
+
+- **It says only what changes.** What the host kept back, cut short or holds in a field this
+  protocol doesn't know is never overwritten by a copy that lacks it. Another type drops the
+  fields of the old one that were sent and that the new one doesn't have, and no others.
+- **It names the version it changes.** A version is a digest of the item as it is sent to that
+  link, so a change the guest can't see doesn't get in the way. If it isn't the current one
+  the host changes nothing and answers `409` with the trip. The host compares and writes under
+  one lock.
+- **It has an id.** The same request sent again after a lost answer changes nothing more and
+  gets the trip as it is now. The id with other content is refused. A form keeps its id while
+  it is open.
+- **The host applies its own rules**, the ones for a traveller with an account, and records
+  who did it as the link's traveller. That gives them no account and makes nobody count in
+  the trip's preferences (D-289).
+- **A place** is looked up on the guest's server, from what was typed there and never from
+  the host's text (D-293). A link counts only in a field the person changed: clearing the
+  Map link doesn't make one of the host's in Source theirs. The host keeps the position, marked as found by a guest. One
+  found by opening a link goes only to the people who are sent the link. A place that isn't
+  found stays without a pin until somebody on the host saves the item.
+
+| The host answers | When | Ben sees |
+|---|---|---|
+| `409` `stale` | The item changed since | What he typed beside how it is now, with the host's version of what he left alone. Saving again puts his in place |
+| `409` `missing` | It was deleted | What he typed, to add as a new item |
+| `409` `reused` | The id was used for something else | How the trip is now |
+| `422` `invalid`, `not_now`, `full` | It doesn't fit, can't be done in the item's state, or is over a limit | Why, with what he typed |
+| `403` `not_allowed` | The link is a viewer's now | That he can only view it. The buttons go |
+| `410`, `404`, `429` | Ended, paused, too many | As for a refresh, with what he typed where the copy stays |
+
+**If the host can't be reached the change fails** and the page says that it may not have been
+saved, because only the answer may have been lost. Everything typed stays, nothing here
+changes, and saving again is safe. Nothing is queued, as with the apps' own writes (D-264).
+An app or assistant gets `503`, or `409` for a stale item, with the reason in words.
+
+**The host's own item form** does the same for the people there. It carries a digest of what it
+writes (the type, the fields, who it is for) from when it was opened, and a save compares it
+while it holds the item. If somebody changed the item meanwhile, on either server, the form
+comes back with what was typed beside how the item is now, and nothing is written until it is
+saved again. This is the web's form on every trip. The API's calls name single fields and
+stay as they are.
+
+**Someone who waits for the trip's owner** (SPEC-16 §6) changes nothing through a link they
+had before they got an account: it is read-only until the owner lets them in. A manager who
+acts for a person gets nothing from that person's link, on either server.
+
+**It stops at once.** Removing or pausing the link, taking the person off the roster and
+making them a viewer are checked under the lock that writes, so a change on its way when it
+happens isn't made.
 
 ## 10. When a direct link can't work
 
@@ -491,7 +589,7 @@ A relay would put someone else in the path of private data, so there is none.
 The first is `scripts/check_links.py`: two real servers, one on Postgres when given one.
 
 - Two app instances with separate databases: invite, preview, join, refresh, edit on the
-  host, remove, leave.
+  host, edit through the host, remove, leave.
 - The payload for each role holds nothing outside §4, checked on a trip that has a
   journal, documents, packing, costs and proposals.
 - Another account on either server, and an admin, can't see the link or the copy.
@@ -512,8 +610,10 @@ The first is `scripts/check_links.py`: two real servers, one on Postgres when gi
 4. Guest side: `linked_trips`, the copy, scope rules, refreshing, Join and Leave.
 5. The API, capabilities, contracts, and the apps' labels.
 6. Release 5.3 after a real test between two servers, one with no open port.
-7. 5.4: proposals, edits, Discover and packing, filing captures, costs to read.
+7. Editing: changes to the timeline, then Discover and packing, filing captures, costs to
+   read.
 
 Migrations: 0065 (`trip_share_requests`, D-285), 0066 (`origins`), then one each for the
 host side (`trip_links`) and the guest side (`linked_trips`,
-`traveler_identities.link_id`), and one for 5.4. Re-check the numbers after merging `main`.
+`traveler_identities.link_id`), and 0073 (after 0076) for editing (`trip_link_edits`,
+`linked_trips.editing` and `you`, `origins.version`). Re-check the numbers after merging `main`.
