@@ -746,7 +746,8 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
                 identities=None, airports: dict | None = None,
                 airlines: dict | None = None, dry_run: bool = True,
                 external: bool | frozenset[str] = True,
-                self_uid: str | None = None, own_hand: bool = True) -> dict:
+                self_uid: str | None = None, own_hand: bool = True,
+                still_on=lambda system: True) -> dict:
     """Execute (or, dry, plan) every target for one item. Returns a result
     envelope; also written to `item.commit` and reflected in `item.status`.
 
@@ -756,7 +757,8 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
     attempted; the first-party Run·dere target always runs. `self_uid` is the
     AirTrail user a flight's seat belongs to: the owner's connection's AirTrail
     user id. None means the connection token's own user, which AirTrail fills
-    in (YONDER-322: the Travel profile's id is no longer a fallback)."""
+    in (YONDER-322: the Travel profile's id is no longer a fallback). `still_on`
+    is asked before each external write, for a connection removed since."""
     payload = (item.extraction or {}).get("payload") or {}
     resolution = item.resolution or {}
     targets = [t for t in _ORDER if t in set(resolution.get("targets") or [])]
@@ -867,7 +869,9 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
             results.append({"target": target, "operation": "skip",
                             "ok": True, "skipped": "already committed"})
             continue
-        if target != "yonder.activity" and target.split(".", 1)[0] not in systems:
+        system = target.split(".", 1)[0]
+        if target != "yonder.activity" and (
+                system not in systems or not (dry_run or still_on(system))):
             results.append({"target": target, "operation": "skip",
                             "ok": True, "skipped": EXTERNAL_SKIP})
             continue
@@ -1508,6 +1512,7 @@ def commit_pending(session: Session, adventurelog=None, airtrail=None, *,
         fixed = Clients(None, adventurelog=adventurelog if external else None,
                         airtrail=airtrail if external else None)
         clients_for = lambda _owner: fixed      # noqa: E731
+    on = getattr(clients_for, "still_on", lambda _owner, _system: True)
     refs: dict[int, tuple] = {}                 # per Clients: (airports, airlines)
     from app.resolving import identities_for_owner, with_picked
     people: dict = {} if identities is None else {None: identities}
@@ -1551,7 +1556,8 @@ def commit_pending(session: Session, adventurelog=None, airtrail=None, *,
                               session, people, item.owner_id)),
                           airports=airports,
                           airlines=airlines, dry_run=dry_run, external=c.external,
-                          self_uid=c.airtrail_user_id, own_hand=own_hand)
+                          self_uid=c.airtrail_user_id, own_hand=own_hand,
+                          still_on=lambda system, owner=item.owner_id: on(owner, system))
         summary["items"] += 1
         for r in env["results"]:
             if is_external_skip(r):
