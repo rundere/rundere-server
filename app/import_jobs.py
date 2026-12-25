@@ -339,5 +339,5 @@ def tally(session: Session, user: User, plan: dict, doc: dict) -> dict:
     return {"rows": [list(r) for r in rows if r[1] or r[2]],
             "leaving": archive_import.leaving(session, plan, here),
             "totals": [[c, str(a), str(b)] for c, (a, b) in sorted(totals.items())],
-            "hidden": sum(sum(t["hidden"].values()) for t in trips.values() if t["hidden"]),
+            "hidden": sum(t["hidden"] for t in trips.values()),
             "shared": plan["shared"], "not_read": plan["count"]["not_read"]}

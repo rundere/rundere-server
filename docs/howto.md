@@ -172,7 +172,7 @@ servers of your own. Nothing is deleted on the old one.
 5. **Set up again** what an archive never holds. The summary lists it: your password or sign-in, the
    forwarding address and capture keys, AirTrail and AdventureLog, API tokens, the Claude connector,
    the apps, and the people you share trips with.
-6. **Delete the old account** when you're sure.
+6. **Delete the old account** when you're sure, and have downloaded the files the summary says won't stay.
 
 Good to know:
 
@@ -182,6 +182,9 @@ Good to know:
 - Trips others shared with you aren't recreated. Their owner has to move them, or add you here.
 - Files are skipped when the new server has no virus scanner (`TX_CLAMAV_URL`). Set one up and import
   the archive again to get them.
+- Files of trips that ended long ago don't stay: a server removes a file 12 months after its trip. The
+  preview and the summary name those that go soon. They are on the new server for 30 days at least, so
+  download the ones you want to keep before you delete the old account.
 - If the archive is too large to upload, whoever runs the server can raise `TX_IMPORT_MAX_MB`, and the
   limit of a reverse proxy in front of it.
 - Going back later? Export from the new server and import on the old one. Run·dere recognises what

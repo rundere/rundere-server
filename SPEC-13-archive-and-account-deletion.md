@@ -997,7 +997,17 @@ How it is built:
   is someone who deleted their account and starts again, and everything is offered as new.
 - **`server_id` and ids are claims.** They choose what is skipped, never which row is written to.
 - **Left out for now, attached later.** When a trip comes in a later import, the journal entries,
-  files and captures that came before it get their link to it, if that is still empty.
+  files and captures that came before it get their link to it, if that is still empty. A file never goes
+  sooner for it: where the trip's date would remove it earlier, it keeps the day it had.
+- **How long files stay.** They keep the rule of D-196: 12 months after their trip ends, or after they
+  were first stored. For an old trip that day can be past, so every file in the archive, also one that was
+  here already, stays at least 30 days from the import, once (`documents.kept_until`). The preview and the
+  summary name those that go within the 30 days, each with its day (50 of them, and how many more), and
+  the checklist says to download them before the old account is deleted. A file the rule removed here
+  counts as gone, and can be brought back like anything else they had.
+- **Trips they joined on another server** (SPEC-14) aren't theirs. They and the names on them are never in
+  an archive, never matched, claimed or changed by an import, and `origins` rows of a link say nothing
+  about where an import's rows came from. Journal entries about such a trip come over without it.
 - **There and back** (D-295). A row also carries its `origins`, and each is looked up like its own id.
   What an import makes remembers all of them, so home, hosted, home adds nothing, and nor does
   a way round through a third server. They are claims too: looked up among the importer's own rows
@@ -1127,7 +1137,7 @@ How it is built (`app/archive_read.py`, shared by both imports):
   be used for an hour. It is deleted on confirming or cancelling, and an expired one by the next
   upload to the server or the daily job.
 
-And for an account (`app/import_jobs.py`, `app/import_routes.py`):
+And for an account (`app/import_jobs.py`, `app/import_routes.py`, `app/archive_shapes.py`):
 
 - **The limits** are about ten times a large account: 3,000 trips, 100,000 items on all of them,
   2,000 people, 256 MB of JSON, 32 MB and 1,000,000 values in one file, and per trip what a trip file
@@ -1138,16 +1148,27 @@ And for an account (`app/import_jobs.py`, `app/import_routes.py`):
   transaction 0.2 seconds. The worst file the limits let through takes about 25 seconds to check and 30
   to import, with 0.8 seconds as its longest transaction. One
   archive is checked at a time on a server, and another waits half a minute, then is told to try again.
-- **Every value is held to its column** before anything is written, also on SQLite, which wouldn't mind.
-  What isn't in the schemas, such as a packing plan's notes or saved preferences, is held to the
-  shape the app itself stores. A trip with a value that can't be right is named in the preview and stays
+- **The preview is made once**, with the check, and kept beside the file: what its page shows, which is
+  small. The rest of what the check found can be many times the upload, and only the import reads it.
+  One person's preview is opened one at a time.
+- **Every value is held to its column** before anything is written, also on SQLite, which wouldn't mind,
+  and to what the app itself takes: a price of 1 to 4, a currency that exists, shares that add up to their
+  cost, a text of 200,000 characters at most.
+  What isn't in the schemas, such as a finding's data, a packing plan's notes or saved preferences, is held to the
+  shape the app itself stores, field by field. A part of another shape is left out and counted, or the page
+  that reads it would fail from then on. A trip with a value that can't be right is named in the preview and stays
   out. The rest comes over.
-- **In the background**, one at a time per person and one on a server. How far it is, what was chosen
+- **One bad row costs one row**, also for a reason nobody thought of. Only the server failing (a full disk, no
+  database) stops an import, and then "Carry on" does the rest.
+- **In the background**, one at a time per person. One works at a time on a server, and between two steps, or
+  two files to scan, it gives the import of another person a turn. Three can be under way, and a fourth
+  waits. How far it is, what was chosen
   and the summary are in `import-run.json` beside the person's archives, for the server's user only. It
   goes with the account, when they say they are done, with the next import, or after 30 days.
 - **Stopped half-way** by a restart: what came over is there, and "Carry on" does the rest, for an
   hour. After that the same archive can be chosen again. An account being deleted gets nothing more.
-- **The virus scan** happens with no database lock held.
+- **The virus scan** happens with no database lock held. After it the account is looked at again, and one
+  that is gone, closed or being deleted gets no file.
 
 ### 7.8 Tests the build must have
 
@@ -1157,6 +1178,9 @@ And for an account (`app/import_jobs.py`, `app/import_routes.py`):
 - Zip bombs, `../` paths, wrong checksums, unknown and missing fields, a newer version.
 - One person's archive imported by another shows nothing of the first person's account
   beyond what the archive holds, and gives no access to anything on this server.
+- Odd values in every field the schemas allow, made with a fixed seed, imported, and then every page, API
+  and MCP read, archive and PDF of that account opened (`tests/test_archive_import_generated.py`). New pages
+  are found by themselves. Run it for longer after changing a schema or a page that reads loose JSON.
 
 Whole-server export and import by an admin (also in YONDER-274) is not in this section. A
 database backup does that job for the same version, and it needs its own decision.

@@ -25,7 +25,7 @@ pytest.importorskip("fastapi")
 from sqlalchemy.exc import OperationalError  # noqa: E402
 
 from app import (account_purge, archive_import, authn, documents, import_jobs,  # noqa: E402
-                 import_store, retention, trip_file)
+                 import_store, retention, server_identity, trip_file)
 from app import models as m  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from test_archive_import import (THERE, _change, _counts, _export, _files, _import, _lofoten, _offer,  # noqa: E402,F401
@@ -178,6 +178,24 @@ def test_an_error_while_making_a_row_costs_only_that_row(monkeypatch, sent):
     doc = import_jobs.state(ada.id)
     assert doc["status"] == "done"
     assert sum(row.get("unfit", 0) for row in doc["did"].values()) == 1
+
+
+@pytest.mark.parametrize("edit", [
+    lambda d: d["rates"][0].update(rate_date=""),
+    lambda d: next(p for p in d["travellers"] if not p["is_me"]).update(name=" ")])
+def test_a_trip_without_what_every_trip_has_is_named_in_the_preview(sent, edit):
+    ada = _user()
+    c = _web(ada)
+    data = _change(sent["zip"], edit=_lofoten(edit))
+    _problem(c, data)
+    doc = _import(ada, data, c)
+    assert doc["status"] == "done" and not doc["failed"] and _trip(ada) is None
+
+
+def test_a_count_the_file_only_tells_cannot_stop_the_summary(sent):
+    data = _change(sent["zip"], edit={**_lofoten(lambda d: d["hidden_costs"].update(expenses=HUGE)),
+                                      "captures.json": lambda d: d.update(not_read=HUGE)})
+    assert _import(_user(), data)["counts"]["hidden"] == 0
 
 
 # --------------------------------------------------------------------------- 4. JSON of another shape
@@ -518,6 +536,9 @@ def test_an_import_never_finds_or_changes_a_joined_trip(sent, _no_links):
     c = _web(ada)
     _, page, _ = _offer(c, data)
     assert "The same person as" not in page and "Already here" not in page
+    # Nor with an archive that says it is from this very server.
+    home = _change(data, manifest={"server_id": server_identity.server_id()})
+    assert "The same person as" not in _offer(c, home)[1]
     doc = _import(ada, data, c, again="1")
     assert doc["status"] == "done" and not doc["failed"]
     assert _of_the_link(ada) == before
@@ -546,14 +567,20 @@ def test_an_archive_whose_trip_has_the_joined_ones_id_is_a_trip_of_its_own(sent,
 
 def _renamed(data: bytes, old: str, new: str) -> bytes:
     """The archive with one id for another, in the names of its files too."""
-    files = {n.replace(old, new): b.replace(old.encode(), new.encode())
-             for n, b in _files(data).items()}
-    manifest = json.loads(files.pop("manifest.json"))
-    for f in manifest["files"]:
-        f["sha256"] = hashlib.sha256(files[f["path"]]).hexdigest()
-        f["bytes"] = len(files[f["path"]])
+    return _packed({n.replace(old, new): b.replace(old.encode(), new.encode())
+                    for n, b in _files(data).items()})
+
+
+def _packed(files: dict[str, bytes], manifest: dict | None = None) -> bytes:
+    """An archive of these files, with a manifest that says so."""
+    files = dict(files)
+    said = json.loads(files.pop("manifest.json"))
+    if manifest is None:
+        said["files"] = [{"path": n, "section": "trip" if n.startswith("trips/") else "journal",
+                          "bytes": len(b), "sha256": hashlib.sha256(b).hexdigest(), "count": None}
+                         for n, b in files.items()]
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
-        for n, b in {**files, "manifest.json": json.dumps(manifest).encode()}.items():
+        for n, b in {**files, "manifest.json": json.dumps(manifest or said).encode()}.items():
             zf.writestr(n, b)
     return out.getvalue()

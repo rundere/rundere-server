@@ -161,7 +161,8 @@ def new_id() -> str:
 @lru_cache(maxsize=None)
 def _columns(model) -> tuple:
     names = {attr.columns[0]: attr.key for attr in model.__mapper__.column_attrs}
-    return tuple((names[c], c.type, c.nullable) for c in model.__table__.columns)
+    return tuple((names[c], c.type, "null" if c.nullable else "default" if c.default is not None
+                  or c.server_default is not None else "needed") for c in model.__table__.columns)
 
 
 def make(model, **values):
@@ -173,7 +174,9 @@ def make(model, **values):
     for name, value in values.items():
         kind, null = kinds[name]
         if value is None:
-            if null:
+            if null == "needed":
+                raise Unfit("It isn't in the form Run·dere uses")
+            if null == "null":
                 kept[name] = None
             continue                     # the column's own default
         if isinstance(kind, String) and not isinstance(value, str):
@@ -738,7 +741,7 @@ def check(path: Path, max_upload: int) -> dict:
         if "captures.json" in paths:
             captures = read("captures.json")
             plan["ids"]["capture"] = _ids(captures["captures"])
-            plan["count"]["not_read"] = captures["not_read"]
+            plan["count"]["not_read"] = _told(captures["not_read"])
             lines += moved("capture", captures["captures"])
         if lines > MAX_ALL_LINES:
             raise BadArchive(TOO_BIG)
@@ -761,6 +764,7 @@ def _check_trip(doc: dict, path: str, plan: dict, people: dict[str, dict]) -> No
         plan["shared"].append(head)
         return
     n = len(plan["trips"])
+    problem = ""
     mine = [p for p in doc["travellers"] if p["is_me"]]
     if len(mine) > 1 or len({p["person"] for p in doc["travellers"]}) != len(doc["travellers"]):
         raise BadArchive(DAMAGED)
@@ -768,8 +772,9 @@ def _check_trip(doc: dict, path: str, plan: dict, people: dict[str, dict]) -> No
         name = _name(p["name"])
         if p["is_me"]:
             continue
-        if not name:
-            raise BadArchive(DAMAGED)
+        if not name:                     # nobody could be asked about them
+            problem = "It isn't in the form Run·dere uses"
+            continue
         entry = people.setdefault(p["person"], {"person": p["person"], "name": name, "full": False,
                                                 "in_household": False, "trips": [],
                                                 "origins": claims(p)})
@@ -784,7 +789,7 @@ def _check_trip(doc: dict, path: str, plan: dict, people: dict[str, dict]) -> No
     try:
         done = trip_rows(doc, User(id="0" * 36), refs, mine[0]["ref"] if mine else None,
                          lambda kind, origin: None)
-        problem, left_out = "", +done.left_out
+        left_out = +done.left_out
     except Unfit as why:
         problem, left_out = str(why), Counter()
     except Exception as ex:              # nothing here can do this; a trip that does stays out
@@ -792,8 +797,14 @@ def _check_trip(doc: dict, path: str, plan: dict, people: dict[str, dict]) -> No
         problem, left_out = "It isn't in the form Run·dere uses", Counter()
     plan["trips"].append({**head, "id": doc["id"], "path": path, "problem": problem,
                           "created": doc["created_at"],
-                          "left_out": dict(left_out), "hidden": doc["hidden_costs"],
+                          "left_out": dict(left_out),
+                          "hidden": sum(map(_told, (doc["hidden_costs"] or {}).values())),
                           "totals": {c: str(t) for c, t in totals.items()}})
+
+
+def _told(count: int) -> int:
+    """A number the file only tells the person. Nobody has a million costs."""
+    return int(count) if 0 <= count <= 1_000_000 else 0
 
 
 def _check_documents(r: Reader, rows: list[dict], plan: dict) -> None:
