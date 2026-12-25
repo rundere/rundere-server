@@ -150,7 +150,7 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
                                      is_admin="--admin" in args,
                                      traveler_id=int(traveler_id) if traveler_id else None,
                                      given_password=True)   # they choose their own (SPEC-17 §4.2)
-        except authn.TravellerTaken as e:
+        except (authn.NotLinkable, authn.TravellerTaken) as e:
             print(e)
             return 1
         if user.is_admin:
@@ -257,14 +257,15 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
             print("usage: link-traveler <username> <traveler_id>")
             return 2
         tid = int(args[1])
-        if session.get(TravelerIdentity, tid) is None:
+        found = session.get(TravelerIdentity, tid)
+        if found is None or found.link_id is not None:      # a name on a linked trip
             print(f"no traveler with id {tid} (see /admin -> Travellers)")
             return 1
         if _in_household(session, tid):
             return 1
         try:
             authn.link_traveller(session, user, tid)
-        except authn.TravellerTaken as e:
+        except (authn.NotLinkable, authn.TravellerTaken) as e:
             print(e)
             return 1
         session.commit()

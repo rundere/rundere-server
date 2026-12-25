@@ -100,6 +100,22 @@ class Person:
                    traveler_id=guest.id, credential_hash=f"{k}-credential", joined_at=NOW,
                    guest_server=f"{name}-friend.example.test")
 
+        # And a trip on another server that they joined (SPEC-14 §6).
+        copy = add(m.Trip, name=f"{k} joined trip", owner_id=uid, source="linked",
+                   start_date="2031-05-01", end_date="2031-05-05")
+        joined = add(m.LinkedTrip, user_id=uid, trip_id=copy.id, state="ok",
+                     host_url=f"https://{name}-host.example.test", name=f"{k} joined trip")
+        host = add(m.TravelerIdentity, display_name=f"{k} host", kind="guest", generic=True,
+                   owner_id=uid, link_id=joined.id)
+        add(m.TripTraveler, trip_id=copy.id, traveler_id=host.id)
+        theirs = add(m.TripActivity, trip_id=copy.id, type="dining", starts_at="2031-05-02T19:00",
+                     values={"name": f"{k} bistro", "when": "2031-05-02T19:00",
+                             "address": "1 Example Street", "sourceLink": "see the email",
+                             "mapLink": "https://maps.app.goo.gl/example"})
+        self.joined = {"trip_id": copy.id, "trip": copy.id, "activity_id": theirs.id,
+                       "traveler_id": host.id, "traveler_ids": [host.id],
+                       "person_id": host.id, "for": host.id}
+
         act = add(m.TripActivity, trip_id=tid, type="note", starts_at="2031-03-04T09:00",
                   values={"title": f"{k} walk", "when": "2031-03-04T09:00"},
                   proposed_start="2031-03-04T10:00", proposed_by=uid, proposed_at=NOW)
@@ -184,7 +200,7 @@ class Person:
         add(m.CommitAttempt, item_id=items[0], target="yonder", response_body=f"{k} answer")
         s.commit()
 
-        self.travellers = {t.id, guest.id, child.id}
+        self.travellers = {t.id, guest.id, host.id, child.id}
 
         # What each id in a route or a tool stands for. `item_id` means a
         # different table per route, see `_id_for`.
@@ -200,8 +216,8 @@ class Person:
             "payer_id": guest.id, "from_traveler_id": guest.id, "to_traveler_id": t.id,
             "user_id": uid, "grant_id": grant.id, "token_id": token.id, "export_id": export.id,
             "job_id": run.id, "integration_id": link.id, "request_id": asked.id,
-             "link_id": away.id, "member_id": friend.id, "invite_id": invited.id,
-             "person_id": child.id, "for": child.id}
+            "link_id": away.id, "member_id": friend.id, "invite_id": invited.id,
+            "person_id": child.id, "for": child.id}
 
     def _pipeline(self, s, batch_id):
         """Their bookings, through every stage as their own buttons run it."""

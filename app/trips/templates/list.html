@@ -5,6 +5,7 @@
   <h1 class="bp-h1">Trips</h1>
   {% if not demo_mode() %}{# D-198 / YONDER-261 #}
   <div class="bp-head-actions">
+    {% if can_join %}<a class="btn btn-secondary" href="/trips/join">Join a trip</a>{% endif %}
     {% if can_import %}<a class="btn btn-ghost" href="/trips/import">Import a trip file</a>{% endif %}
     <button class="btn btn-primary" hx-get="/trips/new" hx-target="#modal-root">+ New trip</button>
   </div>
@@ -12,6 +13,7 @@
 </div>
 
 {% include "_share_requests.html" %}
+{% include "_linked_notices.html" %}
 {% if has_any or support_offer %}
 <form id="trip-controls" class="bp-controls" data-no-submit>
   <input class="input bp-search" type="search" name="q" value="{{ q }}" placeholder="Search trips…"

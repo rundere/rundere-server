@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
-from app import account_purge, authn
+from app import account_purge, authn, scope
 from app.account_purge import DELETE, HAND
 from app.config import settings
 from app.email import email_configured, send_email
@@ -105,7 +105,7 @@ def shared_trips(session: Session, user) -> list[tuple[Trip, list[User]]]:
     people it could be handed to (SPEC-13 §3.4). A guest with no login doesn't
     count: there is no one to hand the trip to."""
     out = []
-    for trip in (session.query(Trip).filter(Trip.owner_id == user.id)
+    for trip in (session.query(Trip).filter(scope.own_trips(user.id))
                  .order_by(Trip.start_date, Trip.name).all()):
         others = account_purge.accounts_on(session, trip, leaver_id=user.id)
         if others:
@@ -116,7 +116,7 @@ def shared_trips(session: Session, user) -> list[tuple[Trip, list[User]]]:
 def preview(session: Session, user) -> dict[str, int]:
     """Counts only, for an admin, who can't see the trips (D-211): how many
     pass to other travellers and how many are deleted."""
-    owned = session.query(Trip).filter(Trip.owner_id == user.id).count()
+    owned = session.query(Trip).filter(scope.own_trips(user.id)).count()
     handed = len(shared_trips(session, user))
     return {"handed": handed, "deleted": owned - handed}
 
@@ -300,6 +300,8 @@ def _purge_one(session_factory, user_id: str, *, due_by: datetime | None,
             by_admin=bool(rec.by_admin) if rec else True)
         session.commit()
     account_purge.remove_files(res)
+    from app import linked_trips
+    linked_trips.say_goodbye(res.farewells)        # a host that can't be reached is let be
     _mail_finished(res.email, res.username)
     if res.mail_ids and mailbox:
         retry_mail(session_factory, connect=connect)

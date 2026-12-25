@@ -272,7 +272,8 @@ def shut(session: Session, *where) -> None:
             TravelerIdentity.brought_by.isnot(None), *where).all():
         session.query(TripTraveler).filter(
             TripTraveler.traveler_id == tid, TripTraveler.trip_id.in_(
-                session.query(Trip.id).filter(Trip.owner_id == by))).update(
+                session.query(Trip.id).filter(
+                    Trip.owner_id == by, scope.not_linked()))).update(
             {"awaiting_owner": True}, synchronize_session=False)
 
 
@@ -581,7 +582,8 @@ def people(session: Session, household_id: str) -> list[TravelerIdentity]:
 
 def can_bring(session: Session, user) -> list[TravelerIdentity]:
     """Who this person could bring in: travellers they made themself, that no
-    account and no household has. Never someone else's (D-265)."""
+    account and no household has. Never someone else's (D-265), nor a name on a trip
+    they joined on another server (SPEC-14 §6.1)."""
     return (session.query(TravelerIdentity)
             .filter(*_bringable(user)).order_by(TravelerIdentity.display_name).all())
 
@@ -589,7 +591,7 @@ def can_bring(session: Session, user) -> list[TravelerIdentity]:
 def _bringable(user) -> tuple:
     # Not `self`: its homes and preferences are also the server's defaults.
     return (TravelerIdentity.owner_id == user.id, TravelerIdentity.household_id.is_(None),
-            TravelerIdentity.kind != "self", scope.no_account())
+            TravelerIdentity.kind != "self", scope.own_people(), scope.no_account())
 
 
 def _hold_person(session: Session, traveler_id: int, *where) -> TravelerIdentity:
@@ -623,7 +625,8 @@ def _free_name(session: Session, person: TravelerIdentity, owner_id: str | None)
     leaving one, or changing hands, must never fail on one."""
     session.flush()
     taken = {n for (n,) in session.query(TravelerIdentity.display_name).filter(
-        TravelerIdentity.owner_id == owner_id, TravelerIdentity.id != person.id)}
+        TravelerIdentity.owner_id == owner_id, TravelerIdentity.id != person.id,
+        scope.own_people())}
     name, n = person.display_name, 2
     while name in taken:
         name, n = f"{person.display_name[:MAX_PERSON_NAME - 6]} ({n})", n + 1
@@ -670,7 +673,7 @@ def add_person(session: Session, user, name: str) -> int:
         raise Refused(f"Someone in the household is called {name}. Choose another name.")
     if session.query(TravelerIdentity.id).filter(
             TravelerIdentity.owner_id == user.id, TravelerIdentity.household_id.is_(None),
-            TravelerIdentity.display_name == name).first() is not None:
+            scope.own_people(), TravelerIdentity.display_name == name).first() is not None:
         raise Refused(f"You already have a traveller called {name}. "
                       "Bring them in, or choose another name.")
     person = TravelerIdentity(display_name=name, kind="guest", owner_id=user.id,
@@ -772,7 +775,8 @@ def _pass_on(session: Session, household_id: str, user_id: str) -> None:
     for person in session.query(TravelerIdentity).filter(
             TravelerIdentity.household_id == household_id,
             TravelerIdentity.owner_id == user_id).all():
-        person.owner_id = heir.user_id if heir else None     # the name is made free when they leave (_out)
+        # The name is made free when they leave (_out).
+        person.owner_id = heir.user_id if heir else None
     session.flush()
 
 
@@ -899,7 +903,8 @@ def approve_link(session: Session, user, traveler_id: int, user_id: str) -> None
     Being on a trip with an account means editing it (D-199), which someone can
     only give for their own trips. On every other one, also of other accounts in the
     household, the person stays a name until that trip's owner agrees
-    (`awaiting_owner`)."""
+    (`awaiting_owner`). A copy of a trip on another server is only ever its
+    joiner's, so there is nothing to agree to."""
     askers = _hold_askers(session, traveler_id, user_id, user.id)
     person = _person(session, user, traveler_id)
     home_id = person.household_id
@@ -916,7 +921,8 @@ def approve_link(session: Session, user, traveler_id: int, user_id: str) -> None
         raise Refused("That request is no longer open.") from None
     session.query(TripTraveler).filter(
         TripTraveler.traveler_id == person.id,
-        TripTraveler.trip_id.notin_(session.query(Trip.id).filter(Trip.owner_id.in_((user.id, user_id))))
+        TripTraveler.trip_id.notin_(session.query(Trip.id).filter(
+            or_(Trip.owner_id.in_((user.id, user_id)), ~scope.not_linked())))
     ).update({"awaiting_owner": True}, synchronize_session=False)
     _out(session, person, user_id)       # D-265: a linked traveller is their account's
     person.brought_by, person.brought_at = user.id, _now()

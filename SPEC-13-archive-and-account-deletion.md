@@ -14,7 +14,7 @@ removes its credentials and files, but nothing deletes an account.
 
 This spec has three parts, in the order the work depends on them:
 
-1. **The table-ownership map** (§1): what each of the 68 tables holds, how a
+1. **The table-ownership map** (§1): what each of the 69 tables holds, how a
    row is tied to a person, and what export and deletion do with it.
 2. **D-241, the Run·dere archive** (§2): a versioned export of a person's own
    data.
@@ -54,7 +54,7 @@ server, are left for 5.x (owner, 2026-11-13). **§7 proposes import and the trip
 The "Export" and "On deletion" columns are summaries. §2.4 and §3.5 are the
 rules.
 
-### 1.2 Account and sign-in (19 tables)
+### 1.2 Account and sign-in (20 tables)
 
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
@@ -77,6 +77,7 @@ rules.
 | `household_members` | Which household an account is in, and its role | `user_id` (primary key); `manager_by`: who made them a manager (SPEC-17 §3.2) | Their own role, never who else is in it | Deleted, and cleared where they made a manager. If they were the last manager, the longest-standing member becomes one |
 | `household_invites` | Invitations, waiting up to 7 days | `created_by`, `user_id` (the account it matched) | No | The ones they sent are cancelled and pass to another manager of that household without the text typed, so a "no" still counts, or are deleted when it has none. One sent to them loses its `user_id` but stays until it expires, as `trip_share_requests` do |
 | `account_deletions` | A request to delete an account: who asked, the due date, the per-trip choices (§3.3) | `user_id` (whose account), `requested_by` (who asked) | No. The person sees it on the locked page and in their account log | Kept without the person: `user_id` and the choices cleared, so the mailbox step can be retried (§3.5). In other people's records, an admin who asked or an heir who was named is cleared |
+| `linked_trips` | Trips on other servers this person joined (SPEC-14 §6.1): the host's address, the encrypted credential, how refreshing goes | `user_id` | Never. The copy of the trip isn't exported either: it is the host's | Deleted with the copy, the people who came with it and their `origins`. The host is told once afterwards; one that can't be reached doesn't hold it up |
 
 ### 1.3 The traveller and their profiles (4 tables)
 
@@ -203,7 +204,7 @@ YONDER-375; owner, 2026-11-13.)
   Shared trips are held to a narrower rule still (§2.4).
 - **Never a credential** (D-151). No password hash, token, token hash, API
   key, integration credential or its hint, forwarding address, SSO subject or
-  OAuth data. Nothing from the ten tables §1.2 marks "Never", or from
+  OAuth data. Nothing from the eleven tables §1.2 marks "Never", or from
   `trip_links` (§1.5).
 - **Web only, behind a fresh sign-in.** The pages live under Account in the
   browser. There is no `/api/v1` endpoint, no MCP tool, and a personal API

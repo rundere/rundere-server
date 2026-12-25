@@ -413,5 +413,7 @@ def rotate(session: Session) -> int:
         aad = secretbox.aad_for(c.id, c.user_id, c.kind)
         c.credential_ct = secretbox.encrypt(secretbox.decrypt(c.credential_ct, aad), aad)
         n += 1
+    from app import linked_trips
+    n += linked_trips.rotate(session, newest)
     session.flush()
     return n

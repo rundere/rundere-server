@@ -394,6 +394,59 @@ def test_a_linked_trips_secrets_sign_nobody_in(monkeypatch, mail):
     assert guest.get("/link/v1/trip", headers=_bearer(own)).status_code == 401
 
 
+JOIN = "/trips/join"
+
+
+def _keeps(page):
+    """The page keeps an invitation that comes after the "#" (static/login_keep.js)."""
+    return "login_keep.js" in page.text and f'name="next" value="{JOIN}"' in page.text
+
+
+def _cant_join(c, headers=None):
+    return all(r.status_code in (303, 401) and r.headers.get("location", "/login").startswith("/login")
+               for r in (c.get(JOIN, headers=headers),
+                         c.post(JOIN, data={"invitation": "x"}, headers=headers),
+                         c.post(f"{JOIN}/preview", data={"invitation": "x"}, headers=headers)))
+
+
+@pytest.mark.parametrize("sso", [False, True], ids=["password", "sso"])
+def test_an_invitation_survives_the_second_step(monkeypatch, mail, sso):
+    """SPEC-14 §3: joining takes the whole sign-in, and the way there leads back to it."""
+    monkeypatch.setattr(settings, "links_join", True)
+    if sso:
+        uid = _user("st-sue", auth_source="oidc", external_subject="oidc:st-sue-sub",
+                    password_hash=None)
+        key, _ = _enrol(uid)
+        c, _ = _sso(monkeypatch, "st-sue", amr=["pwd"])
+        r = _round_trip(c, f"/oidc/login?next={JOIN}")
+    else:
+        key, _ = _enrol(_user("st-ana"))
+        c = _browser()
+        r = _password(c, "st-ana", nxt=JOIN)
+    assert r.headers["location"] == "/second-step?next=%2Ftrips%2Fjoin"
+    assert _keeps(c.get(r.headers["location"])) and _cant_join(c)
+    wrong = c.post("/second-step", data={"code": "nope", "next": JOIN})
+    assert wrong.status_code == 401 and _keeps(wrong)
+    r = c.post("/second-step", data={"code": _code(key), "next": JOIN})
+    assert r.headers["location"] == JOIN
+    assert 'id="invitation"' in c.get(JOIN).text
+
+
+def test_an_invitation_survives_the_first_set_up(monkeypatch, mail):
+    monkeypatch.setattr(settings, "links_join", True)
+    _user("st-ana")
+    _require()
+    c = _browser()
+    r = _password(c, "st-ana", nxt=JOIN)
+    assert _keeps(c.get(r.headers["location"])) and _cant_join(c)
+    r = c.post("/second-step/link", data={"link": _link_in(mail)})
+    assert r.headers["location"] == "/second-step/setup?next=%2Ftrips%2Fjoin"
+    page = c.post("/second-step/setup/key", data={"next": JOIN})
+    assert _keeps(page) and _cant_join(c)
+    done = c.post("/second-step/setup", data={"code": _code(_shown_key(page.text)), "next": JOIN})
+    assert f'href="{JOIN}"' in done.text and 'id="invitation"' in c.get(JOIN).text
+
+
 # --------------------------------------------------------------------------- a correct password opens nothing
 @pytest.mark.parametrize("own", [False, True], ids=["required", "own second step"])
 def test_a_correct_password_alone_opens_nothing(own, mail):

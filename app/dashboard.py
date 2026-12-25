@@ -250,6 +250,7 @@ def _capture_activity(session: Session, today: str, user=None) -> dict:
 def dashboard(request: Request, session: Session = Depends(get_session)):
     from app import access_review, clock, demo, households
     from app.trips import nextup
+    from app import linked_trips
     from app.trips.routes import preference_questions, share_requests
     user = scope.user_of(request)
     # Everything here runs on the viewer's own clock (YONDER-219, D-187).
@@ -265,6 +266,7 @@ def dashboard(request: Request, session: Session = Depends(get_session)):
         "access_due": access_review.due(session, user, passed=user is not None
                                            and user.passed_second_step),        # SPEC-17 §3.2 (D-287)
         "share_requests": share_requests(session, user),       # D-285
+        "linked_notices": linked_trips.notices(session, user),  # SPEC-14 §6.3
         "preference_questions": preference_questions(session, user, trips),    # D-289
         "household_invites": ([] if scope.household_of(session, user) is not None
                               else households.incoming(session, user)),    # SPEC-16 §6

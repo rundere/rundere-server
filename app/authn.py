@@ -803,7 +803,8 @@ class NotLinkable(ValueError):
 class InHousehold(NotLinkable):
     """A person without a login in a household: only its managers link an account
     to them (SPEC-16 §6). Says what it says of a traveller who isn't there, because
-    who is in a household isn't an admin's to know."""
+    who is in a household isn't an admin's to know. The same for a name that came
+    with somebody's linked trip (SPEC-14 §6.1), which nobody can link."""
     def __init__(self):
         super().__init__("That traveller can't be linked here.")
 
@@ -834,8 +835,9 @@ def _claim_traveller(session, traveler_id: int, user_id: str | None = None,
     if not session.query(TravelerIdentity).filter(TravelerIdentity.id == traveler_id).update(
             {"kind": TravelerIdentity.kind}, synchronize_session=False):
         raise TravellerTaken("That traveller no longer exists.")
-    if session.query(TravelerIdentity.household_id).filter(
-            TravelerIdentity.id == traveler_id).scalar() != household_id:
+    home, link = session.query(TravelerIdentity.household_id, TravelerIdentity.link_id).filter(
+        TravelerIdentity.id == traveler_id).one()
+    if home != household_id or link is not None:       # or a linked trip's (SPEC-14 §6.1)
         raise InHousehold
     q = session.query(User.username).filter(User.traveler_id == traveler_id)
     if user_id is not None:
@@ -890,8 +892,9 @@ def resolve_traveler(session, *, traveler_id: str | int | None,
     InHousehold, and their name counts as free, whoever types it."""
     if new_name and new_name.strip():
         name = new_name.strip()
+        from app import scope
         same = session.query(TravelerIdentity).filter(
-            func.lower(TravelerIdentity.display_name) == name.lower(),
+            scope.own_people(), func.lower(TravelerIdentity.display_name) == name.lower(),
             TravelerIdentity.household_id.is_(None))
         existing = same.order_by(TravelerIdentity.id).first()
         if existing is not None:
@@ -908,7 +911,8 @@ def resolve_traveler(session, *, traveler_id: str | int | None,
     if traveler_id in (None, "", "none"):
         return None
     picked = session.get(TravelerIdentity, int(traveler_id))
-    if picked is None or picked.household_id is not None:      # one answer for both
+    # One answer for all three. link_id: a name on somebody's linked trip (SPEC-14 §6.1).
+    if picked is None or picked.household_id is not None or picked.link_id is not None:
         raise InHousehold
     if picked is not None and picked.generic:
         raise PlaceholderGuest(picked.display_name)

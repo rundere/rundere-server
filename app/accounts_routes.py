@@ -62,7 +62,7 @@ def _travelers(session: Session) -> list[TravelerIdentity]:
     not real people) are excluded from selection until promoted on Manage
     travellers (D-249)."""
     return (session.query(TravelerIdentity)
-            .filter(TravelerIdentity.generic.is_(False),
+            .filter(TravelerIdentity.generic.is_(False), scope.own_people(),
                     TravelerIdentity.household_id.is_(None))     # its managers' (SPEC-16 §6)
             .order_by(TravelerIdentity.display_name).all())
 
@@ -80,6 +80,7 @@ def _named_traveler(session: Session, name: str,
     if not name:
         return None
     same = session.query(TravelerIdentity).filter(
+        scope.own_people(),
         func.lower(TravelerIdentity.display_name) == name.lower()).order_by(TravelerIdentity.id)
     home = scope.household_of(session, user)
     ours = same.filter(TravelerIdentity.household_id == home.household_id).first() if home else None
@@ -495,7 +496,7 @@ def _sign_in_log(session: Session, user: User) -> list[dict]:
 
 
 def _account_ctx(session: Session, user: User, **extra) -> dict:
-    from app import demo, oauth, scope, second_step, support, themes
+    from app import demo, oauth, second_step, support, themes
     return {"u": user,
             # SPEC-17: is my own second step on, and may this page offer it?
             "own_step": second_step.enrolled(session, user),
@@ -859,7 +860,9 @@ def _asked_admins(session: Session, user: User) -> TravelerIdentity | None:
     if user.requested_traveler_id is None or user.requested_household_id is not None:
         return None
     traveller = session.get(TravelerIdentity, user.requested_traveler_id)
-    return traveller if traveller is not None and traveller.household_id is None else None
+    # Nor a name on a linked trip: SQLite gives a deleted traveller's id out again.
+    return traveller if (traveller is not None and traveller.household_id is None
+                         and traveller.link_id is None) else None
 
 
 def _answered(user: User) -> None:
@@ -884,12 +887,12 @@ def users_page(request: Request, msg: str = "", err: str = "", link: str = "",
     asked = {u.requested_traveler_id for u in users if u.requested_traveler_id is not None
              and u.requested_household_id is None}
     amap = ({t.id: t for t in session.query(TravelerIdentity)
-             .filter(TravelerIdentity.id.in_(asked),
+             .filter(TravelerIdentity.id.in_(asked), scope.own_people(),
                      TravelerIdentity.household_id.is_(None)).all()} if asked else {})
     requests = {u.id: amap[u.requested_traveler_id] for u in users
                 if u.requested_traveler_id in amap and u.traveler_id is None
                 and u.requested_household_id is None}
-    from app import scope, second_step, secretbox
+    from app import second_step, secretbox
     from app.models import UserMfa
     steps = {i for (i,) in session.query(UserMfa.user_id)
              .filter(UserMfa.confirmed_at.isnot(None)).all()}

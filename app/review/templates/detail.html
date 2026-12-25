@@ -53,6 +53,9 @@
     {% else %}
     <p class="hint">No trips yet. <a href="/trips" target="_blank" rel="noopener">Create one</a>, then reopen this item.</p>
     {% endif %}
+    {% for name in trip_yonder.elsewhere %}
+    <p class="hint" style="overflow-wrap:anywhere"><b>{{ name }}</b> covers these dates but is on another server, so nothing can be filed to it here.</p>
+    {% endfor %}
   </form>
   {% endif %}
 

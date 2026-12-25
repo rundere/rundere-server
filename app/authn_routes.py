@@ -173,7 +173,10 @@ def login_form(request: Request, next: str = "/", error: str | None = None,
     forced = oidc.forced_on(request)
     # SSO-only host (YONDER-164): straight to the IdP. After a failed attempt
     # (error set) show the page instead, with just a retry, so it can't loop.
-    if forced and not error:
+    # Not on the way to joining a trip: the invitation is after the "#", which a browser
+    # carries through every redirect to the identity provider. The page keeps it in this tab
+    # (static/login_keep.js) and the button starts a clean address (SPEC-14 §3).
+    if forced and not error and _safe_next(next) != "/trips/join":
         return RedirectResponse(f"/oidc/login?next={quote(_safe_next(next), safe='')}",
                                 status_code=303)
     return templates.TemplateResponse(request, "login.html",

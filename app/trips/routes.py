@@ -242,6 +242,8 @@ def _list_context(session: Session, q: str, status: str, user=None,
                         for t in trips if t.id in acts_by_trip}
 
     pack = packing_progress(session, [t.id for t in trips], user)
+    from app import link_client, linked_trips
+    links = linked_trips.for_trips(session, trips)           # SPEC-14 §6.2
 
     def disp(t):
         d = _trip_display(t, acts_by_trip.get(t.id, ()), today, pack.get(t.id),
@@ -249,6 +251,9 @@ def _list_context(session: Session, q: str, status: str, user=None,
         # The card's pencil only where the edit would be accepted: not a
         # view-only share (D-122), not a demo server (D-198, YONDER-261).
         d["can_edit"] = scope.can_edit_trip(session, user, t, loaded)
+        link = links.get(t.id)
+        d["hosted_on"] = link_client.host_name(link.host_url) if link is not None else None
+        d["not_updating"] = link is not None and link.state != linked_trips.OK
         d["by_support"] = support and scope._trip_by_support(session, user, t, loaded)
         return d
 
@@ -425,8 +430,9 @@ def link_context(session: Session, trip: Trip, user) -> dict | None:
 def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
     """Phase 2 (D-121/D-122): the "Sharing" panel data. None when auth is off.
     Two tiers: travellers-on-the-trip who are users get FULL access implicitly;
-    explicit shares are VIEW-ONLY for non-travellers. Owner/admin manage shares."""
-    if user is None:
+    explicit shares are VIEW-ONLY for non-travellers. Owner/admin manage shares.
+    None too for a linked trip: its owner is on another server (SPEC-14 §6.2)."""
+    if user is None or scope.is_linked(trip):
         return {"sharing": None}
     from app import demo, trip_sharing
     from app.models import TripMember, TripTraveler, User
@@ -511,7 +517,10 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
     # controls, packing or travellers' profile details. The server still refuses
     # its writes (scope.trip_or_none); this only stops offering them.
     my_role = scope.trip_role(session, user, trip) or "viewer"
+    from app import linked_trips
     return {
+        # The copy of a trip on another server (SPEC-14 §6), or None.
+        "linked": linked_trips.view(session, trip),
         "my_role": my_role,
         "view_only": my_role == "viewer",
         # No edit controls: a viewer, or anyone on a demo server (D-198), where
@@ -855,6 +864,22 @@ def _photon():
     return PhotonGeocoder(settings.photon_url)
 
 
+class _NoGeocoder:
+    """Looks nothing up: airports still come from Run·dere's own table."""
+
+    def geocode_place(self, place):
+        return None
+
+    def geocode_freeform(self, text):
+        return None
+
+
+def geocoder_for(trip: Trip):
+    """What places this trip's text. Never a geocoder for a linked trip: another
+    server's words are sent nowhere (SPEC-14 §7)."""
+    return _NoGeocoder() if scope.is_linked(trip) else _photon()
+
+
 def _airport_resolver():
     """A `(code) -> Airport | None` lookup for location derivation
     (discover/places.py): Run·dere's own airport table (D-147), which needs no
@@ -949,10 +974,13 @@ def decline_share_request(request_id: str, request: Request,
 @router.get("/", response_class=HTMLResponse)
 def index(request: Request, q: str = "", status: str = "upcoming", support: bool = False,
           session: Session = Depends(get_session)):
+    from app import linked_trips
     ctx = {"request": request,
            # D-276: accounts only, like every page that takes in a file of data.
            "can_import": getattr(scope.user_of(request), "id", None) is not None,
            "share_requests": share_requests(session, scope.user_of(request)),
+           "linked_notices": linked_trips.notices(session, scope.user_of(request)),
+           "can_join": linked_trips.joining(),
            **_list_context(session, q, status, scope.user_of(request), support)}
     return templates.TemplateResponse(request, "list.html", ctx)
 
@@ -1186,7 +1214,7 @@ def discovery_places(session: Session, trip: Trip, uid: str | None) -> dict:
     # D-252: Discover researches the plan, not what's only proposed.
     acts = proposals.counting(trip_activities(session, trip.id))
     result = derive_locations(acts, resolve_airport=_airport_resolver(),
-                              geocoder=_photon())
+                              geocoder=geocoder_for(trip))
     profiles = load_homes_for_user(session, uid)
     hc = home_country_set(result.places, profiles, trip.start_date)
     excluded = _excluded_keys(session, trip.id, uid)
@@ -2737,7 +2765,8 @@ def _rename_traveler(session: Session, trav: TravelerIdentity, name: str) -> str
         trav.display_name = name
         return ""
     taken = (session.query(TravelerIdentity)
-             .filter(func.lower(TravelerIdentity.display_name) == name.lower(),
+             .filter(scope.own_people(),
+                     func.lower(TravelerIdentity.display_name) == name.lower(),
                      TravelerIdentity.household_id.is_(None),     # nobody learns of those
                      TravelerIdentity.id != trav.id).first())
     if taken is not None:
@@ -4375,6 +4404,8 @@ def undo_lock(trip_id: str, request: Request, undo: str = Form(""),
     nothing proposed since — so a late Undo can't overwrite someone's newer
     change. Only items on this trip; the times are checked like any other."""
     import json
+
+    from app.models import User
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
         raise HTTPException(404, "trip not found")
@@ -4406,8 +4437,11 @@ def undo_lock(trip_id: str, request: Request, undo: str = Form(""),
         a.values = v
         a.starts_at = r.get("starts_at") or ""
         a.proposed_start, a.proposed_end = r.get("proposed_start"), r.get("proposed_end") or None
+        # Who proposed it comes from the page, so only someone the trip is open to.
         by = r.get("proposed_by")
-        a.proposed_by = by if isinstance(by, int) else None
+        proposer = session.get(User, by) if isinstance(by, str) else None
+        a.proposed_by = by if (proposer is not None
+                               and scope.trip_role(session, proposer, trip)) else None
         try:
             a.proposed_at = datetime.fromisoformat(r["proposed_at"]) if r.get("proposed_at") else None
         except ValueError:

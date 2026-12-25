@@ -198,9 +198,15 @@ What was given away with only a password doesn't outlive the person's second ste
   steps down, closes it, names a manager, brings a person in or takes one out, or approves a login.
   The managers are mailed about new managers and logins. No names, not to an address in doubt, at
   most 20 a day.
+- **Trips joined on other servers** (SPEC-14 §6, `linked_trips`) are left as they are by a first
+  second step. The credential reads the host's trip into this account, is never shown, and opens
+  nothing here. The host got the person's name as a traveller when the trip was joined, and ending
+  it later doesn't take that back. What somebody with the password joined is among the person's
+  trips, where **Leave** ends it. What they left takes a new invitation.
 - **A connection taken away** ends a batch that is running: each write checks first.
 - **Not on the page,** because it can only add, or lets nobody read anything of theirs: capture
-  keys and the forwarding address (they add to the Inbox), trips others own that they are on, and
+  keys and the forwarding address (they add to the Inbox), trips others own that they are on, trips
+  joined on other servers (below), and
   their yes to having their preferences count, combined, on one. Server-wide settings are the
   admins': SPEC-17 §3.1 is about those accounts.
 
@@ -341,7 +347,7 @@ An admin who creates an account types its first password, and so could sign in a
 | SSO, proxy header | §5 |
 | Personal API token | Made only from a session that passed. Older ones revoked, §3 |
 | Capture key and signed capture | Not a sign-in: adds to an inbox and reads nothing back. The build proves this |
-| Linked trips (SPEC-14) | Not a sign-in: the invitation's code and the credential it is traded for open one trip's copy, on `/link/v1/` only. Inviting someone, and accepting an invitation, need a session that passed |
+| Linked trips (SPEC-14) | Not a sign-in: the invitation's code and the credential it is traded for open one trip's copy, on `/link/v1/` only. Inviting someone, and accepting an invitation, need a session that passed. An invitation opened while signed out waits in that browser tab, through the second step and its first set-up, and nothing else after a `#` does. A setup link opened from an email in another tab finds none there: the first tab still has it |
 | Demo server | Off: it holds nothing real and changes nothing (D-198) |
 
 `/api/v1/auth/methods` adds `mfa_required`, so apps can say why. An account with its own

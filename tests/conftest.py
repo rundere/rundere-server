@@ -23,6 +23,8 @@ os.environ.setdefault("TX_AUTH_REQUIRED", "false")
 os.environ.setdefault("TX_OSRM_URL", "")
 # No live exchange rates (app/rates.py, D-195); tests stub rates.fetch.
 os.environ.setdefault("TX_FRANKFURTER_URL", "")
+# …nor place search: the default is a name that a real network may take seconds to refuse.
+os.environ.setdefault("TX_PHOTON_URL", "http://127.0.0.1:9")
 # …nor live map tiles (app/trips/maps.py draws a schematic background instead).
 os.environ.setdefault("TX_MAP_TILE_URL", "")
 

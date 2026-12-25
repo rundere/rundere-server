@@ -463,11 +463,20 @@ def trip_places(session, trip_id: str, *, exclude_id: str | None = None) -> dict
     return known
 
 
+def _own_activities(session):
+    """The items this server may look places up for. Not a linked trip's: another
+    server wrote them, and a link or an address in one would be fetched or sent to
+    the geocoder on its word (SPEC-14 §7). They keep the pins the host sent."""
+    from app import scope
+    from app.models import Trip, TripActivity
+    return session.query(TripActivity).filter(TripActivity.trip_id.notin_(
+        session.query(Trip.id).filter(~scope.not_linked())))
+
+
 def needs_locating(session) -> int:
     """How many activities backfill() would look up: a type with something to
     locate whose stored geo doesn't stand. Reads only; no lookups."""
-    from app.models import TripActivity
-    return sum(1 for a in session.query(TripActivity).all()
+    return sum(1 for a in _own_activities(session).all()
                if a.type in _POINTS
                and not _reusable(a.geo, fingerprint(a.type, a.values or {})))
 
@@ -480,7 +489,7 @@ def backfill(session, *, trip_id: str | None = None, redo: bool = False,
     against the places the trip now has. Commits per trip; returns counts and
     reports each activity that isn't fully located."""
     from app.models import TripActivity
-    q = session.query(TripActivity)
+    q = _own_activities(session)
     if trip_id:
         q = q.filter(TripActivity.trip_id == trip_id)
     base = Locator.default()

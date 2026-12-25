@@ -32,11 +32,12 @@ MANAGERS_CAN = ("can invite and remove people, approve logins, open and change t
 
 def _trips(session, user) -> dict[str, Trip]:
     # Their own, and for an admin those nobody owns, which admins answer for.
-    # Never one seen through support access: narrower than `scope.trip_filter`.
+    # Never one seen through support access: narrower than `scope.trip_filter`. Nor
+    # one joined on another server, which is its host's to share (SPEC-14).
     whose = Trip.owner_id == user.id
     if scope.is_admin(user):
         whose = or_(whose, Trip.owner_id.is_(None))
-    return {t.id: t for t in session.query(Trip).filter(whose)}
+    return {t.id: t for t in session.query(Trip).filter(whose, scope.not_linked())}
 
 
 def items(session, user) -> list[dict]:

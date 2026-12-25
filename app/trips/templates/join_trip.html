@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Join a trip{% endblock %}
+{# SPEC-14 §3: an invitation is a secret until it is used. It is in forms here, never in
+   an address. #}
+{% block content %}
+<a class="bp-back" href="/trips">← All trips</a>
+{% if found %}
+<section class="card blueprint bp-trip-header">
+  <h1 class="bp-h1 yn-any-text">{{ found.trip_name }}</h1>
+  {% if dates %}<div class="bp-daterange">{{ dates }}</div>{% endif %}
+  <p class="yn-any-text">{{ found.invited_by or "Someone" }} invites you to this trip, which is on
+    <strong>{{ host }}</strong>.</p>
+  <h2 class="bp-group-label">If you join</h2>
+  <ul class="yn-link-gets">
+    <li>A copy is added to your trips and kept up to date: the dates, who is on it and the
+      timeline{% if found.details %}, with notes and booking references{% endif %}</li>
+    <li>Only you see it here, and you can't change it</li>
+    <li>Whoever invited you sees {% if name %}the name “{{ name }}”{% else %}that you joined{% endif %}{% if server %} and this server's address, {{ server }}{% endif %}</li>
+    <li>You can leave whenever you want</li>
+  </ul>
+  <p class="bp-trip-notes">Join only if you know who sent you this and trust {{ host }}.</p>
+  <form class="yn-link-form-row" method="post" action="/trips/join" data-once>
+    <input type="hidden" name="invitation" value="{{ invitation }}">
+    <button class="btn btn-primary" type="submit">Join this trip</button>
+    <a class="btn btn-ghost" href="/trips">Not now</a>
+  </form>
+</section>
+{% else %}
+<section class="card blueprint bp-trip-header">
+  <h1 class="bp-h1">Join a trip</h1>
+  <p class="bp-trip-notes">Someone on another Run·dere server can invite you to follow one of their trips.
+    Paste the link they sent you.</p>
+  {% if error %}<div class="bp-error" role="alert">{{ error }}</div>{% endif %}
+  <form class="yn-join-form" method="post" action="/trips/join/preview" data-once>
+    <label for="invitation">Invitation link</label>
+    <input class="input" id="invitation" name="invitation" required maxlength="600" autocomplete="off"
+           autocapitalize="none" spellcheck="false" inputmode="url"
+           placeholder="https://rundere.example.com/join#…">
+    <p class="bp-trip-notes" id="invitation-host" role="status" hidden></p>
+    <button class="btn btn-primary" type="submit">Look at the invitation</button>
+  </form>
+</section>
+{% endif %}
+<script src="{{ asset('/trips/static/join_trip.js') }}" defer></script>
+{% endblock %}

@@ -64,12 +64,12 @@ if DEPS:
                 assert e.parent.split(".")[0] in ownership.REGISTRY, e.table
 
     def test_credentials_and_sign_in_data_are_never_exported():
-        """The ten tables SPEC-13 §1.2 marks "Never" (D-151), and the links to
+        """The tables SPEC-13 §1.2 marks "Never" (D-151), and the links to
         other servers (§1.5)."""
         assert set(ownership.never_exported()) == {
             "refresh_tokens", "password_reset_tokens", "oauth_codes", "oauth_grants",
             "personal_api_tokens", "api_keys", "user_integrations", "inbox_addresses",
-            "user_mfa", "mfa_recovery_codes", "trip_links"}
+            "user_mfa", "mfa_recovery_codes", "trip_links", "linked_trips"}
 
     def test_the_archive_reads_nothing_from_a_never_table():
         """The exporter's imports are its reach: none of the "never" models."""

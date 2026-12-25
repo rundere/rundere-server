@@ -1301,6 +1301,28 @@ def test_support_access_opens_nothing_of_the_household(w):
     assert w.client.get(f"/api/v1/trips/{theirs}", headers=ada).status_code == 404
 
 
+def test_a_trip_joined_elsewhere_neither_waits_nor_agrees(w):
+    """SPEC-14 §6.1: its host put them on it, and only its joiner sees it here."""
+    mia = person(w)
+    theirs, joined = trip(w, "cam", mia), trip(w, "cam", mia, name="Joined")
+    with SessionLocal() as s:
+        s.get(m.Trip, joined).source = "linked"
+        s.commit()
+    child_login(w, mia, who="sam")
+    with SessionLocal() as s:
+        waits = {t.trip_id: t.awaiting_owner
+                 for t in s.query(m.TripTraveler).filter_by(traveler_id=mia)}
+        assert waits == {theirs: True, joined: False}
+        # Somebody else's trip where Cam sees them still waiting, and the joined one
+        # that doesn't: Cam hasn't agreed to anything.
+        s.get(m.Trip, theirs).owner_id = w.ids["ada"]
+        s.add(m.TripMember(trip_id=theirs, user_id=w.ids["cam"]))
+        s.flush()
+        assert who_svc.waits_for(s, w.ids["cam"], [mia]) == {mia}
+        s.rollback()
+    assert not sees(w, "sam", joined) and not sees(w, "sam", theirs)
+
+
 def test_going_back_doesnt_open_the_trips_that_wait(tmp_path):
     """5.2 knows no waiting: on that version every row on a roster opens the trip."""
     url = f"sqlite:///{tmp_path / 'down.db'}"

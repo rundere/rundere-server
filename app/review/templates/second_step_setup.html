@@ -6,6 +6,7 @@
   <p class="sub">Signed in as <b>{{ u.username }}</b>, almost. This server needs a second step
     as well as your {{ "password" if u.auth_source == "local" else "sign-in provider" }}: a code from an authenticator app on your phone.</p>
   {% if error %}<div class="err">{{ error }}</div>{% endif %}
+  <input type="hidden" name="next" value="{{ next }}">{# for login_keep.js, in every state below #}
   {% if key_problem %}
   <div class="err">This server can't store a second step yet. Ask whoever runs it: its encryption
     key (<code>TX_SECRETS_KEYS</code>) isn't set up.</div>
@@ -47,4 +48,5 @@
     </form>
   {% endif %}
 </div>
+<script src="{{ asset('/review/static/login_keep.js') }}" defer></script>
 {% endblock %}
