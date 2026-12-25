@@ -318,8 +318,8 @@ def _not_answered(link_id: str, token: str, host: str, ex: HostError) -> NotSave
     if ex.code in (link_client.CROWDED, link_client.BUSY):
         _let_go(link_id, token)
         return NotSaved(BUSY, host, _WAIT if ex.code == link_client.CROWDED else None)
-    if ex.code in (link_client.FAILED, link_client.BAD_ANSWER, link_client.TOO_LARGE,
-                   link_client.NEWER):
+    if ex.code in (link_client.FAILED, link_client.LATER, link_client.BAD_ANSWER,
+                   link_client.TOO_LARGE, link_client.NEWER):
         _let_go(link_id, token)          # it is there; whether it saved anything isn't known
         return NotSaved(UNSURE, host, f"{host} had a problem, so your change may not have been "
                                       "saved.")

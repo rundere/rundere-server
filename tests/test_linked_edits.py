@@ -196,7 +196,7 @@ def test_only_what_changed_is_sent_and_a_time_the_form_cannot_show_stays(me, hos
     assert not {"notes", "stray"} & host.sent[-1]["item"]["values"].keys()
 
 
-@pytest.mark.parametrize("why", ["down", "slow", "broken", "lost"])
+@pytest.mark.parametrize("why", ["down", "slow", "broken", "later", "lost"])
 def test_when_the_host_does_not_answer_what_was_typed_stays(me, host, monkeypatch, why):   # noqa: F811
     trip_id = _join(me, host)
     before = _copy(trip_id)
@@ -215,6 +215,8 @@ def test_when_the_host_does_not_answer_what_was_typed_stays(me, host, monkeypatc
         host.answers[EDITS] = lambda h: time.sleep(3)
     elif why == "broken":
         host.answers[EDITS] = 500
+    elif why == "later":                                  # it said when to come back
+        host.answers[EDITS] = lambda h: h.say(503, Retry_After="5")
     else:
         host.answers[EDITS] = lost
     r = me.post(f"/trips/{trip_id}/activity", **TYPED, **form)
