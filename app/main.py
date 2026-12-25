@@ -233,6 +233,7 @@ async def auth_gate(request, call_next):
 # request with no Origin (scripts, the iOS app, add-ons) or with its own
 # Authorization header carries no ambient credential to abuse, and the machine
 # endpoints (/ingest, /mcp, /oauth/token, …) authenticate every call themselves.
+# The API takes the session cookie as well as a token, so it is guarded like a page.
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -243,7 +244,7 @@ def _foreign_origin(request) -> bool:
     if request.method not in _UNSAFE_METHODS:
         return False
     path = request.url.path
-    if path.startswith("/ingest") or is_machine_path(path):
+    if path.startswith("/ingest") or (is_machine_path(path) and not path.startswith("/api/")):
         return False
     if request.headers.get("authorization"):
         return False
