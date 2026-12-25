@@ -313,9 +313,11 @@ a link credential works nowhere else.
     here, because a limit by address would lock out guests who share it. Against a flood,
     limit requests and connections to `/link/` in the proxy, well above what guests need.
 - **Changes** are counted apart from a link's other requests: 240 an hour, and in the
-  database 1,000 a day. One link adds at most 500 items a year, and none to a trip that has
-  1,500. A change may not take the trip over 4 MB, unless it was and the change makes it
-  smaller. One request is at most 256 KB.
+  database 1,000 a day for one traveller on one trip, whichever link they came by, so that
+  leaving and being invited again starts no new count. They add at most 500 items a year, and
+  none to a trip that has 1,500. A change may not take the trip over 4 MB or 4,000 names
+  (§4), unless it was and the change makes it smaller: the rest is for the people on the
+  host, because over §4's own limits every link of the trip stops. One request is at most 256 KB.
   A link has two changes in hand at most, in each process: a third gets its `429` at once,
   because each one that waits for the trip holds a database connection.
 - `join` refuses a credential that is the code: others have seen the code.
@@ -523,7 +525,8 @@ notes, sharing and the roster. They stay with people on the host.
 **The request** is `schemas/link/v1/edit.schema.json`: one action on one item.
 
 - **It says only what changes.** What the host kept back, cut short or holds in a field this
-  protocol doesn't know is never overwritten by a copy that lacks it.
+  protocol doesn't know is never overwritten by a copy that lacks it. Another type drops the
+  fields of the old one that were sent and that the new one doesn't have, and no others.
 - **It names the version it changes.** A version is a digest of the item as it is sent to that
   link, so a change the guest can't see doesn't get in the way. If it isn't the current one
   the host changes nothing and answers `409` with the trip. The host compares and writes under
@@ -535,7 +538,8 @@ notes, sharing and the roster. They stay with people on the host.
   who did it as the link's traveller. That gives them no account and makes nobody count in
   the trip's preferences (D-289).
 - **A place** is looked up on the guest's server, from what was typed there and never from
-  the host's text (D-293). The host keeps the position, marked as found by a guest. One
+  the host's text (D-293). A link counts only in a field the person changed: clearing the
+  Map link doesn't make one of the host's in Source theirs. The host keeps the position, marked as found by a guest. One
   found by opening a link goes only to the people who are sent the link. A place that isn't
   found stays without a pin until somebody on the host saves the item.
 

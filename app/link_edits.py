@@ -47,8 +47,9 @@ log = logging.getLogger("rundere.links")
 MAX_BODY = 256 * 1024                    # two long texts, in any script
 MAX_ITEMS = 1500                         # of trip_links.MAX_ITEMS: the owner needs the rest
 MAX_BYTES = 4 * 1024 * 1024              # likewise of link_payload.MAX_BYTES
-MAX_ADDED = 500                          # items one link can add, in a year
-MAX_A_DAY = 1000                         # changes one link can make
+MAX_TAGS = 4000                          # and of trip_links.MAX_TAGS, or their links would stop
+MAX_ADDED = 500                          # items one traveller can add to a trip, in a year
+MAX_A_DAY = 1000                         # changes they can make to it
 GUEST = "guest"                          # a pin's `source`: found there, from the item's text
 _JSON = archive_read.Limits(max_json=MAX_BODY, max_values=2000)
 _SCHEMA = Path(__file__).resolve().parent.parent / "schemas" / "link" / "v1" / "edit.schema.json"
@@ -119,12 +120,17 @@ def _now() -> datetime:
 
 
 # --------------------------------------------------------------------------- what may come in
+def _fields(kind: str) -> set[str]:
+    fields = FIELDS.get(kind)
+    return set(fields.always + fields.booking + fields.notes) if fields else set()
+
+
 def _values(kind: str, sent: dict) -> dict:
     """{field: its text, or None to clear it}. Refused rather than mended: the person is
     there to be told, and a value left out quietly would look saved."""
-    fields, out = FIELDS[kind], {}
+    fields, out = _fields(kind), {}
     for key, value in sent.items():
-        if key not in fields.always + fields.booking + fields.notes:
+        if key not in fields:
             raise Refused(INVALID)
         if value is not None and key in TIMES:
             if not (proposals.is_day(value) or proposals.parse_local(value)) or not year_ok(value):
@@ -217,9 +223,10 @@ def _write(session: Session, link, trip, body: dict, a: TripActivity | None) -> 
     else:
         done, old, old_kind = "changed", dict(a.values or {}), a.type
         if kind != old_kind:
-            fields = FIELDS[kind]
-            keys = fields.always + fields.booking + fields.notes
-            kept = {k: v for k, v in old.items() if k in keys}
+            # Only what they know of the old type goes: a field no other server is told
+            # about isn't theirs to drop.
+            before = _fields(old_kind) - _fields(kind)
+            kept = {k: v for k, v in old.items() if k not in before}
         else:
             kept = old
         values = {k: v for k, v in {**kept, **sent}.items() if v is not None}
@@ -248,7 +255,9 @@ def _write(session: Session, link, trip, body: dict, a: TripActivity | None) -> 
 
 
 def _limits(session: Session, link, trip, action: str) -> None:
-    mine = session.query(TripLinkEdit).filter(TripLinkEdit.link_id == link.id)
+    # By person, not by link: whoever leaves and is invited again goes on where they were.
+    mine = session.query(TripLinkEdit).filter(TripLinkEdit.trip_id == trip.id,
+                                              TripLinkEdit.traveler_id == link.traveler_id)
     if mine.filter(TripLinkEdit.at > _now() - timedelta(days=1)).count() >= MAX_A_DAY:
         raise TooMany
     if action == "add" and (
@@ -256,6 +265,10 @@ def _limits(session: Session, link, trip, action: str) -> None:
             or session.query(TripActivity).filter(
                 TripActivity.trip_id == trip.id).count() >= MAX_ITEMS):
         raise Refused(FULL)
+
+
+def _tags(doc: dict) -> int:
+    return sum(len(i["for"]) for i in doc["timeline"])
 
 
 def _read_as(session: Session, link, trip, server_id: str) -> tuple[dict, bytes, str]:
@@ -300,7 +313,7 @@ def apply(session: Session, link_id: str, body: dict) -> tuple[str, bytes, str]:
             raise Refused(MISSING, data, etag)
         if item["version"] != body["version"]:
             raise Refused(STALE, data, etag)
-    size = len(data)
+    size, tags = len(data), _tags(doc)
     try:
         a, done = _write(session, link, trip, body, a)
     except proposals.NotAllowed:
@@ -316,7 +329,7 @@ def apply(session: Session, link_id: str, body: dict) -> tuple[str, bytes, str]:
         doc, data, etag = _read_as(session, link, trip, server_id)
     except link_payload.TooLarge:
         raise Refused(FULL) from None
-    if len(data) > max(MAX_BYTES, size):
+    if len(data) > max(MAX_BYTES, size) or _tags(doc) > max(MAX_TAGS, tags):
         raise Refused(FULL)
     link_payload.check(doc)
     session.commit()

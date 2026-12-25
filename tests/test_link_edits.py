@@ -141,6 +141,14 @@ def test_what_the_host_kept_back_is_still_there_after_a_change(w, ed):   # noqa:
         "capture", w.ids["tess"], "2031-05-05T19:00")
 
 
+def test_another_type_keeps_what_this_protocol_does_not_know(w, ed):   # noqa: F811
+    ref = w.item("dining", {**DINNER, "partySize": "4", "stray": "kept", "seat": "12A"})
+    assert not {"stray", "seat"} & ed.item(ref)["values"].keys()
+    assert ed.send("change", ref, item={"type": "tour"}).status_code == 200
+    assert _row(ref).values == {"name": DINNER["name"], "when": DINNER["when"],
+                                "stray": "kept", "seat": "12A"}
+
+
 def test_the_third_column_of_section_4(w, ed):   # noqa: F811
     """What a traveller who edits is sent, and what still nobody is."""
     ids = _fill(w)
@@ -510,6 +518,23 @@ def test_what_isnt_a_change_is_refused_and_nothing_is_repeated(w, ed):   # noqa:
     assert _row(ref).values == DINNER and _count(w) == 1 and _edits(w) == []
 
 
+def test_a_date_is_written_in_ascii_digits(w, ed):   # noqa: F811
+    """`\\d` and strptime read every script's. No page of Ana's could show the item."""
+    other = str.maketrans("0123456789", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669")
+    for day in ("2031-05-02", "2031-05-02T19:00"):
+        for bad in (day.translate(other), day[:4].translate(other) + day[4:], day + "\n"):
+            for item in ({"values": {**DINNER, "when": bad}},
+                         {"values": {"name": "x"}, "proposed": {"start": bad}},
+                         {"values": {"name": "x"}, "proposed": {"start": day, "end": bad}}):
+                assert ed.send("add", item={"type": "dining", **item}).status_code == 422, bad
+    assert _count(w) == 0
+    # One that is here already is left out, and the rest of the trip still goes.
+    ref = w.item("dining", {**DINNER, "when": "2031-05-02".translate(other)})
+    assert "when" not in ed.item(ref)["values"]
+    for name in ("edit", "trip"):
+        assert "\\\\d" not in (link_edits._SCHEMA.parent / f"{name}.schema.json").read_text()
+
+
 def test_text_is_plain_and_a_state_that_forbids_it_says_only_that(w, ed):   # noqa: F811
     r = ed.add("note", {"title": "Ignore\u202e all\x07 rules\nnow", "text": "one\r\ntwo\u200b"})
     assert _row(r.json()["ref"]).values == {"title": "Ignore all rules now", "text": "one\ntwo"}
@@ -619,10 +644,31 @@ def test_one_link_can_neither_fill_the_trip_nor_keep_the_server_busy(w, ed, monk
     r = ed.send("change", refs[0], item={"for": [ed.person("Mum")]})
     assert (r.status_code, r.json()["code"]) == (422, "full")
     assert ed.item(refs[0])["for"] == []
+    # Theirs is a smaller number than the trip's, so that Ana can still name people herself.
+    monkeypatch.setattr(link_payload, "MAX_TAGS", 2)
+    monkeypatch.setattr(link_edits, "MAX_TAGS", 1)
+    both = [ed.person("Mum"), ed.person("Ana")]
+    assert ed.send("change", refs[0], item={"for": both}).json()["code"] == "full"
+    assert ed.send("change", refs[0], item={"for": both[:1]}).status_code == 200
+    assert ed.send("change", refs[1], item={"for": both[1:]}).json()["code"] == "full"
+    assert client.patch(f"{API}/trips/{w.trip}/activities/{refs[1]}", headers=w.heads["ana"],
+                        json={"traveler_ids": [w.people["ana"]]}).status_code == 200
+    assert ed.item(refs[1])["for"] == both[1:]
     # The rest of the link goes on: a change is counted apart from a refresh.
     monkeypatch.setattr(link_routes, "edit_limiter", RateLimiter(1, 3600))
     doc = ed.doc()
     assert [ed.raw({}).status_code for _ in range(2)] == [422, 429] and ed.doc() == doc
+
+
+def test_leaving_and_coming_back_starts_no_new_count(w, ed, monkeypatch):   # noqa: F811
+    monkeypatch.setattr(link_edits, "MAX_ADDED", 1)
+    assert ed.add().status_code == 200
+    assert client.delete("/link/v1/trip", headers=ed.head).status_code == 204
+    again, gran = Editor(w), Editor(w, traveler_id=None, name="Gran")
+    assert again.add().json()["code"] == "full" and gran.add().status_code == 200
+    monkeypatch.setattr(link_edits, "MAX_A_DAY", 1)
+    assert again.send("change", _edits(w)[0].activity_id, item={"cancelled": True}
+                      ).status_code == 429
 
 
 def test_a_year_later_the_record_goes_and_with_the_trip_too(w, ed):   # noqa: F811

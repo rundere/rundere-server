@@ -672,7 +672,7 @@ def introduces(session: Session, user) -> tuple[str | None, str | None]:
     me = session.get(TravelerIdentity, user.traveler_id) if user.traveler_id else None
     own = _own_address()
     return (me.display_name if me is not None else None,
-            own if own and link_client.re.fullmatch(r"[a-z0-9.-]+(:\d{1,5})?", own) else None)
+            own if own and link_client.re.fullmatch(r"[a-z0-9.-]+(:[0-9]{1,5})?", own) else None)
 
 
 def _start(session: Session, user_id: str, host_url: str, code: str) -> tuple[str, bool]:

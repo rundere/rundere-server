@@ -446,6 +446,23 @@ def test_only_what_was_typed_is_looked_up(me, host, monkeypatch):   # noqa: F811
         {"role": "place", "label": "5 My Street", "lat": 1.5, "lon": 2.5, "source": "text"}]
 
 
+@pytest.mark.parametrize("typed", [{"mapLink": ""}, {"mapLink": "", "address": "5 My Street"},
+                                   {"mapLink": "https://maps.app.goo.gl/theirs2"},
+                                   {"activity_kind": "tour", "mapLink": ""}])
+def test_a_link_left_over_from_the_host_is_not_a_pasted_one(me, host, monkeypatch, typed):   # noqa: F811
+    """D-293: clearing the Map field leaves the host's Source, and nobody here pasted that."""
+    from app.trips import enrich, geo
+    theirs = {"mapLink": "https://maps.app.goo.gl/theirs",
+              "sourceLink": "https://maps.app.goo.gl/theirs2"}
+    host.edit(**theirs)
+    path, asked = _path(_join(me, host)), []
+    monkeypatch.setattr(geo, "locate_activity", lambda k, values, **kw: asked.append(values))
+    monkeypatch.setattr(enrich, "enrich_activity_values",
+                        lambda k, v: pytest.fail("the host's link was opened"))
+    me.post(path, **{**TYPED, **theirs, **typed}, **_form(me, f"{path}/edit"))
+    assert host.sent and not any("goo.gl" in str(v) for v in asked)
+
+
 # ------------------------------------------------------------------ what a host may send
 def test_hostile_editing_fields(me, host):   # noqa: F811
     one = host.item()

@@ -50,7 +50,7 @@ BODY_SECONDS = 5                         # for all of it: a trickle holds a requ
 _SERVER_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 # A host name (or address) and a port: nothing a sentence could hide in.
 _SERVER = re.compile(r"(?=.{1,255}\Z)([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])"
-                     r"(:\d{1,5})?")
+                     r"(:[0-9]{1,5})?")
 
 # Codes that can't be used and credentials nobody has, by address.
 bad_code_limiter = RateLimiter(30, 10 * 60)

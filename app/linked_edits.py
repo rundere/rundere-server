@@ -169,16 +169,18 @@ def _lookups(kind: str, sent: dict, old: dict) -> tuple[dict, list[dict]]:
     services this server uses for an item of its own, about nothing but what was typed."""
     from app.trips.enrich import enrich_activity_values
     after = {k: v for k, v in {**old, **sent}.items() if v}
+    # Moved to another field, a text of the host's is still the host's. So is a link that
+    # counts only because the one in front of it was cleared.
+    theirs = set(old.values())
+    mine = {k: v for k, v in sent.items() if v and v not in theirs}
     link = _maps_link(after)
-    pasted = link and link != _maps_link(old)
+    pasted = link and link == _maps_link({k: mine.get(k) for k in ("mapLink", "sourceLink")})
     try:
         if pasted:
             keys = FIELDS[kind].always + FIELDS[kind].notes
             for key, value in enrich_activity_values(kind, after).items():
                 if value and key in keys and not after.get(key):
                     sent = {**sent, key: str(value)[:LINE_MAX]}
-        # Moved to another field, a text of the host's is still the host's.
-        theirs = set(old.values())
         mine = {k: v for k, v in sent.items() if v and v not in theirs}
         geo = geo_svc.locate_activity(kind, mine) if mine else None
     except Exception:                    # noqa: BLE001 - as on any save, a pin can wait
