@@ -22,8 +22,7 @@ This spec has three parts, in the order the work depends on them:
    model (§4).
 
 5.0 ships the export and the format. Import, and an admin export of the whole
-server, are left for 5.x (owner, 2026-11-13). **§7 proposes import and the trip file
-(2026-12-22; agreed by merging, not built).**
+server, are left for 5.x (owner, 2026-11-13). §7 adds import and the trip file, built for 5.3.
 
 ## 1. The table-ownership map
 
@@ -70,7 +69,7 @@ rules.
 | `account_events` | Audit log of actions on an account | `user_id` (who it's about), `actor_id` (who did it) | The person's own log: action, time, and whether they or an admin did it | Kept without the person: `user_id` and `detail` cleared. Where they were the actor, `actor_id` cleared |
 | `ai_calls` | One row per AI call: feature, model, duration, outcome | `user_id` (nullable) | No. It holds no content, and it's gone after 90 days | Kept: `user_id` cleared. The row still ages out at 90 days |
 | `archive_exports` | One row per build of the person's archive (§2.5). The zip is at `<TX_EXPORT_DIR>/<user_id>/<id>.zip` | `user_id`, and the folder | No: bookkeeping for the archive itself | Deleted, with the person's export folder |
-| `origins` | Which row of another server a local row came from (SPEC-14 §6.1) | `user_id` | No: it means nothing on a third server | Deleted |
+| `origins` | Which row of another server a local row came from (SPEC-14 §6.1) | `user_id` | The person's own imports, as `origins` on the rows they made (§2.2). Never a linked copy's | Deleted |
 | `households` | A household: its name (SPEC-16, D-280) | Through `household_members` | The name of the person's own household | Stays for the others. Closed when nobody is left who can manage it (SPEC-16 §6) |
 | `household_members` | Which household an account is in, and its role | `user_id` (primary key) | Their own role, never who else is in it | Deleted. If they were the last manager, the longest-standing member becomes one |
 | `household_invites` | Invitations, waiting up to 7 days | `created_by`, `user_id` (the account it matched) | No | The ones they sent are cancelled and pass to another manager of that household without the text typed, so a "no" still counts, or are deleted when it has none. One sent to them loses its `user_id` but stays until it expires, as `trip_share_requests` do |
@@ -126,10 +125,10 @@ hands on. "With the trip" below means the row follows its trip either way.
 | `roster_waits` | Someone taken off a trip while their new account waited for its owner (SPEC-16 §6), so that adding them again waits too | `owner_id` (the trip's owner), `traveler_id` | No: it says only that someone has an account | Deleted, the owner's and the traveller's. The new owners of the leaver's trips get a copy first |
 | `trip_activities` | Timeline items | Its trip. No author column | Owned: all. Shared: only items logged from the person's own captures | With the trip |
 | `trip_activity_travelers` | Who an item is for | `traveler_id` | As names | With the trip |
-| `trip_expenses` | Expenses and settle-ups | Its trip; `owner_id` is who entered it; `payer_id` is a traveller | Owned: the ones they can see (D-183). Shared: the ones they entered | With the trip. On a surviving trip the row stays and `owner_id` is cleared |
+| `trip_expenses` | Expenses and settle-ups | Its trip; `owner_id` is who entered it; `payer_id` is a traveller | Owned: the ones they can see (D-183), and how many they can't. Shared: the ones they entered | With the trip. On a surviving trip the row stays and `owner_id` is cleared |
 | `trip_expense_shares` | Each traveller's part of an expense | `traveler_id` | With the expense | With the expense |
 | `trip_expense_comments` | Comments on an expense | `author_id` | Their own comments, as the trip file's `my_comments` | Their comments deleted everywhere |
-| `trip_budget_items` | Planned costs | Its trip; `owner_id` is who entered it | Owned: the ones they can see (D-183). Shared: the ones they entered | With the trip. On a surviving trip: deleted when it was planned only for the leaver, otherwise kept with `owner_id` cleared |
+| `trip_budget_items` | Planned costs | Its trip; `owner_id` is who entered it | Owned: the ones they can see (D-183), and how many they can't. Shared: the ones they entered | With the trip. On a surviving trip: deleted when it was planned only for the leaver, otherwise kept with `owner_id` cleared |
 | `trip_budget_travelers` | Who a planned cost is for | `traveler_id` | As names | With the budget item |
 | `trip_rates` | The trip's exchange-rate table | Its trip; `fetched_by` | Owned: the rates. Never who fetched them | With the trip. On a surviving trip `fetched_by` is cleared |
 
@@ -152,7 +151,7 @@ Discover and packing are per person (D-123, migration 0026): each row has a
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
 | `ingest_batches` | A raw capture: the email, page or file reference, or its tombstone (D-196) | `user_id` | No (owner, 2026-11-13: raw captures are short-lived by design) | Deleted outright, tombstones included (§3.5) |
-| `travel_items` | An extracted capture and its review state | `owner_id` | Not in format 1 (§2.6) | Deleted, including ones filed to other people's trips. The timeline items logged from them stay |
+| `travel_items` | An extracted capture and its review state | `owner_id` | Their own that still wait for a decision, in `captures.json`: what was read, never the original (§2.4) | Deleted, including ones filed to other people's trips. The timeline items logged from them stay |
 | `item_keys` | Identity keys of a capture | Its item (database FK) | No | Deleted with the item, by an explicit delete |
 | `commit_attempts` | The verbatim exchange with AirTrail or AdventureLog for a capture | Its item (database FK) | No | Deleted with the item, by an explicit delete |
 | `artifacts` | A content hash, type and size. No owner; no bytes are written | Referenced by batches and items | No | Deleted when no remaining batch or item points at it |
@@ -180,7 +179,7 @@ touched a row.
 | Where | Holds | On deletion |
 |---|---|---|
 | `<TX_DOCUMENTS_DIR>/<user id>/` | The person's files | Folder removed |
-| The export folder (§2.5), `<user id>/` | Their archive, for up to 7 days, and a file they uploaded to import, for up to an hour of use (§7.7) | Folder removed |
+| The export folder (§2.5), `<user id>/` | Their archive, for up to 7 days, a file they uploaded to import, for up to an hour of use, and the summary of their last import, for up to 30 days (§7.7) | Folder removed |
 | The hoster's mailbox, `Rundere/Captured` | Emails the person forwarded | Moved to Trash, found by Message-ID as the retention job does (D-196). Never expunged |
 | The hoster's mailbox, `Rundere/Dropped` | Mail that matched nobody | Left to its 30-day rule |
 | The map tile cache | Public map tiles | Untouched: nothing personal |
@@ -226,9 +225,11 @@ profile/account.json
 profile/traveller.json
 profile/discovery.json
 profile/packing.json
+people.json
 trips/<trip id>.json            one per trip
 places.json
 journal.json
+captures.json
 documents/index.json
 documents/<sha256>.<pdf|ics|eml>
 ```
@@ -255,8 +256,19 @@ documents/<sha256>.<pdf|ics|eml>
   server id, so links inside the archive (a journal entry's `trip_id`, a
   filing's `place_id`) resolve within it. An importer issues new ids and
   rewrites those links.
+- **`origins`** (missing before 5.3) is on every row an import can recognise: the
+  person themself, a trip they own and its items, travellers, people, places, lists, journal
+  entries, captures, files, and packing inventory, templates and bags. It lists where the
+  row was before it was imported here, as `server_id` and `id`, 50 at most, so it can be
+  recognised on a server it left (§7.4). An empty `server_id` is an archive from before 5.3.
+  A person's `id` is a hash of their name. It holds only what this person's own imports
+  recorded. It is empty on a trip shared with them, and a trip file (§7.6) never has it.
 - **Other people are names.** Each trip file has its own `travellers` list of
-  `{ref, name, is_me}`; expenses, shares and "who it's for" point at a `ref`.
+  `{ref, name, is_me, person, on_trip, origins}`; expenses, shares and "who it's for" point at
+  a `ref`. `person` (`p1`, `p2`…) is the same for one person in every file of the
+  archive, `people.json` included, so an import can tell two people with one name
+  apart. It is numbered per archive and says nothing outside it. `on_trip` is false
+  for someone who left the trip but still has a cost on it. Both are missing before 5.3.
   An archive never holds another person's user id, username, email, traveller
   id, nationality or profile. For an owned trip the list is the whole roster.
   For a shared trip it holds only the people the exported rows refer to: the
@@ -275,7 +287,7 @@ documents/<sha256>.<pdf|ics|eml>
   an upgrade step per version (D-275).
 - **The schemas are the contract.** Each JSON file has a JSON Schema in
   `schemas/archive/v1/` (`manifest`, `account`, `traveller`, `people`, `discovery`,
-  `packing`, `trip`, `places`, `journal`, `documents`). They are strict
+  `packing`, `trip`, `places`, `journal`, `captures`, `documents`). They are strict
   (`additionalProperties: false`), so adding a field means editing a schema in
   the same PR, where a reviewer sees it.
 - **CI holds the line.** A test exports the demo seed's account and validates
@@ -316,7 +328,9 @@ packing templates with their lines, and the bags.
 **`people.json`** (missing before 5.3): the people without a login whom the person
 looks after as a household's manager, or made themself and no household has (D-265,
 SPEC-16 §8). For each: what `traveller.json` holds, whether they are in the household, and
-the values of their Discovery and packing profiles. Nobody with an account is in it, nor a
+the values of their Discovery and packing profiles. Discovery preferences someone entered
+themself while they had an account are left out (D-289), as they are from everyone's
+screen. Nobody with an account is in it, nor a
 trip's placeholder guests, and a member who isn't a manager gets none of the household's.
 What an account since unlinked entered as its own is left empty, here and in the
 `profile/` files of another account linked there (D-294).
@@ -332,6 +346,9 @@ What an account since unlinked entered as its own is left empty, here and in the
 - costs: the expenses and settle-ups this person can see, with their shares,
   and the planned costs they can see (both D-183), the rates used, and their
   own comments;
+- `hidden_costs`: how many expenses and planned costs on the trip they can't see, as two
+  numbers with no amounts or names (missing before 5.3). It is null on a shared trip,
+  where even the number would be about other people;
 - their own Discover findings and items, and excluded places;
 - their own packing plan and its lines;
 - `my_preferences`: their own answer on whether their preferences count on the trip
@@ -376,6 +393,20 @@ which list, and which trips each place was filed to.
 **`journal.json`**: every entry of theirs: the date it's about, when and in
 which zone it was written, the text, values, place, and the trip it's attached
 to. Other people's entries are never included (D-134).
+
+**`captures.json`** (missing before 5.3): what was read from each of their captures that
+still needs a decision, so not the logged, the ignored, or a repeat of a logged one.
+
+| Leaves | Stays |
+|---|---|
+| The booking as read (the payload the Inbox shows), and which fields they corrected | The email, page or file it was read from |
+| Where it came in (email, calendar, web…), when, and the document's own date | Message and thread ids, and the key that sent it |
+| Travel dates they typed when capturing a map link | The rest of what the capturing app sent |
+| Which trip it is filed to, and which captures came from one document | The match with AirTrail and AdventureLog, and any write to them |
+| Why it needs a look, as fixed codes | The AI's failed attempts, which can quote the email |
+
+An approval stays too: approving here says nothing about another server. A capture nothing
+could be read from has only its original, so those are a number, `not_read`.
 
 **`documents/`**: every file of theirs that is still stored, and an index of
 all of them: id, original name, type, size, sha256, trip, upload date, the
@@ -428,15 +459,15 @@ date retention will remove it, and for files already removed, when (D-196).
 ### 2.6 Left out of format 1 on purpose
 
 - **Raw captures** (owner, 2026-11-13) and everything in the capture
-  pipeline: extracted captures, their review state and the verbatim exchanges
-  with AirTrail or AdventureLog. What a logged capture produced is in the trip
-  files as timeline items. Captures still waiting in review are the gap; a
-  `captures.json` section can be added later without a version change (§2.3).
+  pipeline but what was read from the captures still waiting in review (§2.4): not
+  the verbatim exchanges with AirTrail or AdventureLog, nor ignored captures. What
+  a logged capture produced is in the trip files as timeline items.
 - **Credentials and sign-in data** (§2.1).
 - **The AI call log** and Discovery run bookkeeping: no content, short-lived.
 - **Server-wide data**: the catalogue, phrasebook, rules and settings.
 - **Sharing lists**: who a trip is shared with means nothing on another
   server and names other accounts.
+- **Copies linked from another server** (SPEC-14). Their owner's archive has them.
 - **Anything in AirTrail or AdventureLog.** Those services have their own
   exports.
 
@@ -833,7 +864,7 @@ owner accepted all eight as written (2026-11-13).
 1. **Expense comments** by a deleted account are deleted, on surviving trips
    too. The alternative is to keep the words with no author.
 2. **Captures are not in format 1** (§2.6). Captures waiting in review are
-   lost in an export. Adding them later needs no version change.
+   lost in an export. Adding them later needs no version change. *(Added in 5.3, §7.2.)*
 3. **Hand-made items on a shared trip are not exported** (§2.4), because
    there's no author column, and this spec doesn't add one.
 4. **A shared trip its owner marks for deletion is deleted**; the others get
@@ -865,9 +896,9 @@ Migrations: 8b added `archive_exports` (0054); 9b added the deletion record
 
 ## 7. Import, moving and the trip file (proposed)
 
-Status: **proposed 2026-12-22, YONDER-274; agreed by merging.** The trip file (§7.6) and the checks
-on an uploaded file (§7.7) are built; importing an account (§7.3 to §7.5) is not. Release **5.3**,
-with linked trips and households (owner, 2026-12-23).
+Status: **proposed 2026-12-22, YONDER-274; agreed by merging.** Built for release **5.3**, with
+linked trips and households (owner, 2026-12-23): the trip file (§7.6) and importing an account
+(§7.3 to §7.5).
 
 ### 7.1 Decisions
 
@@ -879,18 +910,33 @@ with linked trips and households (owner, 2026-12-23).
   download and someone else can import as a trip of their own. It is a copy. It isn't
   kept up to date (SPEC-14 is).
 
+- **D-295 — What an import keeps, asks and recognises.**
+  1. The person's own **no** to sharing preferences on a trip comes along. A yes never does,
+     theirs or anyone's (D-289).
+  2. A value about them that is **empty here** starts as the archive's. One that is filled in
+     starts as theirs, and so does the theme, because a stored theme can't say whether it was chosen.
+  3. **Captures** come back needing review, with the reason "came with your archive", and never
+     approved or pending.
+  4. The **limits** in §7.7.
+  5. The **summary** is kept for up to 30 days in the person's export folder.
+  6. A **file deleted before the export** is not made again.
+  7. **What moved away and comes back is recognised**, through any number of servers (§7.4). It
+     stays as it is here. The version that was changed elsewhere is offered as a second copy, for
+     trips and journal entries, and never replaces anything.
+
 Exporting is never limited by a plan or a limit. A read-only account can still do it
 (SPEC-15 §4).
 
 ### 7.2 What the archive must gain first
 
-Each is an addition, so `format_version` stays 1 (§2.3). The first two rows are built.
+Each is an addition, so `format_version` stays 1 (§2.3). All are built, and §2.4 says exactly
+what each holds.
 
 | Missing today | Without it | Add |
 |---|---|---|
 | `cancelled_at`, the reason, and who cancelled as "me" or "someone else", on trips and items (D-268, D-269) | A cancelled trip comes back as live | To `trips/<id>.json` |
 | `server_id` (D-284) | The importer can't tell a second import from a new archive | To `manifest.json` |
-| People without a login that this person set up: homes, preferences, packing profile | A parent loses what they entered for their children | `people.json`, only for travellers the person owns or manages (D-265, SPEC-16) and that no account is linked to. Built with SPEC-16 |
+| People without a login that this person set up: homes, preferences, packing profile | A parent loses what they entered for their children | `people.json`, only for travellers the person owns or manages (D-265, SPEC-16) and that no account is linked to. |
 | Captures waiting in review | They are lost, as §2.6 says | `captures.json` |
 | How many costs on their own trips they can't see (D-183) | The totals drop with no explanation | A count per trip, with no amounts or names |
 
@@ -902,7 +948,9 @@ Each is an addition, so `format_version` stays 1 (§2.3). The first two rows are
 | Trips shared with them | Not trips. Their own additions are listed in the summary, and kept in the archive |
 | Travellers on a trip | "Me" is the importer. Each other name becomes a person without a login, or an existing one of theirs with the same name if they choose that in the preview |
 | Costs entered or paid by someone else | Kept, with that person as the payer. The importer is recorded as having entered them |
-| Journal, places and lists, packing profile and inventory, Discovery profile, homes | Theirs. Where the account already has a value, the preview asks: keep mine, or use the archive's |
+| Journal, places and lists, packing inventory, templates and bags | Theirs. A place they have saved already stays as it is |
+| Homes, traveller details, Discovery and packing preferences | Theirs. Where the account already has a value, the preview asks: keep mine, or use the archive's. Keeping theirs is the default; an empty one is filled in. Their name is never changed |
+| Their answer about sharing preferences on a trip (D-289) | A no stays a no. A yes isn't brought over, theirs or anyone's: they are asked again here |
 | Documents | Stored after the type check and the virus scan every upload gets. With no scanner configured they are skipped and listed |
 | Captures waiting in review | Back in review |
 | Account settings, log, admin flag, support access | Theme and scenery only. Never a right |
@@ -910,6 +958,24 @@ Each is an addition, so `format_version` stays 1 (§2.3). The first two rows are
 Nothing is sent to AirTrail or AdventureLog (D-146), and importing starts no AI. An imported address
 may later reach the prompt of the theme picker (D-259), like any address the person typed. That is
 accepted: whatever the text says, the only answer taken is the id of an installed theme.
+
+How it is built (`app/archive_import.py`; what a file becomes is in `app/archive_rows.py`):
+
+- **Me.** The importer needs a traveller first, or the archive's "me" would be nobody. If the
+  archive's name for "me" isn't theirs, the preview says so.
+- **People.** Someone in `people.json` becomes a person of theirs with homes, details and
+  preferences. A name that is only on a trip becomes a name (D-100). A person of theirs with the same
+  name is used only when they tick it, and then only what is empty is filled in. Someone in a household
+  is changed only by its manager, and the preview offers a manager to bring a person into theirs.
+  Nobody with a login is offered or matched (D-199).
+- **A capture** waits in review with the reason "came with your archive". It is never approved or
+  pending, because the resolver would look it up elsewhere. Its original isn't in an archive (§2.4).
+- **Files** keep the day they were first uploaded, which their keeping time counts from. A file already
+  deleted before the export is only a name in the archive, and isn't brought over. Each is looked for
+  among the importer's own files only, so nobody learns that someone else has the same one.
+- **Costs** are written as they are in the file. Nothing is rounded or converted again.
+- **What an older or newer server had** and this one doesn't (an activity type, a field, a theme) is
+  left out and counted.
 
 ### 7.4 The rules
 
@@ -930,6 +996,57 @@ accepted: whatever the text says, the only answer taken is the id of an installe
 - **It undoes nothing.** To reverse an import, delete the trips it made. The summary page
   lists them.
 
+How it is built:
+
+- **A row they have is never changed.** It is found through `origins`, or by its own id when that is a
+  random uuid and the row is theirs. That holds for the archive of this very account, and for one from
+  before 5.3. People have no id in an archive, so a name that is unique in it stands for one. Two of one
+  name come over once, as two people. A later trip that names one of them gets a new person, unless
+  the importer ticks who it is. The preview says so beside the name.
+- **"It was here and isn't any more"** is what the preview says of a trip when `origins` knows it and it is
+  gone, or when the file says it is or was on this server and it isn't theirs. The second is also what
+  someone else's archive gets, and an id that belongs to another person here gets the same answer as
+  one nobody has. An account that is younger than every trip said to be from here never had them: that
+  is someone who deleted their account and starts again, and everything is offered as new.
+- **`server_id` and ids are claims.** They choose what is skipped, never which row is written to.
+- **Left out for now, attached later.** When a trip comes in a later import, the journal entries,
+  files and captures that came before it get their link to it, if that is still empty. A file never goes
+  sooner for it: where the trip's date would remove it earlier, it keeps the day it had.
+- **What they were shown is what is replaced.** The preview compares the archive's values about the importer
+  with what is here each time it is opened. Its form carries a digest of what it showed for each, never the
+  value. Where what is here differs from that when the import runs, or the form says nothing, theirs stays
+  and the summary names it.
+- **How long files stay.** They keep the rule of D-196: 12 months after their trip ends, or after they
+  were first stored. For an old trip that day can be past, so every file in the archive, also one that was
+  here already, stays at least 30 days from the import, once (`documents.kept_until`). That is decided when
+  the file has its trip, as the latest of those days, and importing again doesn't renew it. The preview and the
+  summary name those that go within the 30 days, each with its day (50 of them, and how many more), and
+  the checklist says to download them before the old account is deleted. A file the rule removed here
+  counts as gone, and can be brought back like anything else they had.
+- **What another account left** on a traveller (D-294) is never merged with what comes in. On the
+  importer's own traveller the preview says it is there, without showing it, and nothing is ticked. Taking
+  the archive's deletes it, as saving that page does. On someone without a login it stays, and the archive's
+  is left out, which the summary says. What an import saves about the importer is marked as their account's. An unlinked
+  account's archive has no name for its traveller, and is imported like any other.
+- **Trips they joined on another server** (SPEC-14) aren't theirs. They and the names on them are never in
+  an archive, never matched, claimed or changed by an import, and `origins` rows of a link say nothing
+  about where an import's rows came from. Journal entries about such a trip come over without it.
+- **There and back** (D-295). A row also carries its `origins`, and each is looked up like its own id.
+  What an import makes remembers all of them, so home, hosted, home adds nothing, and nor does
+  a way round through a third server. They are claims too: looked up among the importer's own rows
+  and nowhere else. A made-up one can at worst make a trip of their own count as already here, which the
+  preview shows by the name it has here.
+- **Changed there in the meantime.** What is here stays as it is, and the preview says so. For each trip
+  that is already here it offers the archive's version as a second copy, and one for all the journal
+  entries whose date, text or values differ. Neither is ticked to begin with. While they have that
+  copy, it isn't offered again. It is a trip or an entry of its own: journal entries, files and places
+  stay with the first, and a later export doesn't say where the copy came from. Places, files,
+  captures, lists and packing have no second copy, and costs go with their trip.
+- **People who come back.** Someone whose name says they came from here is offered as the same person, ticked.
+  Their details here are kept, also where they were emptied. One who isn't among their people any more
+  isn't added again unless a chosen trip names them. Someone renamed here since isn't recognised,
+  and the preview shows them as new.
+
 ### 7.5 Moving, in either direction
 
 1. Finish or keep the captures in review.
@@ -940,9 +1057,11 @@ accepted: whatever the text says, the only answer taken is the id of an installe
 4. Delete the old account when ready (D-242). Import never does this.
 
 **A family** moves one adult at a time. Whoever owns the shared trips goes first. As each
-person arrives, the owner connects their name on the imported trips to the new account,
-with that person's agreement (D-250). Until then linked trips (SPEC-14) keep both servers
-on the same plans.
+person arrives, they ask under Account to be the name they have on the imported trips. An admin
+approves that (D-250), or the household's manager for someone in the household. After a manager's
+approval the owner of any trip outside the household still lets them in, as SPEC-16 §6 says. Until
+then linked trips (SPEC-14) keep both servers on the same plans. An imported person is like any
+other here, and there is no second way to connect one. The import's summary and `docs/howto.md` say so.
 
 **Server to server without a file** can come later with the same format. The file stays,
 because it works when one server is gone.
@@ -1005,7 +1124,8 @@ An imported file is hostile until proven otherwise:
 
 How it is built (`app/archive_read.py`, shared by both imports):
 
-- **The upload** has its own limit, `TX_IMPORT_MAX_MB` (100). A trip file may also unpack to 17 MB,
+- **The upload** has its own limit, `TX_IMPORT_MAX_MB` (100). An admin raises it for an account with
+  many files, and what an archive may unpack to follows it. A trip file may also unpack to 17 MB,
   hold 300,000 JSON values, 200 people and 2,000 items with 15,000 filled-in fields, 8,000 pins and
   1,000,000 characters between them. That is far past what anyone enters for one trip, so a trip
   someone made always fits. The compression ratio is of the entries that are read. A road line has
@@ -1040,6 +1160,39 @@ How it is built (`app/archive_read.py`, shared by both imports):
   be used for an hour. It is deleted on confirming or cancelling, and an expired one by the next
   upload to the server or the daily job.
 
+And for an account (`app/import_jobs.py`, `app/import_routes.py`, `app/archive_shapes.py`):
+
+- **The limits** are about ten times a large account: 3,000 trips, 100,000 items on all of them,
+  2,000 people, 256 MB of JSON, 32 MB and 1,000,000 values in one file, and per trip what a trip file
+  may have. Costs with their shares, comments, rates, Discover and packing count together: 10,000 lines
+  on a trip and 300,000 on all. One JSON file is in memory at a time. Measured with 300 trips, 9,900 items, 3,300
+  expenses, 18,000 packing lines, 3,000 places and 3,000 journal entries: checking takes 4 seconds,
+  importing 12 on SQLite and 25 on Postgres, with under 40 MB more memory, and the longest
+  transaction 0.2 seconds. The worst file the limits let through takes about 25 seconds to check and 30
+  to import, with 0.8 seconds as its longest transaction. One
+  archive is checked at a time on a server, and another waits half a minute, then is told to try again.
+- **The preview is made once**, with the check, and kept beside the file: what its page shows, which is
+  small. The rest of what the check found can be many times the upload, and only the import reads it.
+  One person's preview is opened one at a time.
+- **Every value is held to its column** before anything is written, also on SQLite, which wouldn't mind,
+  and to what the app itself takes: a price of 1 to 4, a currency that exists, shares that add up to their
+  cost, a text of 200,000 characters at most.
+  What isn't in the schemas, such as a finding's data, a packing plan's notes or saved preferences, is held to the
+  shape the app itself stores, field by field. A part of another shape is left out and counted, or the page
+  that reads it would fail from then on. So is a null where the app reads a value. A trip with a value that can't be right is named in the preview and stays
+  out. The rest comes over.
+- **One bad row costs one row**, also for a reason nobody thought of. Only the server failing (a full disk, no
+  database) stops an import, and then "Carry on" does the rest.
+- **In the background**, one at a time per person. One works at a time on a server, and between two steps, or
+  two files to scan, it gives the import of another person a turn. Three can be under way, and a fourth
+  waits. How far it is, what was chosen
+  and the summary are in `import-run.json` beside the person's archives, for the server's user only. It
+  goes with the account, when they say they are done, with the next import, or after 30 days.
+- **Stopped half-way** by a restart: what came over is there, and "Carry on" does the rest, for an
+  hour. After that the same archive can be chosen again. An account being deleted gets nothing more.
+- **The virus scan** happens with no database lock held. After it the account is looked at again, and one
+  that is gone, closed or being deleted gets no file.
+
 ### 7.8 Tests the build must have
 
 - Export from one server, import to a second, export again, and compare: only ids and
@@ -1048,6 +1201,9 @@ How it is built (`app/archive_read.py`, shared by both imports):
 - Zip bombs, `../` paths, wrong checksums, unknown and missing fields, a newer version.
 - One person's archive imported by another shows nothing of the first person's account
   beyond what the archive holds, and gives no access to anything on this server.
+- Odd values in every field the schemas allow, made with a fixed seed, imported, and then every page, API
+  and MCP read, archive and PDF of that account opened (`tests/test_archive_import_generated.py`). New pages
+  are found by themselves. Run it for longer after changing a schema or a page that reads loose JSON.
 
 Whole-server export and import by an admin (also in YONDER-274) is not in this section. A
 database backup does that job for the same version, and it needs its own decision.
@@ -1070,5 +1226,6 @@ database backup does that job for the same version, and it needs its own decisio
   by the table-ownership registry, serves self-service, admins and the
   command line. The last admin and the demo server are guarded. The apps link
   to the web page. (built in wave 9b; §3 amended 2026-11-14)
-- **D-275 — Import an archive.** Proposed 2026-12-22, §7.1. Not built.
+- **D-275 — Import an archive.** Proposed 2026-12-22, §7.1. Built for 5.3.
 - **D-276 — The trip file.** Proposed 2026-12-22, §7.6. Built for 5.3.
+- **D-295 — What an import keeps, asks and recognises.** 2026-12-24, §7.1. Built for 5.3.

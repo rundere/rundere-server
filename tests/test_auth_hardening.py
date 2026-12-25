@@ -184,6 +184,19 @@ if DEPS:
                                  "Authorization": "Bearer not-a-token"})
         assert "cross-site" not in r.text
 
+    def test_the_api_is_guarded_unless_the_call_brings_its_own_token():
+        url, cookie = "/api/v1/trips", {settings.auth_cookie_name: "not-a-session"}
+        for origin in ("https://evil.example", "https://other.testserver", "null"):
+            for cookies in (cookie, {}):
+                r = client.post(url, json={}, headers={"Origin": origin}, cookies=cookies)
+                assert r.status_code == 403 and "cross-site" in r.text.lower()
+        for headers in ({}, {"Origin": "http://testserver"},
+                        {"Origin": "https://evil.example", "Authorization": "Bearer not-a-token"}):
+            r = client.post(url, json={}, headers=headers, cookies=cookie)
+            assert "cross-site" not in r.text.lower()
+        r = client.get(url, headers={"Origin": "https://evil.example"}, cookies=cookie)
+        assert "cross-site" not in r.text.lower()                 # reads aren't writes
+
     # ---------------------------------------------- deactivated behind proxy
     def test_deactivated_user_stays_out_behind_a_trusted_proxy():
         _mk_user("hard-proxy", active=False)

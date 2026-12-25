@@ -49,6 +49,7 @@ CERTIFICATE = "certificate"              # https, with one this server doesn't t
 REDIRECT = "redirect"
 PAUSED = "paused"                        # 404: the owner is away, or hosting is off
 BUSY = "busy"                            # 429
+LATER = "later"                          # 503, and it said when to come back
 TOO_LARGE = "too_large"                  # 413, or more than this server accepts
 FAILED = "failed"                        # any other status
 BAD_ANSWER = "bad_answer"                # not a trip as schemas/link/v1 describes it
@@ -218,9 +219,11 @@ def _status(ex) -> HostError:
     code = ex.code
     if code == 304:
         return _NotModified("304")
+    wait = _retry_after(ex.headers) if code in (429, 503) else None
+    if code == 503 and wait:
+        return HostError(LATER, wait)
     return HostError({401: UNKNOWN, 404: PAUSED, 410: ENDED, 413: TOO_LARGE,
-                      429: BUSY}.get(code, FAILED),
-                     _retry_after(ex.headers) if code in (429, 503) else None)
+                      429: BUSY}.get(code, FAILED), wait)
 
 
 # A trip of 2,000 items that fills the 5 MB has fewer values than this, and what is

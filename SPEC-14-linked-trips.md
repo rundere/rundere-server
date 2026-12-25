@@ -38,7 +38,7 @@ spec calls those *travellers without a login*.)
    **Trips → Join a trip** on his own server.
 3. Ben's server shows the trip's name and dates, who invited him, which server hosts
    it and what will be shared. He presses **Join**.
-4. The trip appears in his list, marked **Hosted on** and the host's name.
+4. The trip appears in his list, marked **On** and the host's name.
 5. Ana sees "Ben, from ben.example, last seen today" and can remove him at any time.
 
 Every request goes from the guest server to the host. The guest server needs no open
@@ -222,7 +222,8 @@ edits the items. The invitation screen says so, and that a copy can't be called 
 - **A name, an address, and a drive's stops and distance are sent as text, also when Run·dere
   filled them in from a withheld link.** Once saved they are the item's own text, which the
   owner sees and can change, and nothing records where they came from. The page says so
-  beside the choice.
+  beside the choice. **The link itself is never copied from Source into Map.** An item saved
+  before 5.3 may have such a copy: its Map field is sent like any other.
 
 **The third column** is for a traveller whose server says it can edit (§8). The trip's own
 cancellation reason crosses with the trip's notes, and an item that is only a proposal

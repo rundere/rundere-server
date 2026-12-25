@@ -66,9 +66,11 @@ app.include_router(link_router)                 # SPEC-14 §5.2: /join and /link
 from app.archive_routes import router as archive_router  # noqa: E402
 from app.deletion_routes import router as deletion_router  # noqa: E402
 from app.confirm import router as confirm_router  # noqa: E402
+from app.import_routes import router as import_router  # noqa: E402
 
 app.include_router(confirm_router)
 app.include_router(archive_router)
+app.include_router(import_router)               # D-275: Account › Import my data
 app.include_router(deletion_router)
 
 # The JSON API (Phase 3). Every /api/v1/* route (except /api/v1/auth/*) requires
@@ -231,6 +233,7 @@ async def auth_gate(request, call_next):
 # request with no Origin (scripts, the iOS app, add-ons) or with its own
 # Authorization header carries no ambient credential to abuse, and the machine
 # endpoints (/ingest, /mcp, /oauth/token, …) authenticate every call themselves.
+# The API takes the session cookie as well as a token, so it is guarded like a page.
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -241,7 +244,7 @@ def _foreign_origin(request) -> bool:
     if request.method not in _UNSAFE_METHODS:
         return False
     path = request.url.path
-    if path.startswith("/ingest") or is_machine_path(path):
+    if path.startswith("/ingest") or (is_machine_path(path) and not path.startswith("/api/")):
         return False
     if request.headers.get("authorization"):
         return False
@@ -324,7 +327,7 @@ class _BodyLimit:
 
     async def __call__(self, scope, receive, send):
         limit = settings.max_request_mb * 1024 * 1024
-        if scope["type"] == "http" and scope["path"] == import_store.UPLOAD_PATH:
+        if scope["type"] == "http" and scope["path"] in import_store.UPLOAD_PATHS:
             # An import has its own limit, larger or smaller (SPEC-13 §7.7), plus
             # room for the form around it. The route counts the file itself.
             limit = (settings.import_max_mb + 1) * 1024 * 1024

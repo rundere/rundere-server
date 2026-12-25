@@ -8,9 +8,9 @@ JSON columns become JSONB on Postgres, plain JSON on SQLite (tests).
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON,
+from sqlalchemy import (Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, JSON,
                         String, Text, UniqueConstraint, text)
 from sqlalchemy import event
 from sqlalchemy.dialects.postgresql import JSONB
@@ -1673,6 +1673,9 @@ class Document(Base):
     scan_notes: Mapped[str | None] = mapped_column(String(255))           # e.g. "has JavaScript"
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Not removed before this day, whatever its trip says (SPEC-13 §7.4): only an
+    # imported archive sets it. NULL = the rule alone (D-196).
+    kept_until: Mapped[date | None] = mapped_column(Date)
 
 
 class NotificationTarget(Base):

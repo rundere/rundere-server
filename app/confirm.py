@@ -110,7 +110,7 @@ def is_fresh(request, user) -> bool:
 
 # The only pages a confirmation leads back to.
 _DESTINATIONS = ("/account", "/account/export", "/account/delete", "/users",
-                 "/trips/import")
+                 "/trips/import", "/account/import")
 
 
 def safe_next(nxt: str | None) -> str:

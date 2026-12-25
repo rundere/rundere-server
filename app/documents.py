@@ -26,6 +26,7 @@ import hashlib
 import logging
 import os
 import tempfile
+from collections.abc import Callable
 from datetime import datetime, timezone
 from email import message_from_bytes, policy
 from pathlib import Path
@@ -182,7 +183,8 @@ def keep_until(trip, created_at) -> "date":
 def removal_date(session: Session, doc: Document):
     from app.models import Trip
     trip = session.get(Trip, doc.trip_id) if doc.trip_id else None
-    return keep_until(trip, doc.created_at)
+    rule = keep_until(trip, doc.created_at)
+    return max(rule, doc.kept_until) if doc.kept_until else rule
 
 
 # --------------------------------------------------------------------------- limits
@@ -210,10 +212,12 @@ def _mb(n: int) -> str:
 
 # --------------------------------------------------------------------------- store
 def save(session: Session, user, data: bytes, filename: str = "", *, source: str = "api",
-         trip_id: str | None = None) -> tuple[Document, bool]:
+         trip_id: str | None = None,
+         scanned: Callable[[], object] | None = None) -> tuple[Document, bool]:
     """Store a file for `user`. Returns (document, created) — created is False
     when they already have this exact file (same sha256), which is returned
-    as is. Refused / Unavailable otherwise. Caller commits."""
+    as is. Refused / Unavailable otherwise. Caller commits. `scanned` runs between
+    the scan, which can take a minute, and the first write: what it raises stops it."""
     root = _require(session)
     if not data:
         raise Refused("that file is empty")
@@ -231,6 +235,8 @@ def save(session: Session, user, data: bytes, filename: str = "", *, source: str
         raise Refused(f"your file storage is full ({_mb(used)} of {_mb(quota)} used) — "
                       "delete some files or ask an admin for more room", 413)
     notes = _scan(data, ctype, filename)
+    if scanned is not None:
+        scanned()
     folder = root / user.id
     folder.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".upload-")
@@ -250,7 +256,7 @@ def save(session: Session, user, data: bytes, filename: str = "", *, source: str
     doc = existing or Document(owner_id=user.id, sha256=sha)
     doc.content_type, doc.size_bytes, doc.filename = ctype, len(data), name
     doc.source, doc.trip_id, doc.scan_notes = source, trip_id, (notes or None)
-    doc.created_at, doc.purged_at = datetime.now(timezone.utc), None
+    doc.created_at, doc.purged_at, doc.kept_until = datetime.now(timezone.utc), None, None
     if existing is None:
         session.add(doc)
     session.flush()
