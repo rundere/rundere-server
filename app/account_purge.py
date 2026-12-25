@@ -454,8 +454,10 @@ def _captures(session: Session, uid: str, res: Result) -> None:
 # --- profiles and the traveller (§1.3, §3.5) -----------------------------------------
 def _referenced(session: Session, traveler_id: int) -> bool:
     """Does any trip still name this traveller: on a roster, on a timeline
-    item, as a payer, on a share or on a planned cost?"""
-    return bool(
+    item, as a payer, on a share, on a planned cost, or as who changed something from
+    another server (SPEC-14 §9)? SQLite gives a deleted one's id out again."""
+    from app import link_edits
+    return link_edits.credited(session, traveler_id) or bool(
         session.query(TripTraveler).filter(TripTraveler.traveler_id == traveler_id).count()
         or session.query(TripActivityTraveler)
         .filter(TripActivityTraveler.traveler_id == traveler_id).count()

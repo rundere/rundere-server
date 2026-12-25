@@ -718,6 +718,70 @@ def test_a_form_that_was_open_does_not_undo_it_unseen(w, ed, monkeypatch, when):
     assert _row(ref).proposed_start == "2031-05-04T10:00" and ed.item(ref)["for"] != []
 
 
+def test_an_item_deleted_while_its_form_is_saved(w, ed, monkeypatch):   # noqa: F811
+    """Changed as Ana saves, and gone before how it is now could be read."""
+    from app.trips import routes
+    ref, ana, real = w.item("dining", DINNER), w.heads["ana"], routes.prepare_activity
+    path = f"/trips/{w.trip}/activity/{ref}"
+    opened = re.search(r'name="version" value="(\w+)"', client.get(
+        f"{path}/edit", headers=ana).text).group(1)
+
+    def delete(_):
+        with SessionLocal() as s:
+            s.query(m.TripActivity).filter_by(id=ref).delete()
+            s.commit()
+
+    def looking_up(*args, **kw):
+        w.change(m.TripActivity, ref, values={**DINNER, "name": "Other"})
+        event.listen(SessionLocal, "after_rollback", delete, once=True)
+        return real(*args, **kw)
+    monkeypatch.setattr(routes, "prepare_activity", looking_up)
+    r = client.post(path, headers=ana, data={"activity_kind": "dining", **DINNER,
+                                             "version": opened})
+    assert r.status_code == 404 and _row(ref) is None
+
+
+def test_nobody_is_credited_with_a_deleted_persons_changes(w, ed):   # noqa: F811
+    """SQLite gives a deleted traveller's id out again."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app import account_purge
+    from app.admin import mount_admin
+    from app.trips import who
+    mum = w.people["mum"]
+    ref = ed.add(proposed={"start": "2031-05-03T20:00"}, values={"name": "Kiosk"}).json()["ref"]
+    ed.send("change", ref, item={"cancelled": True})
+    with SessionLocal() as s:                             # off the trip: only the credit is left
+        who.remove_from_roster(s, w.trip, mum)
+        s.commit()
+    for left in ("both", "item"):
+        with SessionLocal() as s:
+            if left == "item":                            # the record goes after a year
+                s.query(m.TripLinkEdit).filter_by(trip_id=w.trip).delete()
+            account_purge.purge(s, w.ids["ana"], choices={w.trip: {
+                "action": account_purge.HAND, "user_id": w.ids["tess"],
+                "heir": w.ids["tess"], "to": w.ids["tess"]}})
+            assert s.get(m.TravelerIdentity, mum) is not None, left
+            s.rollback()
+    # An admin can delete anybody. The next one with the id did none of it.
+    only_admin = FastAPI()                                # the app mounts it at startup
+    mount_admin(only_admin, engine)
+    r = TestClient(only_admin).delete(f"/admin/traveler-identity/delete?pks={mum}")
+    assert r.status_code == 200, r.text
+    with SessionLocal() as s:
+        s.add(m.TravelerIdentity(id=mum, display_name="Newcomer", kind="guest"))
+        s.flush()
+        s.add(m.TripTraveler(trip_id=w.trip, traveler_id=mum))
+        s.flush()
+        assert not link_edits.credited(s, mum)
+        assert link_edits.last(s, s.get(m.Trip, w.trip))[ref]["by"] != "Newcomer"
+        a = s.get(m.TripActivity, ref)
+        assert (a.proposed_by, a.cancelled_by) == ("t:", "t:")
+        assert "t:" not in who.author_names(s, [a])
+        s.rollback()
+
+
 def test_a_year_later_the_record_goes_and_with_the_trip_too(w, ed):   # noqa: F811
     ed.add()
     ed.add()

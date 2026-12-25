@@ -33,6 +33,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import jsonschema
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app import archive_read, link_client, link_payload, scope, server_identity, trip_links
@@ -50,6 +51,7 @@ MAX_BYTES = 4 * 1024 * 1024              # likewise of link_payload.MAX_BYTES
 MAX_TAGS = 4000                          # and of trip_links.MAX_TAGS, or their links would stop
 MAX_ADDED = 500                          # items one traveller can add to a trip, in a year
 MAX_A_DAY = 1000                         # changes they can make to it
+NOBODY = -1                              # a traveller's id that is never given out
 GUEST = "guest"                          # a pin's `source`: found there, from the item's text
 _JSON = archive_read.Limits(max_json=MAX_BODY, max_values=2000)
 _SCHEMA = Path(__file__).resolve().parent.parent / "schemas" / "link" / "v1" / "edit.schema.json"
@@ -356,6 +358,26 @@ def last(session: Session, trip) -> dict[str, dict]:
     return {r.activity_id: {"did": _DID.get(r.action, "Changed"), "at": r.at,
                             "by": names.get(r.traveler_id, "someone who was on the trip")}
             for r in rows}
+
+
+_BY = (TripActivity.proposed_by, TripActivity.cancelled_by)
+
+
+def credited(session: Session, traveler_id: int) -> bool:
+    """Is this person named as who changed something here? Then they can't be deleted: the
+    next traveller could get their id on SQLite, and be credited with it."""
+    return bool(session.query(TripLinkEdit.id).filter(
+        TripLinkEdit.traveler_id == traveler_id).first() or session.query(TripActivity.id).filter(
+        or_(*(column == who.author(traveler_id) for column in _BY))).first())
+
+
+def uncredit(session: Session, traveler_id: int) -> None:
+    """For someone an admin deleted all the same: what they did stays, as somebody's."""
+    session.query(TripLinkEdit).filter(TripLinkEdit.traveler_id == traveler_id).update(
+        {"traveler_id": NOBODY}, synchronize_session=False)
+    for column in _BY:
+        session.query(TripActivity).filter(column == who.author(traveler_id)).update(
+            {column: who.author(None)}, synchronize_session=False)
 
 
 def tidy(session: Session) -> None:
