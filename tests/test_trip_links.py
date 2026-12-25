@@ -150,6 +150,9 @@ def w(monkeypatch):
         s.query(m.TripLink).delete()
         s.query(m.AccountEvent).filter(m.AccountEvent.user_id.in_(world.ids.values())).delete()
         s.query(m.User).filter(m.User.id.in_(world.ids.values())).delete()
+        # SQLite gives a deleted traveller's id to the next new person.
+        s.query(m.DiscoveryProfile).filter(
+            m.DiscoveryProfile.traveler_id.in_(world.people.values())).delete()
         s.query(m.TravelerIdentity).filter(
             m.TravelerIdentity.id.in_(world.people.values())
             | m.TravelerIdentity.owner_id.in_(world.ids.values())).delete()
@@ -879,6 +882,27 @@ def test_odd_rows_still_make_a_valid_document(w):
     r = w.guest().trip()
     assert r.status_code == 200
     assert r.json()["trip"]["start_date"] is None and len(r.json()["timeline"]) == 1
+
+
+def test_a_trip_with_too_many_names_on_items_is_not_sent(w, monkeypatch):
+    """The guest refuses it too, by the same number (SPEC-14 §4)."""
+    item = w.item("dining", {"name": "Bistro Example", "when": "2031-05-03T19:00"})
+    g = w.guest()
+    with SessionLocal() as s:
+        on = [i for (i,) in s.query(m.TripTraveler.traveler_id).filter_by(trip_id=w.trip)]
+        s.query(m.TripActivityTraveler).filter_by(activity_id=item).delete()
+        s.add_all(m.TripActivityTraveler(activity_id=item, traveler_id=t) for t in on)
+        s.commit()
+    assert len(on) > 1
+    monkeypatch.setattr(link_payload, "MAX_TAGS", 0)
+    assert g.trip().json()["timeline"][0]["for"] == []        # all of them is nobody named
+    with SessionLocal() as s:
+        s.query(m.TripActivityTraveler).filter_by(activity_id=item, traveler_id=on[0]).delete()
+        s.commit()
+    assert g.trip().status_code == 413
+    monkeypatch.setattr(trip_links, "MAX_TAGS", 0)
+    with SessionLocal() as s, pytest.raises(trip_links.Refused):
+        trip_links.invite(s, None, s.get(m.Trip, w.trip), role="viewer", name="Cleo")
 
 
 def test_a_trip_too_large_or_wrong_is_not_sent(w, monkeypatch):

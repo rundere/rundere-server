@@ -37,9 +37,10 @@ def _now() -> datetime:
 def profile_row(session: Session, traveler_id: int | None, *, owner: bool = False,
                 account=None) -> PackingProfile | None:
     """ONE person's packing profile row (D-123, 4.1). Their traveller's own row;
-    the deployment owner (the `self` traveller, or `owner` = auth off) also
-    keeps the pre-4.1 unassigned row. Anyone else without a row of their own
-    gets None — never the owner's preferences. `account` is who asks: the user
+    with auth off the deployment owner (the `self` traveller, or `owner`) also
+    keeps the row that names nobody. Anyone else without a row of their own
+    gets None — never the owner's preferences, and with sign-in on nobody gets the
+    row that names nobody: nothing says whose it is (D-294). `account` is who asks: the user
     whose own it is, or None for anyone else. Another account's is None (D-294)."""
     from app.config import settings
     from app.models import TravelerIdentity
@@ -56,6 +57,8 @@ def profile_row(session: Session, traveler_id: int | None, *, owner: bool = Fals
         if ident is None or ident.kind != "self":
             return None
     elif not owner:
+        return None
+    if settings.auth_required:
         return None
     return (session.query(PackingProfile).filter_by(traveler_id=None)
             .order_by(PackingProfile.created_at).first())

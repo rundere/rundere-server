@@ -2,26 +2,33 @@
 an admin unlinks it, whoever looks after the traveller starts with empty pages that
 say why; the same account finds everything again and no other does. And a linked
 account owns its traveller (D-265). All data is invented."""
+import asyncio
 import itertools
 import json
 import os
 import random
+import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
+from jinja2 import Environment
+from sqlalchemy.orm import sessionmaker
 
 pytest.importorskip("fastapi")
+jsonschema = pytest.importorskip("jsonschema")
 ROOT = Path(__file__).resolve().parent.parent
+TRAVELLER = json.loads((ROOT / "schemas/archive/v1/traveller.schema.json").read_text())
 sys.path.insert(0, str(ROOT))
 
 from app import account_purge, archive, authn, clock, expenses, households, integrations  # noqa: E402
 from app import models as m  # noqa: E402
 from app.config import settings  # noqa: E402
-from app.db import SessionLocal  # noqa: E402
+from app.db import SessionLocal, engine  # noqa: E402
 from app.resolving import (OWNER_HOMES, load_home_profiles, load_homes_for_user,  # noqa: E402
                            load_identities)
 from app.trips import who  # noqa: E402
@@ -579,6 +586,9 @@ class _History:
             assert max(len(homes), pack, len(prefs)) <= 1, self.log
             assert {"homes": one(homes), "packing": "yes" if pack else None,
                     "preferences": one(prefs), "details": t and t.notes} == self.has, self.log
+            for n in self.alive:
+                archived = archive.traveller_section(s, s.get(m.User, self.uid[n]))
+                jsonschema.validate(json.loads(archive._dump(archived)), TRAVELLER)
             if t is not None:
                 assert {p: getattr(t, c) for p, c in who.PARTS.items()} == {
                     p: self.uid.get(v) for p, v in self.mark.items()}, self.log
@@ -667,6 +677,69 @@ def test_a_link_made_while_the_account_is_deleted(w, monkeypatch):
         assert s.get(m.User, w.uid["cam"]).traveler_id is None
 
 
+@pytest.mark.parametrize("first", ["purge", "link"])
+def test_a_deletion_and_a_link_between_two_of_its_travellers(w, first):
+    """The deletion changes a traveller Ben left things on and, as a guest of the trip
+    he deletes, the one Cam is linked to; Cam is moved from the one to the other. Held
+    in different orders, on Postgres each waits for the other and one is stopped."""
+    with SessionLocal() as s:
+        for n in ("low", "high"):
+            t = m.TravelerIdentity(display_name=f"Ud {n} {w.tag}", kind="guest")
+            s.add(t)
+            s.flush()
+            w.tid[n] = t.id
+        _nothing_left_over(s, [w.tid["low"], w.tid["high"]])
+        s.commit()
+    for n, tid in (("cam", "low"), ("ben", "high")):
+        _link(w, n, "none")
+        _link(w, n, w.tid[tid])
+    save(w, "ben", "homes", BEN["homes"])
+    _link(w, "ben", "none")
+    trip = w.new_trip("low", owner="ben")
+    w.new_trip("high", owner="ana")                 # so that a name stays to be linked to
+    two = {str(w.tid["low"]), str(w.tid["high"])}
+    errors, holds = [], threading.Event()
+
+    def work(name):
+        try:
+            if name == "purge":
+                with SessionLocal() as s:
+                    account_purge.purge(s, w.uid["ben"], choices={trip: {"action": "delete"}})
+                    s.commit()
+            else:
+                with SessionLocal() as s:
+                    authn.link_traveller(s, s.get(m.User, w.uid["cam"]), w.tid["high"])
+                    s.commit()
+        except Exception as ex:
+            errors.append((name, repr(ex)[:300]))
+
+    def pause(conn, cursor, statement, params, *a):
+        """After the first of the two it holds, long enough for the other to start."""
+        if (threading.current_thread().name == first and not holds.is_set()
+                and statement.startswith("UPDATE traveler_identities SET kind")
+                and two & {str(v) for v in
+                           (params.values() if isinstance(params, dict) else params)}):
+            holds.set()
+            time.sleep(1)
+    threads = {n: threading.Thread(target=work, args=(n,), name=n) for n in ("purge", "link")}
+    sa.event.listen(engine, "after_cursor_execute", pause)
+    try:
+        threads.pop(first).start()
+        assert holds.wait(20)
+        for t in threads.values():
+            t.start()
+        for t in threading.enumerate():
+            if t.name in ("purge", "link"):
+                t.join(40)
+    finally:
+        sa.event.remove(engine, "after_cursor_execute", pause)
+    assert errors == []
+    with SessionLocal() as s:
+        assert s.get(m.User, w.uid["ben"]) is None
+        assert s.get(m.User, w.uid["cam"]).traveler_id == w.tid["high"]
+        assert not s.query(m.HomeProfile).filter_by(traveler_id=w.tid["high"]).count()
+
+
 def test_a_link_under_way_when_the_account_is_deleted(w):
     """The other order: the link comes first, and the deletion waits and sees it."""
     _link(w, "ben", "none")
@@ -720,6 +793,94 @@ def test_so_does_one_from_the_app(w, monkeypatch, call):
     assert not once and r.status_code == 404
     _link(w, "ben", w.tid["ben"])
     assert entered(w, "ben") == ALL and "zz-late" not in page(w, "ben", "preferences")
+
+
+def test_many_saves_for_one_person_at_once(w, tmp_path):
+    """A real server: with a mistake in the form or without, each is answered, in turn,
+    and so is everything else meanwhile."""
+    import httpx
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = {**os.environ, "TX_DATABASE_URL": settings.database_url, "TX_AUTH_REQUIRED": "true",
+           "TX_AUTH_COOKIE_SECURE": "false", "TX_AUTO_PROCESS": "false",
+           "TX_JWT_SECRET": authn._secret()}
+    bad = {**BEN["homes"], "iata": "?"}
+    posts = [("homes", bad), ("homes", BEN["homes"]), ("packing", {}), ("packing", BEN["packing"]),
+             ("details", BEN["details"]), ("preferences", BEN["preferences"])] * 3
+    slow = []
+
+    async def go(server):
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=30) as c:
+            for _ in range(300):
+                assert server.poll() is None, (tmp_path / "log").read_text()[-2000:]
+                try:
+                    await c.get("/health")
+                    break
+                except httpx.TransportError:
+                    await asyncio.sleep(0.2)
+            saving = asyncio.gather(*(c.post(PAGES[p], headers=w.web["ben"], data=d)
+                                      for p, d in posts), return_exceptions=True)
+            while not saving.done():
+                try:
+                    assert (await c.get("/health", timeout=3)).status_code == 200
+                except httpx.TimeoutException:
+                    slow.append(1)
+                    break
+                await asyncio.sleep(0.02)
+            if slow:
+                saving.cancel()
+                return []
+            return await saving
+    with (tmp_path / "log").open("w") as log:
+        server = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--port",
+                                   str(port), "--log-level", "warning"], cwd=ROOT, env=env,
+                                  stdout=log, stderr=subprocess.STDOUT)
+        try:
+            got = asyncio.run(go(server))
+        finally:
+            server.kill()
+            server.wait()
+    assert not slow, "/health wasn't answered"
+    assert [getattr(r, "status_code", r) in (200, 303) for r in got] == [True] * len(posts), (
+        got, (tmp_path / "log").read_text()[-2000:])
+    with SessionLocal() as s:                       # the one from the start, and the three
+        assert s.query(m.HomeProfile).filter_by(traveler_id=w.tid["ben"]).count() == 4
+
+
+def test_a_page_that_saves_nothing_holds_nobody(w):
+    """A mistake in the form, a home that isn't theirs, someone they can't act for: by
+    the time the page is made, the person isn't held (it may wait for a thread)."""
+    held = []
+
+    def watch(conn, cursor, statement, *a):
+        if statement.startswith("UPDATE traveler_identities"):
+            held.append(conn)
+
+    def let_go(conn):
+        held.clear()
+    for name, fn in (("after_cursor_execute", watch), ("commit", let_go), ("rollback", let_go)):
+        sa.event.listen(engine, name, fn)
+    real, seen = Environment.get_template, []
+
+    def get_template(self, *a, **kw):
+        seen.append(len(held))
+        return real(self, *a, **kw)
+    try:
+        Environment.get_template = get_template
+        for path, data in ((PAGES["homes"], {**BEN["homes"], "iata": "?"}),
+                           ("/review/home/delete/999999", {}),
+                           (PAGES["packing"], {}),
+                           (PAGES["packing"] + "?for=999999", BEN["packing"]),
+                           (f"{PAGES['details']}?for={w.tid['cam']}", BEN["details"])):
+            before = len(seen)
+            w.client.post(path, headers=w.web["ben"], data=data)
+            assert len(seen) > before and not any(seen), path
+    finally:
+        Environment.get_template = real
+        for name, fn in (("after_cursor_execute", watch), ("commit", let_go),
+                         ("rollback", let_go)):
+            sa.event.remove(engine, name, fn)
 
 
 @pytest.fixture
@@ -781,10 +942,91 @@ def test_what_names_nobody_goes_with_the_servers_own_traveller(w, ben_is_self, u
         assert not s.query(m.HomeProfile).filter_by(label="zz-ben-old").count()
 
 
+def _next_self(w, n="ada"):
+    """An admin changes who `self` is, to someone with no profile of their own."""
+    with SessionLocal() as s:
+        for M in (m.PackingProfile, m.DiscoveryProfile):
+            s.query(M).filter_by(traveler_id=w.tid[n]).delete()
+        s.query(m.TravelerIdentity).filter_by(kind="self").update({"kind": "guest"})
+        s.get(m.TravelerIdentity, w.tid[n]).kind = "self"
+        s.commit()
+
+
+@pytest.mark.parametrize("unlinked", [True, False])
+def test_a_profile_that_names_nobody_is_shown_to_no_one(w, ben_is_self, unlinked):
+    """`self` has its own, and an older one names nobody: it can't be the next `self`'s,
+    not on the pages, in the API, in a run, on a trip or in their archive."""
+    from planning.runner import load_profile
+    with SessionLocal() as s:
+        s.add(m.PackingProfile(values={"packing_style": "one_bag",
+                                       "questionnaire": {"footwear": "varied"}}))
+        s.add(m.DiscoveryProfile(values={"food": {"allergies": "zz-ben-nut"}}))
+        s.commit()
+    assert entered(w, "ben") == ALL                             # his own are still there
+    if unlinked:
+        _link(w, "ben", "none")
+    _next_self(w)
+    try:
+        assert entered(w, "ada") == NONE
+        with SessionLocal() as s:
+            u = s.get(m.User, w.uid["ada"])
+            assert archive.packing_section(s, u)["profile"] is None
+            assert archive.discovery_section(s, u)["profile"] is None
+            for kw in ({"traveler_id": w.tid["ada"], "account": u.id}, {}):
+                assert load_profile(s, **kw)["packing_style"] != "one_bag"
+        trip = w.new_trip("ada", owner="ada")
+        w.say("ada", "yes", trip)
+        assert w.answer("ada", trip) == "yes"
+        assert "zz-ben-nut" not in json.dumps(w.snapshot("ada", trip), default=str)
+        # Hers is hers: saving claims nothing of it.
+        save(w, "ada", "packing", HERS["packing"])
+        save(w, "ada", "preferences", HERS["preferences"])
+        assert entered(w, "ada") == NONE
+        with SessionLocal() as s:
+            assert [s.query(M).filter(M.traveler_id.is_(None)).count() for M in
+                    (m.PackingProfile, m.DiscoveryProfile)] == [1, 1]
+    finally:
+        with SessionLocal() as s:
+            s.get(m.TravelerIdentity, w.tid["ada"]).kind = "guest"
+            s.commit()
+
+
+def test_what_was_saved_before_anyone_signed_in_is_the_first_accounts(monkeypatch, tmp_path):
+    """Sign-in off and no `self` yet: the pages save for nobody. The first account is
+    that person."""
+    db = sa.create_engine(f"sqlite:///{tmp_path / 'first.db'}")
+    m.Base.metadata.create_all(db)
+    monkeypatch.setattr(settings, "auth_required", True)
+    with sessionmaker(bind=db, autoflush=False, expire_on_commit=False)() as s:
+        s.add_all([m.PackingProfile(values={}), m.DiscoveryProfile(values={}),
+                   m.HomeProfile(kind="base", label="x", radius_km=50)])
+        t = m.TravelerIdentity(display_name="Ud First", kind="self")
+        s.add(t)
+        s.commit()
+        authn.create_user(s, "ud-first", "zz-invented-pw", traveler_id=t.id, is_admin=True)
+        assert [s.query(M).one().traveler_id for M in PROFILES] == [t.id] * 3
+        # A second one gets nothing that names nobody.
+        s.add(m.PackingProfile(values={}))
+        other = m.TravelerIdentity(display_name="Ud Second", kind="self")
+        s.add(other)
+        s.commit()
+        authn.create_user(s, "ud-second", "zz-invented-pw", traveler_id=other.id)
+        assert not s.query(m.PackingProfile).filter_by(traveler_id=other.id).count()
+    db.dispose()
+
+
+def _valid(s, user):
+    """The account's whole archive, each file against its schema."""
+    for path, section, doc, _ in archive.sections(s, user)[0]:
+        jsonschema.validate(json.loads(archive._dump(doc)), json.loads(
+            (ROOT / "schemas" / "archive" / "v1" / f"{section}.schema.json").read_text()))
+
+
 def test_an_archive_holds_what_is_still_theirs(w):
     def kept(n):
         with SessionLocal() as s:
             u = s.get(m.User, w.uid[n])
+            _valid(s, u)
             return (archive.traveller_section(s, u), archive.packing_section(s, u)["profile"],
                     archive.discovery_section(s, u)["profile"])
     before = kept("ben")
@@ -815,7 +1057,7 @@ def test_the_upgrade_marks_what_it_can_tell(tmp_path):
                            env={**os.environ, "TX_DATABASE_URL": db_url}, capture_output=True)
         assert r.returncode == 0, r.stderr[-2000:]
     alembic("upgrade", "0075")
-    alembic("downgrade", "0068")
+    alembic("downgrade", "0072")
     db = sa.create_engine(db_url)
 
     def run(sql):
@@ -832,6 +1074,10 @@ def test_the_upgrade_marks_what_it_can_tell(tmp_path):
         "(5, 'Ud Linked', 'guest', 'u', NULL)")
     run("INSERT INTO traveler_identities (id, display_name, kind) VALUES (6, 'Ud Me', 'self'), "
         "(7, 'Ud Other me', 'self')")
+    # A name on a trip from another server is nobody's traveller, and in nobody's way.
+    run("INSERT INTO traveler_identities (id, display_name, kind, owner_id, profile_user_id, "
+        "link_id) VALUES (8, 'Ud Pair', 'guest', 'v', 'u', 'zz-link'), "
+        "(0, 'Ud Host', 'self', 'u', NULL, 'zz-link')")
     run("INSERT INTO home_profiles (id, kind, label, radius_km, traveler_id) VALUES "
         "(1, 'base', 'old', 50, NULL), (2, 'base', 'older', 50, NULL), (3, 'base', 'u', 50, 1)")
     for table in ("packing_profiles", "discovery_profiles"):
@@ -839,12 +1085,13 @@ def test_the_upgrade_marks_what_it_can_tell(tmp_path):
             "('b', '{}', '2030-01-02', '2030-01-02'), ('a', '{}', '2030-01-01', '2030-01-01')")
     state = ("SELECT id, display_name, owner_id, details_user_id, homes_user_id, "
              "packing_user_id FROM traveler_identities ORDER BY id")
-    after = [(1, "Ud Linked (2)", "u", "u", "u", "u"),
+    after = [(0, "Ud Host", "u", None, None, None), (1, "Ud Linked (2)", "u", "u", "u", "u"),
              (2, "Ud Before", None, None, None, None),      # nothing recorded whose it was
              (3, "Ud Pair", "v", None, None, None),
              (4, "Ud Left", None, "u", "u", "u"),
              (5, "Ud Linked", "u", None, None, None),
-             (6, "Ud Me", None, None, None, None), (7, "Ud Other me", None, None, None, None)]
+             (6, "Ud Me", None, None, None, None), (7, "Ud Other me", None, None, None, None),
+             (8, "Ud Pair", "v", None, None, None)]
 
     def named():
         return [run(f"SELECT id, traveler_id FROM {t} ORDER BY id") for t in (
@@ -854,9 +1101,9 @@ def test_the_upgrade_marks_what_it_can_tell(tmp_path):
     assert named() == [[(1, 6), (2, 6), (3, 1)]] + [[("a", 6), ("b", None)]] * 2
     # Again, after someone saved over the homes that were left.
     run("UPDATE traveler_identities SET homes_user_id = NULL WHERE id = 4")
-    alembic("stamp", "0068")
+    alembic("stamp", "0072")
     alembic("upgrade", "0075")
-    after[3] = (4, "Ud Left", None, "u", None, "u")
+    after[4] = (4, "Ud Left", None, "u", None, "u")
     assert run(state) == after
     assert named() == [[(1, 6), (2, 6), (3, 1)]] + [[("a", 6), ("b", None)]] * 2
     db.dispose()

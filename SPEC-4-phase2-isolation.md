@@ -291,13 +291,23 @@ reserved).
     other: the link finds the traveller as the deletion left it, or is refused. A person's
     own save that arrives after their login was unlinked is refused with "nothing was
     saved" (404 in the API); it never lands as whoever looks after the traveller's.
+    Whoever holds more than one traveller takes them all at once, by id, after any
+    household. A page or answer that saves nothing lets go of the person first or
+    at once after. Form routes run in a worker thread (`app/forms.py`).
   - **The archive holds what is still theirs.** An account with no traveller now gets the
     parts marked as its own; one linked to another traveller gets that one's only
     (SPEC-13 §2).
   - **Homes that name nobody,** from before 4.1, belong to the server's own (`self`)
     traveller: 0075 gives them to it, with the packing and discovery profile that name
-    nobody if it has none. Without a `self` traveller they stay the server's. One saved
+    nobody if it has none. Without a `self` traveller they stay the server's. A home saved
     since, before there was a `self`, is read, given to it on an unlink and deleted as its.
+  - **A packing or discovery profile that names nobody** is shown to no one while people
+    sign in, as nothing says whose it is: not to the next `self` either. With sign-in off
+    it is still the server's one person's, and becomes the first account's when that is made
+    for a `self` traveller.
+  - **Captures without an owner have no home** once the `self` traveller's login is
+    unlinked, until it is linked again or someone saves homes there (accepted; for the
+    release notes).
   - **Preferences on a trip are as D-289 has them:** where the person had said yes they
     still count, combined and unnamed, after the login is unlinked.
   - **On the upgrade** everything on a linked traveller becomes that account's, and the

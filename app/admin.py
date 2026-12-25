@@ -5,7 +5,7 @@ import rules as rules_module
 import wtforms
 from sqladmin import Admin, ModelView
 
-from app import models
+from app import models, scope
 from planning import catalog as _catalog
 from discover.resolvers.language import PHRASE_KEYS as _PHRASE_KEYS
 
@@ -144,6 +144,7 @@ def mount_admin(app, engine) -> None:
         column_details_list = column_list
         column_labels = {"display_name": "Name", "kind": "Kind",
                          "generic": "Placeholder guest"}
+
         form_columns = ["display_name", "kind", "generic"]
         # `kind` is a closed vocabulary (self | guest, D-35) — force the choice.
         form_overrides = {"kind": wtforms.SelectField}
@@ -161,37 +162,51 @@ def mount_admin(app, engine) -> None:
                         "an account. Untick it to make this a real traveller."},
         }
 
-        # Someone in a household is its managers' alone (SPEC-16 §4): not listed,
-        # and by id as missing as a wrong one, for the list, search, details,
-        # edit, rename and delete alike.
+        # Someone in a household is its managers' alone (SPEC-16 §4), and a name on a
+        # linked trip its joiner's (SPEC-14 §6.1): not listed, and by id as missing as a
+        # wrong one, for the list, search, details, edit, rename and delete alike.
         def list_query(self, request):
             return super().list_query(request).where(
-                models.TravelerIdentity.household_id.is_(None))
+                scope.own_people(), models.TravelerIdentity.household_id.is_(None))
 
         def count_query(self, request):
             return super().count_query(request).where(
-                models.TravelerIdentity.household_id.is_(None))
+                scope.own_people(), models.TravelerIdentity.household_id.is_(None))
 
         def _stmt_by_identifier(self, identifier):
             return super()._stmt_by_identifier(identifier).where(
-                models.TravelerIdentity.household_id.is_(None))
+                scope.own_people(), models.TravelerIdentity.household_id.is_(None))
 
+        # Both write, so they run in a worker thread, as form routes do (app/forms.py).
         async def on_model_delete(self, model, request):
+            from starlette.concurrency import run_in_threadpool
+
             from app.db import SessionLocal
             from app.trips import who
-            with SessionLocal() as s:                   # SQLite gives the id out again
-                who.stop_waiting(s, model.id)
-                s.commit()
+            going = model.id
+
+            def work():
+                with SessionLocal() as s:               # SQLite gives the id out again
+                    who.stop_waiting(s, going)
+                    s.commit()
+            await run_in_threadpool(work)
 
         async def after_model_delete(self, model, request):
             # Their homes and profiles too, or the next traveller made would get
             # them, with no mark left to say whose they are (D-294).
+            from starlette.concurrency import run_in_threadpool
+
             from app.db import SessionLocal
-            with SessionLocal() as s:
-                for M in (models.HomeProfile, models.PackingProfile, models.DiscoveryProfile):
-                    s.query(M).filter(M.traveler_id == model.id).delete(
-                        synchronize_session=False)
-                s.commit()
+            gone = model.id
+
+            def work():
+                with SessionLocal() as s:
+                    for M in (models.HomeProfile, models.PackingProfile,
+                              models.DiscoveryProfile):
+                        s.query(M).filter(M.traveler_id == gone).delete(
+                            synchronize_session=False)
+                    s.commit()
+            await run_in_threadpool(work)
 
         async def on_model_change(self, data, model, is_created, request):
             if model is None:                           # brought into a household just now
@@ -199,12 +214,18 @@ def mount_admin(app, engine) -> None:
             # A placeholder is skipped everywhere (D-100): someone with a login
             # would vanish from their trips' preferences unasked (D-289).
             if data.get("generic") and not model.generic and not is_created:
+                from starlette.concurrency import run_in_threadpool
+
                 from app.db import SessionLocal
                 from app.trips import who
-                with SessionLocal() as s:
-                    if who.with_login(s, [model.id]):
-                        raise ValueError(f"{model.display_name} has a login, so they can't be "
-                                         "a placeholder guest. Unlink their account first.")
+                changing = model.id
+
+                def has_login():
+                    with SessionLocal() as s:
+                        return bool(who.with_login(s, [changing]))
+                if await run_in_threadpool(has_login):
+                    raise ValueError(f"{model.display_name} has a login, so they can't be "
+                                     "a placeholder guest. Unlink their account first.")
             # D-265: a traveller belongs to whoever makes them, here the admin.
             if is_created and not model.owner_id:
                 from app import scope

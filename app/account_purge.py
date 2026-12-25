@@ -68,6 +68,7 @@ _STEPS: dict[str, str] = {
     "trip_budget_travelers": "trips",
     "trip_members": "surviving_trips", "trip_links": "surviving_trips",
     "trip_share_requests": "surviving_trips",
+    "linked_trips": "linked",
     "trip_expenses": "surviving_trips", "roster_waits": "surviving_trips",
     "trip_expense_comments": "surviving_trips", "trip_budget_items": "surviving_trips",
     "trip_rates": "surviving_trips",
@@ -123,6 +124,8 @@ class Result:
     files: list[Path] = field(default_factory=list)       # other people's files on deleted trips
     folders: list[Path] = field(default_factory=list)     # the leaver's own folders
     mail_ids: list[str] = field(default_factory=list)     # Captured mail to move to Trash
+    # Hosts to tell once this is committed, each with its credential (SPEC-14 §6.2).
+    farewells: list = field(default_factory=list, repr=False)
     traveller: str = ""                                    # "", "guest" or "deleted"
 
     def add(self, table: str, n: int | None) -> None:
@@ -214,11 +217,13 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
             User.traveler_id == tid, User.id != uid).count():
         tid = None
 
+    _linked(session, uid, res)
     doomed_guests = _trips(session, uid, tid, choices, res)
     _surviving_trips(session, uid, tid, res)
     _per_person(session, uid, res)
     _own(session, uid, res)
     _captures(session, uid, res)
+    _hold_everyone(session, uid, tid, doomed_guests)
     # Before the travellers: the people without a login whom the leaver added stay
     # with the household, as another manager's (SPEC-16 §6).
     _household(session, uid, res)
@@ -262,6 +267,24 @@ def _delete(session: Session, res: Result, model, *where) -> int:
     return n or 0
 
 
+# --- trips on other servers (SPEC-14 §6.2) ---------------------------------------------
+def _linked(session: Session, uid: str, res: Result) -> None:
+    """Their copies go, with the credentials: never handed over, whoever else is on
+    the trip, because it isn't the leaver's to give. The hosts are told after the
+    commit (`app/account_deletion.py`)."""
+    from app import linked_trips
+    from app.models import LinkedTrip
+    from app.trips.purge import purge_trip
+    linked_trips.let_go(session, uid)
+    res.farewells = linked_trips.farewells(session, uid)
+    copies = session.query(Trip).filter(Trip.owner_id == uid, ~scope.not_linked()).all()
+    res.add("linked_trips", session.query(LinkedTrip).filter(LinkedTrip.user_id == uid).count())
+    for trip in copies:
+        purge_trip(session, trip)
+    session.flush()
+    _delete(session, Result(), LinkedTrip, LinkedTrip.user_id == uid)
+
+
 # --- trips (§3.4) ---------------------------------------------------------------------
 def _trips(session: Session, uid: str, tid: int | None, choices: dict | None,
            res: Result) -> set[int]:
@@ -270,7 +293,7 @@ def _trips(session: Session, uid: str, tid: int | None, choices: dict | None,
     from app.trips import who
     from app.trips.purge import purge_trip
     doomed_guests: set[int] = set()
-    for trip in session.query(Trip).filter(Trip.owner_id == uid).order_by(Trip.id).all():
+    for trip in session.query(Trip).filter(scope.own_trips(uid)).order_by(Trip.id).all():
         action, heir = decide(session, trip, choices, leaver_id=uid)
         if action == HAND:
             from app import trip_links
@@ -453,6 +476,28 @@ def _hold_traveller(session: Session, traveler_id: int) -> TravelerIdentity | No
     return session.get(TravelerIdentity, traveler_id, populate_existing=True)
 
 
+def _marked(session: Session, uid: str) -> set[int]:
+    """The travellers that still hold something of the leaver's own (D-294)."""
+    from app.trips import who
+    return {i for (i,) in session.query(TravelerIdentity.id).filter(
+        or_(*(getattr(TravelerIdentity, c) == uid for c in who.PARTS.values())))}
+
+
+def _hold_everyone(session: Session, uid: str, tid: int | None,
+                   doomed_guests: set[int]) -> None:
+    """Everyone the steps below may change, held at once: the households, then the
+    people by id, as an account being linked holds the two it moves between
+    (authn.link_traveller). Taken step by step, each could wait for the other. The
+    steps look again, and find nobody they don't already hold."""
+    from app import households
+    session.flush()
+    households.hold_for_deletion(session, uid)
+    owned = {i for (i,) in session.query(TravelerIdentity.id)
+             .filter(TravelerIdentity.owner_id == uid)}
+    for i in sorted(_marked(session, uid) | owned | doomed_guests | ({tid} - {None})):
+        _hold_traveller(session, i)
+
+
 def _delete_parts(session: Session, res: Result, row: TravelerIdentity, parts) -> None:
     from app.trips import who
     for part in parts:
@@ -477,9 +522,7 @@ def _traveller(session: Session, uid: str, tid: int | None, doomed_guests: set[i
     # What is the leaver's goes (D-294): on their traveller, with what nobody in
     # particular entered there, and on any they were linked to once, whoever is
     # linked there now. Never what another account finds again when it is linked.
-    held = {i for (i,) in session.query(TravelerIdentity.id).filter(
-        or_(*(getattr(TravelerIdentity, c) == uid for c in who.PARTS.values())))}
-    for i in sorted(held | ({tid} if tid is not None else set())):
+    for i in sorted(_marked(session, uid) | ({tid} if tid is not None else set())):
         row = _hold_traveller(session, i)
         if row is None:
             continue

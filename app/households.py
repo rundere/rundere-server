@@ -298,7 +298,8 @@ def people(session: Session, household_id: str) -> list[TravelerIdentity]:
 
 def can_bring(session: Session, user) -> list[TravelerIdentity]:
     """Who this person could bring in: travellers they made themself, that no
-    account and no household has. Never someone else's (D-265)."""
+    account and no household has. Never someone else's (D-265), nor a name on a trip
+    they joined on another server (SPEC-14 §6.1)."""
     return (session.query(TravelerIdentity)
             .filter(*_bringable(user)).order_by(TravelerIdentity.display_name).all())
 
@@ -306,7 +307,7 @@ def can_bring(session: Session, user) -> list[TravelerIdentity]:
 def _bringable(user) -> tuple:
     # Not `self`: its homes and preferences are also the server's defaults.
     return (TravelerIdentity.owner_id == user.id, TravelerIdentity.household_id.is_(None),
-            TravelerIdentity.kind != "self", scope.no_account())
+            TravelerIdentity.kind != "self", scope.own_people(), scope.no_account())
 
 
 def _hold_person(session: Session, traveler_id: int, *where) -> TravelerIdentity:
@@ -340,7 +341,8 @@ def _free_name(session: Session, person: TravelerIdentity, owner_id: str) -> str
     leaving one, or changing hands, must never fail on one."""
     session.flush()
     taken = {n for (n,) in session.query(TravelerIdentity.display_name).filter(
-        TravelerIdentity.owner_id == owner_id, TravelerIdentity.id != person.id)}
+        TravelerIdentity.owner_id == owner_id, TravelerIdentity.id != person.id,
+        scope.own_people())}
     name, n = person.display_name, 2
     while name in taken:
         name, n = f"{person.display_name[:MAX_PERSON_NAME - 6]} ({n})", n + 1
@@ -381,7 +383,7 @@ def add_person(session: Session, user, name: str) -> int:
         raise Refused(f"Someone in the household is called {name}. Choose another name.")
     if session.query(TravelerIdentity.id).filter(
             TravelerIdentity.owner_id == user.id, TravelerIdentity.household_id.is_(None),
-            TravelerIdentity.display_name == name).first() is not None:
+            scope.own_people(), TravelerIdentity.display_name == name).first() is not None:
         raise Refused(f"You already have a traveller called {name}. "
                       "Bring them in, or choose another name.")
     person = TravelerIdentity(display_name=name, kind="guest", owner_id=user.id,
@@ -591,7 +593,8 @@ def approve_link(session: Session, user, traveler_id: int, user_id: str) -> None
 
     Being on a trip with an account means editing it (D-199), which a manager
     can only give for the household's own trips. On every other one the person
-    stays a name until that trip's owner agrees (`awaiting_owner`)."""
+    stays a name until that trip's owner agrees (`awaiting_owner`). A copy of a trip
+    on another server is only ever its joiner's, so there is nothing to agree to."""
     askers = _hold_askers(session, traveler_id, user_id)
     person = _person(session, user, traveler_id)
     home_id = person.household_id
@@ -609,7 +612,8 @@ def approve_link(session: Session, user, traveler_id: int, user_id: str) -> None
     inside = [m.user_id for m in _all(session, home_id)] + [user_id]
     session.query(TripTraveler).filter(
         TripTraveler.traveler_id == person.id,
-        TripTraveler.trip_id.notin_(session.query(Trip.id).filter(Trip.owner_id.in_(inside)))
+        TripTraveler.trip_id.notin_(session.query(Trip.id).filter(
+            or_(Trip.owner_id.in_(inside), ~scope.not_linked())))
     ).update({"awaiting_owner": True}, synchronize_session=False)
     _out(session, person, user_id)       # D-265: a linked traveller is their account's
     _drop_requests(session, person.id, askers)    # who else said they were them
@@ -842,18 +846,24 @@ def decline(session: Session, user, invite_id: str) -> None:
 
 
 # ------------------------------------------------------------------ housekeeping
+def hold_for_deletion(session: Session, user_id: str) -> list[str]:
+    """The households `account_deleted` changes, held. All of them before anything
+    is read, and in one order, so two accounts going at once can't wait for each
+    other. The purge asks first of all, as people are held after households."""
+    _hold_account(session, user_id)
+    homes = {h for (h,) in session.query(HouseholdInvite.household_id).filter(
+        HouseholdInvite.created_by == user_id)}
+    homes |= {h for (h,) in session.query(HouseholdMember.household_id).filter(
+        HouseholdMember.user_id == user_id)}
+    return [h for h in sorted(homes) if _lock(session, h)]
+
+
 def account_deleted(session: Session, user_id: str) -> dict[str, int]:
     """What deleting an account does here (§6), in the purge's transaction.
     Returns how many rows went, by table."""
     gone = {}
-    _hold_account(session, user_id)
     sent = HouseholdInvite.created_by == user_id
-    homes = {h for (h,) in session.query(HouseholdInvite.household_id).filter(sent)}
-    homes |= {h for (h,) in session.query(HouseholdMember.household_id).filter(
-        HouseholdMember.user_id == user_id)}
-    # All of them before anything is read, and in one order, so two accounts
-    # going at once can't wait for each other.
-    still = [h for h in sorted(homes) if _lock(session, h)]
+    still = hold_for_deletion(session, user_id)
     me = _member(session, user_id)        # afresh: a manager may have removed them meanwhile
     if me is not None and me.household_id in still:
         home_id, managed_it = me.household_id, me.role == MANAGER

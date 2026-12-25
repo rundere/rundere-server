@@ -107,10 +107,11 @@ def hold_own(session: Session, user) -> TravelerIdentity:
     session.flush()
     session.query(TravelerIdentity).filter(TravelerIdentity.id == tid).update(
         {"kind": TravelerIdentity.kind}, synchronize_session=False)
-    if session.query(User.traveler_id).filter(User.id == user.id).scalar() != tid:
-        raise CantAct
-    row = session.get(TravelerIdentity, tid, populate_existing=True)
+    row = None
+    if session.query(User.traveler_id).filter(User.id == user.id).scalar() == tid:
+        row = session.get(TravelerIdentity, tid, populate_existing=True)
     if row is None:
+        session.rollback()                 # let go before the page that says so is made
         raise CantAct
     return row
 
@@ -124,6 +125,7 @@ def acting_for(session: Session, request, *, write: bool = False) -> Acting:
     for_id = int(want) if want.isascii() and want.isdigit() and len(want) < 10 else None
     if write and want and for_id != user.traveler_id:
         if for_id is None or hold(session, user, for_id) is None:
+            session.rollback()             # what `hold` took, before the page is made
             raise CantAct
     elif write and user.traveler_id is not None:
         hold_own(session, user)

@@ -316,7 +316,8 @@ def own_people(session: Session, user: User) -> dict[str, TravelerIdentity]:
     """The person's own people who could be reused for a name in a file, by
     name. Never someone with a login: being on a trip's roster lets them see and
     edit it (D-199), and a file must not open a trip to anyone."""
-    rows = (session.query(TravelerIdentity).filter(TravelerIdentity.owner_id == user.id)
+    rows = (session.query(TravelerIdentity).filter(TravelerIdentity.owner_id == user.id,
+                                                    scope.own_people())
             .order_by(TravelerIdentity.id).all())
     logins = who.with_login(session, [r.id for r in rows])
     out: dict[str, TravelerIdentity] = {}
@@ -435,7 +436,7 @@ def _write_people(session: Session, user: User, tf: TripFile, *, me: str | None,
     whoever made it, so it gets no special treatment."""
     mine = own_people(session, user)
     taken = {n for (n,) in session.query(TravelerIdentity.display_name)
-             .filter(TravelerIdentity.owner_id == user.id).all()}
+             .filter(TravelerIdentity.owner_id == user.id, scope.own_people()).all()}
     out: dict[str, TravelerIdentity] = {}
     for ref, name in tf.names.items():
         ident = None

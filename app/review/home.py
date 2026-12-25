@@ -25,10 +25,13 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
 
 from app import scope
+from app.acting import CantAct
 from app.config import settings
 from app.db import get_session
+from app.forms import form_data
 from app.models import HomeProfile
 from app.resolving import OWNER_HOMES, home_rows_query, self_traveler_id
 from app.trips import who
@@ -177,9 +180,14 @@ def _num(v: str) -> float | None:
 
 @router.post("", response_class=HTMLResponse)
 @router.post("/", response_class=HTMLResponse)
-async def save(request: Request, session: Session = Depends(get_session)):
-    form = dict((await request.form()))
-    tid = _my_traveler(session, request, write=True)
+def save(request: Request, form: FormData = Depends(form_data),
+         session: Session = Depends(get_session)):
+    form = dict(form)
+    # Only looked at here. The person is held once there is something to write, so
+    # that a form with a mistake in it never holds anyone up (`acting.hold_own`).
+    tid = _my_traveler(session, request)
+    if request.state.acting.refused:
+        raise CantAct
     edit_id = form.get("edit_id")
     kind = form.get("kind") or "home_airport"
     label = (form.get("label") or "").strip()
@@ -207,6 +215,7 @@ async def save(request: Request, session: Session = Depends(get_session)):
                                           _page_ctx(session, tid, error=error, form=form,
                                                     acting=request.state.acting))
 
+    tid = _my_traveler(session, request, write=True)
     acting = request.state.acting
     target = (_mine(session, tid, edit_id, acting.account) if edit_id else None) or HomeProfile()
     who.start_over(session, acting.traveler, acting.account, "homes")
@@ -240,7 +249,7 @@ def delete(profile_id: int, request: Request,
     p = _mine(session, tid, profile_id, request.state.acting.account)
     if p is not None:
         session.delete(p)
-        session.commit()
+    session.commit()                       # nothing deleted: let go of the person too
     # Fragment (#home-app), same reason as save(): the delete button swaps this
     # into #home-app, so it must not carry the page header.
     return templates.TemplateResponse(request, "_home_app.html",

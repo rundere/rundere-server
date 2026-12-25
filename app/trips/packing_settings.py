@@ -24,9 +24,11 @@ from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
 
 from app import scope
 from app.db import get_session
+from app.forms import form_data
 from app.models import (Bag, InventoryItem, PackingProfile, PackingTemplate,
                         PackingTemplateItem, TravelerIdentity)
 from app.trips import who
@@ -177,11 +179,11 @@ def edit_packing_profile(request: Request, session: Session = Depends(get_sessio
 
 
 @router.post("", response_class=HTMLResponse)
-async def save_packing_profile(request: Request, session: Session = Depends(get_session)):
+def save_packing_profile(request: Request, form: FormData = Depends(form_data),
+                         session: Session = Depends(get_session)):
     """Save the answers and preferences, then seed the inventory and bags from
     them (SPEC-5 §6.3), add-only. Read from the raw form: Q5's bag counts are
     one field per bag."""
-    form = await request.form()
     answers = questionnaire_answers(
         style=form.get("style"), footwear=form.get("footwear"),
         clothing=form.getlist("clothing"), care=form.getlist("care"),
@@ -595,12 +597,12 @@ def _after_template_save(form, tpl) -> RedirectResponse:
 
 
 @router.post("/templates/add-item", response_class=HTMLResponse)
-async def template_add_item(request: Request, session: Session = Depends(get_session)):
+def template_add_item(request: Request, form: FormData = Depends(form_data),
+                      session: Session = Depends(get_session)):
     """The template page's Add button (htmx): put a hand-typed thing in the
     inventory, or find the one already there by name, and redraw the item
     list with it ticked, keeping what's ticked so far. The template itself
     isn't saved until Save template (YONDER-62 item 15)."""
-    form = await request.form()
     user, uid = _owner(request)
     ticked = set(form.getlist("item"))
     qtys = {k[4:]: _qty(v) for k, v in form.items() if k.startswith("qty:") and v.strip()}
@@ -627,8 +629,8 @@ async def template_add_item(request: Request, session: Session = Depends(get_ses
 
 
 @router.post("/templates")
-async def template_create(request: Request, session: Session = Depends(get_session)):
-    form = await request.form()
+def template_create(request: Request, form: FormData = Depends(form_data),
+                    session: Session = Depends(get_session)):
     user, uid = _owner(request)
     type_key = form.get("type") or ""
     keyword = (form.get("keyword") or "").strip()[:64]
@@ -656,10 +658,9 @@ def template_edit(template_id: str, request: Request, session: Session = Depends
 
 
 @router.post("/templates/{template_id}")
-async def template_save(template_id: str, request: Request,
-                        session: Session = Depends(get_session)):
+def template_save(template_id: str, request: Request, form: FormData = Depends(form_data),
+                  session: Session = Depends(get_session)):
     tpl = scope.require_own(session, _owner(request)[0], PackingTemplate, template_id)
-    form = await request.form()
     name = (form.get("name") or "").strip()[:128]
     if name:
         tpl.name = name

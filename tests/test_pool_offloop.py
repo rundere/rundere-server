@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 import app.main as main_mod
 import app.mcp_server as mcp_mod
 from app.config import settings
-from app.db import _engine_kwargs, engine
+from app.db import _engine_kwargs, engine, get_session
 from app.main import app
 from app.models import Base
 
@@ -60,6 +60,43 @@ def test_mcp_bearer_check_runs_off_the_event_loop(monkeypatch):
     assert r.status_code == 401
     assert spy.calls == 1
     assert spy.on_loop == 0
+
+
+def _async_with_a_session() -> set[str]:
+    """Every async route and async dependency that is given a database session, or
+    opens one itself."""
+    found = set()
+
+    def look(call, given):
+        call = inspect.unwrap(call)
+        if not (inspect.iscoroutinefunction(call) or inspect.isasyncgenfunction(call)):
+            return
+        if given or "SessionLocal" in inspect.getsource(call):
+            found.add(f"{call.__module__}.{call.__qualname__}")
+
+    def walk_dependant(d):
+        look(d.call, any(x.call is get_session for x in d.dependencies))
+        for x in d.dependencies:
+            walk_dependant(x)
+
+    def walk(routes):
+        for r in routes:
+            inner = getattr(r, "original_router", None)       # include_router keeps these
+            if inner is not None:
+                walk(inner.routes)
+            elif getattr(r, "dependant", None) is not None:
+                walk_dependant(r.dependant)
+            elif inspect.isfunction(getattr(r, "endpoint", None)):
+                look(r.endpoint, False)
+            elif not r.path.startswith("/admin"):             # SQLAdmin's own pages
+                walk(getattr(r, "routes", None) or [])
+    walk(app.routes)
+    return found
+
+
+def test_routes_with_the_database_run_in_a_worker_thread():
+    """A form or a body is read as a dependency (app/forms.py), and the route is `def`."""
+    assert _async_with_a_session() == set()
 
 
 def test_health_is_async_and_db_free(monkeypatch):

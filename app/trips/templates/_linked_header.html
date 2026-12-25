@@ -1,0 +1,16 @@
+{# SPEC-14 §6: where this trip lives and how old the copy is. The page shows the copy at
+   once; when it is old, the first line below asks for a newer one and reloads. #}
+{% if request.query_params.get("joined") == "already" %}<p class="bp-trip-notes" role="status">You already joined this trip.</p>{% endif %}
+<p class="bp-trip-notes yn-any-text"{% if linked.stale %} hx-post="/trips/{{ trip.id }}/linked/refresh" hx-trigger="load" hx-swap="none"{% endif %}>From
+  <strong>{{ linked.host }}</strong> · Last updated {{ linked.updated }}.{% if linked.note %} {{ linked.note }}{% endif %}</p>
+{% if linked.seen %}
+<form method="post" action="/trips/{{ trip.id }}/linked/confirm">
+  <input type="hidden" name="server_id" value="{{ linked.seen }}">
+  <button class="btn btn-secondary bp-sm" type="submit">Continue with this server</button>
+</form>
+{% elif linked.retry %}
+<form method="post" action="/trips/{{ trip.id }}/linked/refresh">
+  <input type="hidden" name="again" value="true">
+  <button class="btn btn-secondary bp-sm" type="submit">Try again</button>
+</form>
+{% endif %}

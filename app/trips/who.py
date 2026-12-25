@@ -193,7 +193,10 @@ def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int
     too. A booking that names them, or picking them again, isn't agreeing.
 
     - Waiting on any trip of the owner's, or when taken off one (RosterWait).
-    - Or on every trip of someone else's where the owner sees them."""
+    - Or on every trip of someone else's where the owner sees them.
+
+    A trip the owner joined on another server says nothing either way: its host put
+    them there (SPEC-14 §6.1)."""
     from app import scope
     from app.models import Trip, User
     ids = {int(t) for t in traveler_ids}
@@ -204,7 +207,7 @@ def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int
         return set()
     rows = (session.query(TripTraveler.traveler_id, TripTraveler.awaiting_owner)
             .join(Trip, Trip.id == TripTraveler.trip_id)
-            .filter(TripTraveler.traveler_id.in_(ids)))
+            .filter(TripTraveler.traveler_id.in_(ids), scope.not_linked()))
     waits = {t for t, _ in rows.filter(TripTraveler.awaiting_owner.is_(True),
                                        Trip.owner_id == owner_id)}
     waits |= {t for (t,) in session.query(RosterWait.traveler_id).filter(
@@ -313,6 +316,15 @@ def remove_from_roster(session: Session, trip_id: str, traveler_id: int) -> bool
 # D-289, amending D-251: being put on a trip by someone else isn't agreeing that
 # your diet, allergies, budget and mobility shape it.
 
+def _elsewhere(session: Session, trip_id: str) -> bool:
+    """Is this the copy of a trip on another server (SPEC-14 §6.2)? That server plans it.
+    Joining it here says nothing about preferences, there or here, so nobody on it is
+    asked, counted or listed as missing, and there is no answer to give."""
+    from app import scope
+    from app.models import Trip
+    return scope.is_linked(session.get(Trip, trip_id))
+
+
 def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
     """(who counts, who doesn't) on a trip, each by name. The one place that
     decides whose preferences are read for anyone but themself.
@@ -333,7 +345,7 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
     from app.models import TravelerIdentity
     rows = {r.traveler_id: r for r in
             session.query(TripTraveler).filter(TripTraveler.trip_id == trip_id).all()}
-    if not rows:
+    if not rows or _elsewhere(session, trip_id):
         return [], []
     asking = settings.auth_required
     logins = with_login(session, rows) if asking else set()
@@ -360,7 +372,7 @@ def my_answer(session: Session, trip_id: str, ident) -> dict | None:
     and when. None when there is nothing to ask them. For the person alone:
     never build it for someone else."""
     row = (session.get(TripTraveler, {"trip_id": trip_id, "traveler_id": ident.id})
-           if _can_be_asked(session, ident) else None)
+           if _can_be_asked(session, ident) and not _elsewhere(session, trip_id) else None)
     if row is None or row.awaiting_owner:      # not on the trip until let in (SPEC-16 §6)
         return None
     at = row.prefs_no_at or row.prefs_yes_at           # both set reads as no, everywhere
@@ -388,7 +400,8 @@ def answer(session: Session, trip_id: str, user, include: bool) -> bool:
     from app.models import TravelerIdentity, User
     ident = (session.get(TravelerIdentity, user.traveler_id)
              if user is not None and user.traveler_id is not None else None)
-    if not _can_be_asked(session, ident) or not _still_linked(session, user.id, ident.id):
+    if (not _can_be_asked(session, ident) or _elsewhere(session, trip_id)
+            or not _still_linked(session, user.id, ident.id)):
         return False
     said, other = TripTraveler.prefs_yes_at, TripTraveler.prefs_no_at
     if not include:
@@ -414,7 +427,10 @@ def unanswered_trips(session: Session, ident) -> set[str]:
     """The trips this person hasn't answered on, for Home's question."""
     if not _can_be_asked(session, ident):
         return set()
+    from app import scope
+    from app.models import Trip
     return {t for (t,) in session.query(TripTraveler.trip_id)
+            .join(Trip, Trip.id == TripTraveler.trip_id).filter(scope.not_linked())
             .filter(TripTraveler.traveler_id == ident.id, TripTraveler.awaiting_owner.is_(False),
                     TripTraveler.prefs_yes_at.is_(None),
                     TripTraveler.prefs_no_at.is_(None))}
@@ -543,8 +559,9 @@ def login_added(session: Session, traveler_id: int | None, user_id: str) -> None
 
 def stored(session: Session, ident, part: str):
     """The rows of a part (not "details", which are on the traveller itself). For the
-    `self` traveller that includes those that name nobody, which are read as theirs:
-    0075 gave them to it, but a home saved before there was one still has no traveller."""
+    `self` traveller that includes those that name nobody, which are or were read as
+    theirs: 0075 gave them to it, except an older profile beside one of its own, and a
+    home saved before there was a `self` still has no traveller."""
     from app.models import DiscoveryProfile, HomeProfile, PackingProfile
     from app.resolving import self_traveler_id
     model = {"preferences": DiscoveryProfile, "homes": HomeProfile,
@@ -555,13 +572,21 @@ def stored(session: Session, ident, part: str):
     return session.query(model).filter(whose)
 
 
-def _name_the_unnamed(session: Session, ident) -> None:
+def first_account(session: Session, traveler_id: int) -> None:
+    """The server's first account is made, for this traveller. What was saved while
+    nobody signed in, before there was a `self` to save it on, is that person's: a
+    profile that names nobody is shown to no one from here on (D-294)."""
+    from app.models import TravelerIdentity
+    _name_the_unnamed(session, session.get(TravelerIdentity, traveler_id))
+
+
+def _name_the_unnamed(session: Session, ident, parts=("homes", "packing", "preferences")) -> None:
     """Rows that name nobody were shown as this `self` traveller's: from here on they
     are, so they can't turn up as another's if an admin changes who `self` is. As 0075
     did: all the homes, and a profile only where it has none of its own."""
-    if ident.kind != "self":
+    if ident is None or ident.kind != "self":
         return
-    for part in ("homes", "packing", "preferences"):
+    for part in parts:
         rows = stored(session, ident, part).all()
         if part != "homes" and any(r.traveler_id is not None for r in rows):
             continue
@@ -646,7 +671,7 @@ def relinked(session: Session, user_id: str, old: int | None, new: int | None) -
             # with them gone it must not start to count the other person's.
             _forget(session, old, "prefs_yes_at")
         _keep_for(ident, user_id)             # however it came to be linked
-        _name_the_unnamed(session, ident)
+        _name_the_unnamed(session, ident, ("homes",))
     if ident is not None and ident.owner_id == user_id:
         # They own the traveller while they are it (D-265). After that it is a pair's
         # other account's, or nobody's, which is the admins': not the ex-account's

@@ -180,6 +180,19 @@ once. It works for one person, for 7 days.
 - **Remove** stops it, and their server is told to delete its copy. What already
   reached their server can't be called back.
 
+### Joining a trip on another server
+
+Got such a link? If your server allows it (`TX_LINKS_JOIN`), open **Trips → Join a trip**
+and paste it, or open the link and type your own server's address. You see the trip and
+who invites you, and what they will see of you, before you press **Join**.
+
+- **The trip appears in your list** with the name of the server it is on. You can read it,
+  and write about it in your own Journal, but not change it.
+- **It updates by itself,** and when you open it. If the other server doesn't answer, you
+  keep the last copy and see how old it is.
+- **Leave trip** deletes the copy. If the owner stops sharing, the copy goes too and Trips
+  tells you. Your Journal entries stay either way.
+
 ### Discovery — the pre-trip briefing
 
 Click **Run Discovery** on a trip to generate a local research pass over nine

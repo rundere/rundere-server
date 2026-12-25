@@ -63,7 +63,7 @@ def _linkable_trips(session: Session, item: TravelItem) -> list:
     capture (no owner) keeps the pre-4.1 behaviour and considers every trip."""
     from app.models import Trip, User
     user = session.get(User, item.owner_id) if item.owner_id else None
-    q = session.query(Trip)
+    q = session.query(Trip).filter(scope.not_linked())
     trips = (q.filter(scope.filing_trip_filter(session, user)) if user else q).all()
     # D-269: a cancelled trip takes nothing in by itself, so a rebooking for the
     # same dates isn't filed into it. A person can still file into it by hand.
@@ -192,7 +192,7 @@ def load_identities(session: Session, owner_id: str | None = None,
     Never log an owned capture with the unscoped list: a name on it would put a
     stranger's account on the trip (D-270)."""
     from app.models import TravelerIdentity, User
-    q = session.query(TravelerIdentity)
+    q = session.query(TravelerIdentity).filter(scope.own_people())
     own = None                            # None = every one, aliases and all
     if scoped and owner_id:
         owner = session.get(User, owner_id)

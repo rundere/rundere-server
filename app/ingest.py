@@ -13,11 +13,11 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
 from app import auth
 from app.config import settings
 from app.db import get_session
+from app.forms import raw_body
 from app.models import Artifact, IngestBatch
 
 log = logging.getLogger("yonder.ingest")
@@ -54,11 +54,9 @@ def store_batch(session: Session, body: bytes, payload: dict,
 
 
 @router.post("/ingest", status_code=202)
-async def ingest(request: Request, session: Session = Depends(get_session)):
-    body = await request.body()
-    # Everything after the body read is blocking DB work: keep it off the
-    # event loop (YONDER-178).
-    return await run_in_threadpool(_ingest, session, request.headers, body)
+def ingest(request: Request, body: bytes = Depends(raw_body),
+           session: Session = Depends(get_session)):
+    return _ingest(session, request.headers, body)
 
 
 def _ingest(session: Session, headers, body: bytes):

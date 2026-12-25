@@ -15,7 +15,8 @@ links), as `profile_user_id` already is for the discovery profile (D-289).
 - **Homes from before 4.1 that name nobody** become the `self` traveller's (the first
   by id), whose pages have always shown them. So do the oldest packing and discovery
   profile that name nobody, where it has none of its own. Without a `self` traveller
-  they stay the server's.
+  they stay the server's. A profile left naming nobody stays in the table, and is
+  shown to no one while people sign in.
 
 Safe to run again, and on a fresh database (the baseline is built from the
 current models, which already have these). Marks are filled in only when their
@@ -26,21 +27,23 @@ them the same.) What an unlinked account left is then shown
 to whoever looks after the traveller, and upgrading again can't tell.
 
 Revision ID: 0075
-Revises: 0068
+Revises: 0072
 """
 import sqlalchemy as sa
 from alembic import op
 
 revision = "0075"
-down_revision = "0068"
+down_revision = "0072"
 branch_labels = None
 depends_on = None
 
 MARKS = ("details_user_id", "homes_user_id", "packing_user_id")
 people = sa.table("traveler_identities", sa.column("id", sa.Integer),
                   sa.column("display_name", sa.String), sa.column("owner_id", sa.String),
-                  sa.column("profile_user_id", sa.String),
+                  sa.column("profile_user_id", sa.String), sa.column("link_id", sa.String),
                   *(sa.column(c, sa.String) for c in MARKS))
+# Never a name that came with a linked trip (SPEC-14 §6.1): nobody is that traveller.
+ours = people.c.link_id.is_(None)
 users = sa.table("users", sa.column("id", sa.String), sa.column("traveler_id", sa.Integer))
 
 
@@ -57,9 +60,9 @@ def upgrade() -> None:
         linked = sa.select(users.c.traveler_id).where(users.c.traveler_id.isnot(None))
         account = (sa.select(sa.func.min(users.c.id)).where(users.c.traveler_id == people.c.id)
                    .having(sa.func.count() == 1).scalar_subquery())
-        op.execute(people.update().where(people.c.id.in_(linked))
+        op.execute(people.update().where(ours, people.c.id.in_(linked))
                    .values(dict.fromkeys(added, account)))
-        op.execute(people.update().where(people.c.id.notin_(linked))
+        op.execute(people.update().where(ours, people.c.id.notin_(linked))
                    .values(dict.fromkeys(added, people.c.profile_user_id)))
     _name_the_unnamed()
     _own_themselves()
@@ -68,7 +71,7 @@ def upgrade() -> None:
 def _name_the_unnamed() -> None:
     bind = op.get_bind()
     me = bind.execute(sa.text(
-        "SELECT min(id) FROM traveler_identities WHERE kind = 'self'")).scalar()
+        "SELECT min(id) FROM traveler_identities WHERE kind = 'self' AND link_id IS NULL")).scalar()
     if me is None:
         return
     bind.execute(sa.text("UPDATE home_profiles SET traveler_id = :me "
@@ -91,11 +94,11 @@ def _own_themselves() -> None:
     rows = bind.execute(
         sa.select(people.c.id, people.c.display_name, sole.c.account)
         .join(sole, sole.c.traveler_id == people.c.id)
-        .where(sa.or_(people.c.owner_id.is_(None), people.c.owner_id != sole.c.account))
+        .where(ours, sa.or_(people.c.owner_id.is_(None), people.c.owner_id != sole.c.account))
         .order_by(people.c.id)).all()
     for tid, base, account in rows:
         taken = {n for (n,) in bind.execute(sa.select(people.c.display_name).where(
-            people.c.owner_id == account, people.c.id != tid))}
+            ours, people.c.owner_id == account, people.c.id != tid))}
         name, n = base, 2
         while name in taken:
             name, n = f"{base[:120]} ({n})", n + 1
