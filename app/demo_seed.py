@@ -629,10 +629,10 @@ def _seed_discover(session, user, trips):
 
 
 def refresh_discover(session, user, trips) -> None:
-    from app.resolving import load_home_profiles
+    from app.resolving import load_homes_for_user
     from app.trips.routes import _airport_resolver, _resolvers
     from discover.runner import run_discovery
-    homes = load_home_profiles(session, user.traveler_id)
+    homes = load_homes_for_user(session, user.id)
     with offline_feeds():
         for t in trips:
             run_discovery(session, t, resolve_airport=_airport_resolver(),
@@ -656,10 +656,10 @@ def _seed_packing(session, user, trip):
                              answers=DEMO_PACKING)
         session.commit()
         with offline_feeds():
-            from app.resolving import load_home_profiles
+            from app.resolving import load_homes_for_user
             generate_plan(session, trip, resolve_airport=_airport_resolver(),
                           geocoder=SeedGeocoder(), user_id=user.id,
-                          home_profiles=load_home_profiles(session, user.traveler_id),
+                          home_profiles=load_homes_for_user(session, user.id),
                           traveler_id=user.traveler_id)
     except Exception:                       # pragma: no cover - a showcase extra
         log.exception("demo packing plan failed; the trip has no packing list")

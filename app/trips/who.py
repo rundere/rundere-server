@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
@@ -486,34 +487,85 @@ def _forget(session: Session, traveler_id: int, *columns: str) -> None:
         dict.fromkeys(columns), synchronize_session="fetch")
 
 
-# --------------------------------------------------------------------------- whose profile it is
-# `TravelerIdentity.profile_user_id` (D-289): the account whose own words the
-# discovery profile is. NULL: whoever looks after the traveller entered it, or
+# --------------------------------------------------------------------------- whose words they are
+# D-294, from D-289: what a person entered about themself is that account's. A
+# traveller remembers whose each part is (users.id), so a login that is unlinked
+# leaves nothing for whoever looks after the traveller to read, and the same
+# account finds it again. NULL: whoever looks after the traveller entered it, or
 # two accounts from before 5.3 share the traveller and both see it.
+#
+# One mark per part, because saving one page replaces that page and nothing
+# else: a home added by an admin must not delete the person's allergies, or
+# uncover their nationality.
+PARTS = {"preferences": "profile_user_id", "details": "details_user_id",
+         "homes": "homes_user_id", "packing": "packing_user_id"}
+_WORDS = {"preferences": "preferences", "details": "travel details",
+          "homes": "homes", "packing": "packing answers"}
+# The travel details. Not the name, which stays visible to everyone on a trip.
+DETAILS = ("nationality", "base_currency", "timezone", "notes", "aliases", "airtrail_user_id")
 ANYONE = object()                  # sign-in off: one person, who sees everything
 
-PROFILE_IS_ANOTHERS = (
-    "Another account kept the preferences saved for this traveller. Anything it entered "
-    "is that person's, so it isn't shown here. Saving replaces it, for good.")
+
+def profile_hidden(ident, account, part: str = "preferences") -> bool:
+    """Is this part of the traveller another account's than `account` (a user id;
+    None for someone looking after the traveller; ANYONE)? Then it is shown to
+    nobody but that account, and used for nobody else."""
+    if account is ANYONE or ident is None:
+        return False
+    mark = getattr(ident, PARTS[part])
+    return mark is not None and mark != account
 
 
-def profile_hidden(ident, account) -> bool:
-    """Is this traveller's discovery profile another account's than `account`
-    (a user id; None for someone looking after the traveller; ANYONE)? Then its
-    values are shown to nobody but that account."""
-    return (account is not ANYONE and ident is not None
-            and ident.profile_user_id is not None and ident.profile_user_id != account)
+def notice(ident, account, part: str) -> str | None:
+    """Why a page or an answer is empty, and what saving does. It says the same
+    whether or not that account had saved anything."""
+    if not profile_hidden(ident, account, part):
+        return None
+    return (f"Another account kept the {_WORDS[part]} saved for this traveller. "
+            "Anything it entered is that person's, so it isn't shown here. Saving "
+            "replaces it, for good.")
+
+
+def details(ident, account) -> SimpleNamespace:
+    """The travel details as `account` may see and use them: blank when another
+    account's. Every reader comes through here but one: `aliases` stay on the row
+    for matching a booking's passenger names (resolving.load_identities), which
+    shows them to nobody."""
+    if ident is None or profile_hidden(ident, account, "details"):
+        return SimpleNamespace(**{**dict.fromkeys(DETAILS), "aliases": []})
+    return SimpleNamespace(**{f: getattr(ident, f) for f in DETAILS})
+
+
+def clear_details(ident) -> None:
+    for field in DETAILS:
+        setattr(ident, field, [] if field == "aliases" else None)
+
+
+def left_behind(session: Session, travelers: list, part: str) -> set[int]:
+    """Of these travellers, whose `part` an account no longer linked to them kept.
+    For what is shown of someone to the others on a trip, and for the server's own
+    use of the `self` traveller, where no one account is asking."""
+    if not settings.auth_required:
+        return set()
+    linked = _linked(session, [t.id for t in travelers])
+    return {t.id for t in travelers if getattr(t, PARTS[part]) is not None
+            and getattr(t, PARTS[part]) not in linked.get(t.id, ())}
+
+
+def _linked(session: Session, traveler_ids: list[int]) -> dict[int, set[str]]:
+    from app.models import User
+    linked: dict[int, set[str]] = {}
+    for tid, uid in (session.query(User.traveler_id, User.id)
+                     .filter(User.traveler_id.in_(traveler_ids)).all()):
+        linked.setdefault(tid, set()).add(uid)
+    return linked
 
 
 def profiles_that_count(session: Session, travelers: list) -> list:
     """Of the people who count on a trip, those whose saved profile may be read
     for it. Not someone whose traveller holds another account's profile: they
     said yes to sharing their own preferences, not that person's."""
-    from app.models import User
-    linked: dict[int, set[str]] = {}
-    for tid, uid in (session.query(User.traveler_id, User.id)
-                     .filter(User.traveler_id.in_([t.id for t in travelers])).all()):
-        linked.setdefault(tid, set()).add(uid)
+    linked = _linked(session, [t.id for t in travelers])
     return [t for t in travelers if t.profile_user_id is None or t.id not in linked
             or t.profile_user_id in linked[t.id]]
 
@@ -521,55 +573,133 @@ def profiles_that_count(session: Session, travelers: list) -> list:
 def _accounts(session: Session, traveler_id: int, *, but: str) -> list[str]:
     from app.models import User
     return [u for (u,) in session.query(User.id)
-            .filter(User.traveler_id == traveler_id, User.id != but)]
+            .filter(User.traveler_id == traveler_id, User.id != but)
+            .order_by(User.created_at, User.id)]
+
+
+def _keep_for(ident, user_id: str) -> None:
+    for column in PARTS.values():
+        if getattr(ident, column) is None:
+            setattr(ident, column, user_id)
 
 
 def login_added(session: Session, traveler_id: int | None, user_id: str) -> None:
     """The account `user_id` is linked to this traveller: an earlier yes may not
-    be theirs, so they are asked. The profile is theirs from here, unless it is
-    another account's. A "no" stays until they change it: dropping it would let
-    the next save by someone else turn it into a yes. Caller commits."""
+    be theirs, so they are asked. What was entered for the traveller is theirs
+    from here, except a part that is another account's, and so is the traveller
+    (D-265). A "no" stays until they change it: dropping it would let the next
+    save by someone else turn it into a yes. Caller commits."""
+    from app import households
     from app.models import TravelerIdentity
     if traveler_id is None:
         return
     _forget(session, traveler_id, "prefs_yes_at")
-    ident = session.get(TravelerIdentity, traveler_id)
-    if ident is not None and ident.profile_user_id is None:
-        ident.profile_user_id = user_id
+    session.flush()
+    ident = session.get(TravelerIdentity, traveler_id, populate_existing=True)
+    if ident is None:
+        return
+    _keep_for(ident, user_id)
+    if not _accounts(session, traveler_id, but=user_id):
+        households.give(session, ident, user_id)      # "Name (2)" if they have one
 
 
-def profile_saved(session: Session, traveler_id: int | None, account: str | None) -> None:
-    """The discovery profile was saved: it is `account`'s now, or with None
-    whoever looks after the traveller entered it, so it counts as any guest's
-    does, except on a trip where the person said no. Caller commits."""
+def stored(session: Session, ident, part: str):
+    """The rows of a part (not "details", which are on the traveller itself). For the
+    `self` traveller that includes those that name nobody, which are or were read as
+    theirs: 0075 gave them to it, except an older profile beside one of its own, and a
+    home saved before there was a `self` still has no traveller."""
+    from app.models import DiscoveryProfile, HomeProfile, PackingProfile
+    from app.resolving import self_traveler_id
+    model = {"preferences": DiscoveryProfile, "homes": HomeProfile,
+             "packing": PackingProfile}[part]
+    whose = model.traveler_id == ident.id
+    if ident.kind == "self" and ident.id == self_traveler_id(session):
+        whose = sa.or_(whose, model.traveler_id.is_(None))
+    return session.query(model).filter(whose)
+
+
+def first_account(session: Session, traveler_id: int) -> None:
+    """The server's first account is made, for this traveller. What was saved while
+    nobody signed in, before there was a `self` to save it on, is that person's: a
+    profile that names nobody is shown to no one from here on (D-294)."""
     from app.models import TravelerIdentity
+    _name_the_unnamed(session, session.get(TravelerIdentity, traveler_id))
+
+
+def _name_the_unnamed(session: Session, ident, parts=("homes", "packing", "preferences")) -> None:
+    """Rows that name nobody were shown as this `self` traveller's: from here on they
+    are, so they can't turn up as another's if an admin changes who `self` is. As 0075
+    did: all the homes, and a profile only where it has none of its own."""
+    if ident is None or ident.kind != "self":
+        return
+    for part in parts:
+        rows = stored(session, ident, part).all()
+        if part != "homes" and any(r.traveler_id is not None for r in rows):
+            continue
+        for r in rows if part == "homes" else sorted(rows, key=lambda r: r.created_at)[:1]:
+            r.traveler_id = ident.id
+    session.flush()
+
+
+def start_over(session: Session, ident, account, part: str) -> None:
+    """Call before saving a part: what another account kept there is deleted, so
+    nothing of it is merged into, shown beside or compared with what is saved.
+    Caller commits."""
+    if not profile_hidden(ident, account, part):
+        return
+    if part == "details":
+        clear_details(ident)
+        return
+    stored(session, ident, part).delete(synchronize_session="fetch")
+    session.flush()
+
+
+def profile_saved(session: Session, traveler_id: int | None, account,
+                  part: str = "preferences") -> None:
+    """A part was saved: it is `account`'s now, or with None whoever looks after
+    the traveller entered it. Preferences then count as any guest's do, except on a
+    trip where the person said no. With sign-in off (ANYONE) it is whose it was: no
+    one account saved it, and what was there may still be in it. Caller commits."""
+    from app.models import TravelerIdentity
+    if account is ANYONE:
+        return
     ident = session.get(TravelerIdentity, traveler_id) if traveler_id is not None else None
     if ident is None:
         return
     if account is not None and _accounts(session, traveler_id, but=account):
         account = None                        # a pair from before 5.3 shares it
-    ident.profile_user_id = account
+    setattr(ident, PARTS[part], account)
 
 
-def account_deleted(session: Session, traveler_id: int, user_id: str) -> None:
-    """The account whose traveller or profile this was is being deleted, and the
-    profile with it. With nobody else linked only a name stays, an ordinary
-    guest, and the answers go too, being theirs. Caller commits."""
-    from app.models import TravelerIdentity
-    others = _accounts(session, traveler_id, but=user_id)
-    if not others:
+def account_deleted(session: Session, traveler_id: int, user_id: str,
+                    parts: Iterable[str] = tuple(PARTS)) -> None:
+    """The account whose traveller this was, or whose `parts` it still held, is
+    being deleted, and those parts with it. With nobody else linked only a name
+    stays, an ordinary guest, and the answers go with the preferences they were
+    about. Caller commits."""
+    from app.models import TravelerIdentity, User
+    others, parts = _accounts(session, traveler_id, but=user_id), set(parts)
+    if not others and "preferences" in parts:
         _forget(session, traveler_id, "prefs_yes_at", "prefs_no_at")
         stop_waiting(session, traveler_id)
+    elif not others and session.query(User.id).filter(
+            User.id == user_id, User.traveler_id == traveler_id).count():
+        # Another account's preferences stay, so their yes was to nothing, as when
+        # they are unlinked: it must not start to count the other person's.
+        _forget(session, traveler_id, "prefs_yes_at")
     ident = session.get(TravelerIdentity, traveler_id)
     if ident is not None:
-        ident.profile_user_id = others[0] if len(others) == 1 else None
+        for part in parts:
+            setattr(ident, PARTS[part], others[0] if len(others) == 1 else None)
 
 
 def nobodys_words(session: Session, ident) -> None:
-    """Their discovery profile is deleted and only a name stays: whose it was, and
-    what was answered about it, go too. Caller commits."""
+    """Everything entered for them is deleted and only a name stays: whose it was,
+    and what was answered about it, go too. Caller commits."""
     _forget(session, ident.id, "prefs_yes_at", "prefs_no_at")
-    ident.profile_user_id = None
+    clear_details(ident)
+    for column in PARTS.values():
+        setattr(ident, column, None)
 
 
 def relinked(session: Session, user_id: str, old: int | None, new: int | None) -> None:
@@ -578,12 +708,24 @@ def relinked(session: Session, user_id: str, old: int | None, new: int | None) -
     if old == new:
         return
     session.flush()                           # sessions run with autoflush off
-    ident = session.get(TravelerIdentity, old) if old is not None else None
-    if ident is not None and not _accounts(session, old, but=user_id):
-        if ident.profile_user_id is None:
-            ident.profile_user_id = user_id   # however it came to be linked
-        elif ident.profile_user_id != user_id:
+    ident = (session.get(TravelerIdentity, old, populate_existing=True)
+             if old is not None else None)
+    others = _accounts(session, old, but=user_id) if ident is not None else []
+    if ident is not None and not others:
+        if ident.profile_user_id not in (None, user_id):
             # They never saved their own over it, so their yes was to nothing:
             # with them gone it must not start to count the other person's.
             _forget(session, old, "prefs_yes_at")
+        _keep_for(ident, user_id)             # however it came to be linked
+        _name_the_unnamed(session, ident, ("homes",))
+    if ident is not None and ident.owner_id == user_id:
+        # They own the traveller while they are it (D-265). After that it is a pair's
+        # other account's, or nobody's, which is the admins': not the ex-account's
+        # to pick, bring into a household or be handed in an archive.
+        if others:
+            from app import households
+            households.give(session, ident, others[0])
+        else:
+            ident.owner_id = None
+        session.flush()
     login_added(session, new, user_id)
