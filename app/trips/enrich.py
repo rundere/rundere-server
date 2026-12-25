@@ -66,8 +66,9 @@ def fill_from_place(atype: str, values: dict, place_values: dict) -> dict:
 
 
 def _place_fill(atype: str, values: dict) -> dict:
-    """A non-road-trip activity's blanks from a PLACE link in its Map field
-    (YONDER-318: until D-209 only road trips were filled). Never raises."""
+    """A non-road-trip activity's blanks from a PLACE link in its Map field, or
+    pasted as its Source (YONDER-318: until D-209 only road trips were filled).
+    Never raises."""
     link = activity_types._maps_link(values or {})
     wants = [k for k in ("name", *_WHERE_KEYS)
              if k in {f["key"] for f in activity_types.get_type(atype).fields}]
@@ -83,6 +84,11 @@ def _place_fill(atype: str, values: dict) -> dict:
     except Exception:                         # noqa: BLE001 - the blanks stay the person's
         log.info("couldn't read a place from an activity's map link", exc_info=True)
         return values
+    if not (values.get("mapLink") or "").strip():
+        # The link is in Source, which stays here when booking references do
+        # (SPEC-14 §4). A copy in Map would leave with the item, and its pin with
+        # it. The map finds the link in Source by itself.
+        place_values = {k: v for k, v in place_values.items() if k != "mapLink"}
     return fill_from_place(atype, values, place_values)
 
 

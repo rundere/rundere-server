@@ -270,6 +270,28 @@ if DEPS:
         typed = {"mapLink": L_Q, "name": "Mine", "address": "Typed by me"}
         assert enrich_activity_values("dining", typed) == typed           # nothing replaced
 
+    def test_a_place_link_in_source_is_never_copied_into_map(monkeypatch):
+        """SPEC-14 §4: Source stays here when booking references do. A copy in Map
+        would leave with the item, and take the link's pin with it."""
+        from app import trip_outgoing
+        monkeypatch.setattr(place_lookup, "_default_geocoder", lambda: StubPhoton([LARKSPUR]))
+        tid = _trip()
+        try:
+            r = client.post(f"/trips/{tid}/activity", follow_redirects=False, data={
+                "activity_kind": "lodging", "when": "2027-05-02T15:00", "sourceLink": L_Q})
+            assert r.status_code in (200, 204, 303)
+            with SessionLocal() as s:
+                a = s.query(TripActivity).filter_by(trip_id=tid).one()
+                assert "12 Ocotillo Lane" in a.values["address"]              # still filled in
+                assert not a.values.get("mapLink") and a.values["sourceLink"] == L_Q
+                assert a.geo["points"]                                         # and on the map here
+                for booking in (False, True):
+                    said = {a.id: trip_outgoing.values_for(a, notes=False, booking=booking)}
+                    assert (L_Q in said[a.id].values()) is booking
+                    assert bool(trip_outgoing.Pins([a], said).geo(a)) is booking
+        finally:
+            _drop(tid)
+
     def test_a_directions_link_suggests_a_road_trip_and_fills_its_stops(monkeypatch):
         from resolve import routing
         stops = [{"raw": "Cottonwood Lodge", "name": "Cottonwood Lodge", "lat": 35.08, "lon": -106.65},
