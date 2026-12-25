@@ -25,12 +25,16 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
 
 from app import scope
+from app.acting import CantAct
 from app.config import settings
 from app.db import get_session
+from app.forms import form_data
 from app.models import HomeProfile
 from app.resolving import OWNER_HOMES, home_rows_query, self_traveler_id
+from app.trips import who
 
 log = logging.getLogger("yonder.home")
 router = APIRouter(prefix="/review/home")
@@ -62,27 +66,30 @@ def _my_traveler(session: Session, request: Request, *, write: bool = False):
     return acting.traveler.id if acting.traveler else None
 
 
-def _profiles(session: Session, tid) -> list[HomeProfile]:
-    return (home_rows_query(session, tid)
+def _profiles(session: Session, tid, account) -> list[HomeProfile]:
+    return (home_rows_query(session, tid, account=account)
             .order_by(HomeProfile.effective_from.is_(None).desc(),
                       HomeProfile.effective_from, HomeProfile.kind).all())
 
 
-def _mine(session: Session, tid, profile_id) -> HomeProfile | None:
-    """A home by id, only if it's this person's — anyone else's reads as missing."""
+def _mine(session: Session, tid, profile_id, account) -> HomeProfile | None:
+    """A home by id, only if it's this person's — anyone else's reads as missing,
+    and so does one another account kept (D-294)."""
     try:
         pid = int(profile_id)
     except (TypeError, ValueError):
         return None
-    return home_rows_query(session, tid).filter(HomeProfile.id == pid).one_or_none()
+    return (home_rows_query(session, tid, account=account)
+            .filter(HomeProfile.id == pid).one_or_none())
 
 
 def _page_ctx(session: Session, tid, *, edit: HomeProfile | None = None,
-              error: str = "", form: dict | None = None, acting=None) -> dict:
+              error: str = "", form: dict | None = None, acting) -> dict:
     return {
         "acting": acting,               # admin "whose profile" picker (app/acting.py)
         "no_traveller": tid is None,
-        "profiles": _profiles(session, tid),
+        "anothers": who.notice(acting.traveler, acting.account, "homes"),
+        "profiles": _profiles(session, tid, acting.account),
         "kinds": KINDS,
         "edit_id": edit.id if edit else None,
         "form": form if form is not None else _profile_to_form(edit),
@@ -107,7 +114,7 @@ def _profile_to_form(p: HomeProfile | None) -> dict:
 def home_page(request: Request, edit: str | None = None,
               session: Session = Depends(get_session)):
     tid = _my_traveler(session, request)
-    editing = _mine(session, tid, edit) if edit else None
+    editing = _mine(session, tid, edit, request.state.acting.account) if edit else None
     return templates.TemplateResponse(request, "home.html",
                                       _page_ctx(session, tid, edit=editing, acting=request.state.acting))
 
@@ -173,9 +180,14 @@ def _num(v: str) -> float | None:
 
 @router.post("", response_class=HTMLResponse)
 @router.post("/", response_class=HTMLResponse)
-async def save(request: Request, session: Session = Depends(get_session)):
-    form = dict((await request.form()))
-    tid = _my_traveler(session, request, write=True)
+def save(request: Request, form: FormData = Depends(form_data),
+         session: Session = Depends(get_session)):
+    form = dict(form)
+    # Only looked at here. The person is held once there is something to write, so
+    # that a form with a mistake in it never holds anyone up (`acting.hold_own`).
+    tid = _my_traveler(session, request)
+    if request.state.acting.refused:
+        raise CantAct
     edit_id = form.get("edit_id")
     kind = form.get("kind") or "home_airport"
     label = (form.get("label") or "").strip()
@@ -203,7 +215,10 @@ async def save(request: Request, session: Session = Depends(get_session)):
                                           _page_ctx(session, tid, error=error, form=form,
                                                     acting=request.state.acting))
 
-    target = (_mine(session, tid, edit_id) if edit_id else None) or HomeProfile()
+    tid = _my_traveler(session, request, write=True)
+    acting = request.state.acting
+    target = (_mine(session, tid, edit_id, acting.account) if edit_id else None) or HomeProfile()
+    who.start_over(session, acting.traveler, acting.account, "homes")
     # Stamp the owner; with auth off that's the self traveller (or unassigned
     # when there's none yet, the pre-4.1 shape).
     target.traveler_id = self_traveler_id(session) if tid is OWNER_HOMES else tid
@@ -218,6 +233,7 @@ async def save(request: Request, session: Session = Depends(get_session)):
     target.notes = (form.get("notes") or "").strip() or None
     if target.id is None:
         session.add(target)
+    who.profile_saved(session, tid, acting.account, "homes")
     session.commit()
     # Fragment (#home-app): list refreshed, form reset. NOT the full page — the
     # form targets #home-app with hx-swap="outerHTML", so a full-page response
@@ -230,10 +246,10 @@ async def save(request: Request, session: Session = Depends(get_session)):
 def delete(profile_id: int, request: Request,
            session: Session = Depends(get_session)):
     tid = _my_traveler(session, request, write=True)
-    p = _mine(session, tid, profile_id)
+    p = _mine(session, tid, profile_id, request.state.acting.account)
     if p is not None:
         session.delete(p)
-        session.commit()
+    session.commit()                       # nothing deleted: let go of the person too
     # Fragment (#home-app), same reason as save(): the delete button swaps this
     # into #home-app, so it must not carry the page header.
     return templates.TemplateResponse(request, "_home_app.html",

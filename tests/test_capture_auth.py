@@ -103,14 +103,14 @@ def test_stranger_is_refused_before_anything_happens(signin_required, spy, what,
 
 def test_the_route_still_refuses_a_stranger_itself(signin_required, spy):
     """Behind the gate, in case a future change opens the path again."""
+    from starlette.datastructures import FormData
     from starlette.requests import Request
 
     before = _counts()
     scope = {"type": "http", "method": "POST", "path": "/capture/web", "headers": [],
              "query_string": b""}
-    import asyncio
     with SessionLocal() as s:
-        resp = asyncio.run(capture.capture_web(Request(scope), session=s))
+        resp = capture.capture_web(Request(scope), sent=FormData(), session=s)
     assert resp.status_code == 401
     assert _counts() == before and spy == {"fetch": 0, "expand": 0}
 

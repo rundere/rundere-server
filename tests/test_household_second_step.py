@@ -12,7 +12,7 @@ import pytest
 pytest.importorskip("fastapi")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app import (access_review, account_purge, accounts_routes, cli, households, scope,  # noqa: E402
+from app import (access_review, account_purge, accounts_routes, authn, cli, households, scope,  # noqa: E402
                  second_step, support)
 from app.auth import RateLimiter  # noqa: E402
 from app.config import settings  # noqa: E402
@@ -492,6 +492,43 @@ def test_saying_no_to_a_login_keeps_it_off_her_trips(home):
     with SessionLocal() as s:
         assert s.get(TripTraveler, (trip, home["mia"])).awaiting_owner
         assert not access_review.due(s, s.get(User, home["ana"]))
+
+
+def test_the_next_login_is_not_the_one_she_approved(home):
+    """An admin unlinks the account Ana approved and links another to the traveller."""
+    kid, _ = _approved_as_ana(home)
+    other = _user("st-other")
+    with SessionLocal() as s:
+        authn.link_traveller(s, s.get(User, kid), None)
+        s.commit()
+        authn.link_traveller(s, s.get(User, other), home["mia"])
+        s.commit()
+    _enrol(home["ana"])
+    with SessionLocal() as s:
+        assert s.get(TravelerIdentity, home["mia"]).brought_by is None
+    assert 'value="login:' not in _access(_signed_in(home["ana"], mfa=True))[0]
+
+
+def test_what_an_unlinked_account_entered_stays_hidden_when_they_are_brought_in(home):
+    """D-294 and SPEC-17 §3.2 together: who may open them, then whose words they are."""
+    with SessionLocal() as s:
+        mia = s.get(TravelerIdentity, home["mia"])
+        mia.nationality, mia.details_user_id = "CA", _user("st-gone")
+        s.commit()
+    _make(home, "eve")
+    with SessionLocal() as s:
+        s.get(HouseholdMember, home["eve"]).made_with = "step"
+        s.commit()
+    page = f"/trips/settings/travel-profile?for={home['mia']}"
+    eve = _signed_in(home["eve"], mfa=False)
+    assert "Another account kept the travel details" in eve.get(page).text
+    _with_a_password(home)
+    with SessionLocal() as s:
+        s.get(TravelerIdentity, home["mia"]).brought_with = "paused"
+        s.commit()
+    assert "Another account kept" not in eve.get(page).text
+    ana = _signed_in(home["ana"], mfa=False).get(page).text
+    assert "Another account kept the travel details" in ana
 
 
 def _with_a_password(ids):

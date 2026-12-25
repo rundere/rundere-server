@@ -494,6 +494,7 @@ def main(argv: list[str]) -> int:
             # anyone's home is hardcoded in this repo (D-21: it is shared).
             import json as _json
             from app.models import HomeProfile
+            from app.resolving import self_traveler_id
             if not args:
                 print("usage: python -m app.cli import-home <path.json>\n"
                       "see docs/home-profiles.example.json for the shape")
@@ -514,7 +515,8 @@ def main(argv: list[str]) -> int:
                 if r.get("label") in existing:
                     print(f"  skipped {r['label']!r}: already present (edit it in /admin)")
                     continue
-                session.add(HomeProfile(**r))
+                # The deployment owner's, once there is one (D-94, D-294).
+                session.add(HomeProfile(**r, traveler_id=self_traveler_id(session)))
                 added += 1
             session.commit()
             print(f"imported {added} home profile(s). Manage them at /admin -> Home Profiles.")

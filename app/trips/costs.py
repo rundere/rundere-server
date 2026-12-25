@@ -20,9 +20,11 @@ from decimal import Decimal, InvalidOperation
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
 
 from app import clock, expenses as expenses_svc, scope
 from app.db import get_session
+from app.forms import form_data
 from app.models import TripExpense
 from app.trips.routes import templates
 
@@ -277,9 +279,8 @@ def _modal(request: Request, session: Session, trip, *, e=None, form=None,
     })
 
 
-async def _read_form(request: Request) -> dict:
+def _read_form(f: FormData) -> dict:
     """The submitted add/edit form, normalised to ExpenseInput field names."""
-    f = await request.form()
     ids = [int(v) for v in f.getlist("traveler_ids") if str(v).strip().isdigit()]
     shares = {}
     for key, val in f.multi_items():
@@ -352,11 +353,12 @@ def new_expense(trip_id: str, request: Request, plan: str = "",
 
 
 @router.post("/{trip_id}/costs", response_class=HTMLResponse)
-async def add_expense(trip_id: str, request: Request, session: Session = Depends(get_session)):
+def add_expense(trip_id: str, request: Request, form: FormData = Depends(form_data),
+                session: Session = Depends(get_session)):
     trip = scope.trip_or_none(session, request, trip_id)        # 403 for view-only
     if trip is None:
         return HTMLResponse("", status_code=404)
-    form = await _read_form(request)
+    form = _read_form(form)
     try:
         changes = _changes(form)
         changes["activity_id"] = changes["activity_id"] or None
@@ -418,8 +420,7 @@ def _budget_modal(request: Request, session: Session, trip, *, b=None, form=None
     })
 
 
-async def _read_budget_form(request: Request) -> dict:
-    f = await request.form()
+def _read_budget_form(f: FormData) -> dict:
     return {"title": str(f.get("title") or "").strip(),
             "amount": str(f.get("amount") or "").strip(),
             "currency": str(f.get("currency") or "").strip().upper(),
@@ -441,11 +442,12 @@ def new_budget(trip_id: str, request: Request, session: Session = Depends(get_se
 
 
 @router.post("/{trip_id}/costs/plan", response_class=HTMLResponse)
-async def add_budget(trip_id: str, request: Request, session: Session = Depends(get_session)):
+def add_budget(trip_id: str, request: Request, form: FormData = Depends(form_data),
+               session: Session = Depends(get_session)):
     trip = scope.trip_or_none(session, request, trip_id)        # 403 for view-only
     if trip is None:
         return HTMLResponse("", status_code=404)
-    form = await _read_budget_form(request)
+    form = _read_budget_form(form)
     try:
         if not form["traveler_ids"]:
             raise ValueError("pick who it's for")
@@ -474,14 +476,15 @@ def edit_budget(trip_id: str, item_id: str, request: Request,
 
 
 @router.post("/{trip_id}/costs/plan/{item_id}", response_class=HTMLResponse)
-async def update_budget(trip_id: str, item_id: str, request: Request,
-                        session: Session = Depends(get_session)):
+def update_budget(trip_id: str, item_id: str, request: Request,
+                  form: FormData = Depends(form_data),
+                  session: Session = Depends(get_session)):
     """Edit a planned cost; editing an agent's draft keeps it (D-180)."""
     trip = scope.trip_or_none(session, request, trip_id)
     b = _visible_budget(session, request, trip, item_id) if trip else None
     if b is None:
         return HTMLResponse("", status_code=404)
-    form = await _read_budget_form(request)
+    form = _read_budget_form(form)
     try:
         if not form["traveler_ids"]:
             raise ValueError("pick who it's for")
@@ -525,12 +528,13 @@ def delete_budget(trip_id: str, item_id: str, request: Request,
 
 # Fixed paths before /costs/{expense_id}, which would otherwise swallow them.
 @router.post("/{trip_id}/costs/settle", response_class=HTMLResponse)
-async def settle(trip_id: str, request: Request, session: Session = Depends(get_session)):
+def settle(trip_id: str, request: Request, form: FormData = Depends(form_data),
+           session: Session = Depends(get_session)):
     """Record a suggested payment as made (D-177): `from` paid `to` back."""
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
         return HTMLResponse("", status_code=404)
-    f = await request.form()
+    f = form
     try:
         expenses_svc.record_settlement(
             session, scope.user_of(request), trip, from_id=int(f.get("from_id") or 0),
@@ -544,12 +548,13 @@ async def settle(trip_id: str, request: Request, session: Session = Depends(get_
 
 
 @router.post("/{trip_id}/costs/currency", response_class=HTMLResponse)
-async def set_currency(trip_id: str, request: Request, session: Session = Depends(get_session)):
+def set_currency(trip_id: str, request: Request, form: FormData = Depends(form_data),
+                 session: Session = Depends(get_session)):
     """Change the currency balances are shown in (D-176)."""
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
         return HTMLResponse("", status_code=404)
-    cur = str((await request.form()).get("currency") or "")
+    cur = str(form.get("currency") or "")
     try:
         expenses_svc.set_trip_currency(session, scope.user_of(request), trip, cur)
     except ValueError as err:
@@ -570,13 +575,14 @@ def edit_expense(trip_id: str, expense_id: str, request: Request,
 
 
 @router.post("/{trip_id}/costs/{expense_id}", response_class=HTMLResponse)
-async def update_expense(trip_id: str, expense_id: str, request: Request,
-                         session: Session = Depends(get_session)):
+def update_expense(trip_id: str, expense_id: str, request: Request,
+                   form: FormData = Depends(form_data),
+                   session: Session = Depends(get_session)):
     trip = scope.trip_or_none(session, request, trip_id)
     e = _visible_expense(session, request, trip, expense_id) if trip else None
     if e is None:
         return HTMLResponse("", status_code=404)
-    form = await _read_form(request)
+    form = _read_form(form)
     try:
         changes = _changes(form)
         if e.kind == expenses_svc.SETTLEMENT:
@@ -604,14 +610,15 @@ def delete_expense(trip_id: str, expense_id: str, request: Request,
 
 
 @router.post("/{trip_id}/costs/{expense_id}/comment", response_class=HTMLResponse)
-async def comment_expense(trip_id: str, expense_id: str, request: Request,
-                          session: Session = Depends(get_session)):
+def comment_expense(trip_id: str, expense_id: str, request: Request,
+                    form: FormData = Depends(form_data),
+                    session: Session = Depends(get_session)):
     """Comment on an actual (D-185) — anyone who can see it."""
     trip = scope.trip_or_none(session, request, trip_id)
     e = _visible_expense(session, request, trip, expense_id) if trip else None
     if e is None:
         return HTMLResponse("", status_code=404)
-    body = str((await request.form()).get("body") or "")
+    body = str(form.get("body") or "")
     try:
         expenses_svc.add_comment(session, scope.user_of(request), e, body)
     except ValueError as err:

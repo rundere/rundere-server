@@ -24,10 +24,12 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
 
 from app import authn, places as places_svc, scope
 from app.config import settings
 from app.db import get_session
+from app.forms import form_data
 from app.models import (DiscoveryExclusion, DiscoveryFinding, DiscoveryRun, Trip,
                         TripActivity, TravelerIdentity, TripTraveler)
 from app.trips import proposals, types as activity_types
@@ -716,10 +718,13 @@ def _linked_captures(session: Session, trip_id: str) -> list[dict]:
 _ROLE_LABELS = {"self": "You", "companion": "Companion"}
 
 
-def _traveler_view(t: TravelerIdentity, role: str, has_account: bool = False) -> dict:
+def _traveler_view(t: TravelerIdentity, role: str, has_account: bool = False,
+                   left: bool = False) -> dict:
+    """`left`: an account no longer linked entered their travel details, which are
+    that account's alone (D-294)."""
     return {"id": t.id, "name": t.display_name, "kind": t.kind, "role": role,
             "role_label": _ROLE_LABELS.get(role, role.title()),
-            "nationality": t.nationality, "generic": bool(t.generic),
+            "nationality": None if left else t.nationality, "generic": bool(t.generic),
             # D-199: can this person sign in (a linked account), or are they a
             # guest who is only on the roster?
             "has_account": has_account}
@@ -814,7 +819,8 @@ def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
     # everyone else on it (SPEC-16 §6); the owner is asked.
     waiting = {r.traveler_id for r in rows if r.awaiting_owner}
     with_login = who.with_login(session, roles, trip_id)
-    travelers = [_traveler_view(idents[tid], role, tid in with_login)
+    left = who.left_behind(session, list(idents.values()), "details")
+    travelers = [_traveler_view(idents[tid], role, tid in with_login, tid in left)
                  for tid, role in roles.items() if tid in idents]
     travelers.sort(key=lambda v: (v["role"] != "self", v["name"].lower()))
     # "Add someone you've saved…" offers only your own people (D-265).
@@ -1630,11 +1636,11 @@ def _discovery_section(request: Request, session: Session, trip: Trip) -> HTMLRe
     return templates.TemplateResponse(request, "_discovery_section.html", ctx)
 
 
-def _base_currencies(traveler: TravelerIdentity | None) -> tuple[str, ...]:
+def _base_currencies(traveler) -> tuple[str, ...]:
     """Base currencies the currency resolver + calculator convert FROM (D-65),
     for ONE person (4.1 — Discover is per person):
       1. their EXPLICIT base currency from their travel profile
-         (TravelerIdentity.base_currency) — not derived from nationality or home;
+         (`who.details`, so never another account's, D-294) — not derived from nationality or home;
       2. then the deployment's ALWAYS-ON base currencies
          (TX_DISCOVERY_BASE_CURRENCIES), for reference (e.g. USD for Cuba).
     With no pick, just the deployment set."""
@@ -1693,6 +1699,7 @@ def start_discovery(session: Session, trip: Trip, user, *, topic: str | None = N
         ident = _traveler_of(session, user)
         profile = _discovery_profile_row(session, ident, uid is None,
                                          account=uid or who.ANYONE)
+        mine = who.details(ident, uid or who.ANYONE)                 # D-294
         dj.launch(trip.id, resolve_airport=_airport_resolver(), geocoder=_photon(),
                   det_resolvers=_resolvers(), llm_resolvers=_llm_resolvers(uid),
                   home_profiles=load_homes_for_user(session, uid),
@@ -1700,8 +1707,8 @@ def start_discovery(session: Session, trip: Trip, user, *, topic: str | None = N
                   # D-251: an editor's run plans for everyone who said yes (D-289)
                   discovery_profile=_trip_prefs.discover_profile(
                       session, trip, user, profile.values if profile else None),
-                  nationality=(ident.nationality if ident else None),
-                  base_currencies=_base_currencies(ident),
+                  nationality=mine.nationality,
+                  base_currencies=_base_currencies(mine),
                   today=_date.today().isoformat(), user_id=uid,
                   topic=topic, place_key=place_key)
     return True
@@ -1798,7 +1805,8 @@ def rerun_finding_route(trip_id: str, fid: str, request: Request,
         return _refresh()
     rerun_finding(session, f, resolve_airport=_airport_resolver(),
                   geocoder=_photon(), resolvers=_resolvers(),
-                  base_currencies=_base_currencies(_viewer_traveler(session, request)))
+                  base_currencies=_base_currencies(who.details(
+                      _viewer_traveler(session, request), _viewer_uid(request) or who.ANYONE)))
     return _refresh()
 
 
@@ -2232,7 +2240,7 @@ def _packing_bags_context(session: Session, plan, items: list, user) -> dict:
     suggestion = None
     if not picked and lines and mine:
         prof = load_profile(session, getattr(user, "traveler_id", None),
-                            owner=user is None)
+                            owner=user is None, account=uid)
         found = bagfit.suggest(rep.total, mine,
                                one_bag=prof.get("packing_style") == "one_bag")
         if found:
@@ -2306,7 +2314,8 @@ def _packing_context(session: Session, trip_id: str, user=None) -> dict:
         # SPEC-5 §6.8: no saved questionnaire, no list; an older plan stays
         # readable under the same message.
         "packing_needs_profile": not profile_ready(
-            session, getattr(user, "traveler_id", None), owner=user is None),
+            session, getattr(user, "traveler_id", None), owner=user is None,
+            account=user.id if user else None),
         "packing_profile_msg": PROFILE_REQUIRED, "packing_profile_url": PROFILE_URL,
         "packing_for": _packing_for(session, user),
         "packing_manual": bool(plan and plan.manual_archetypes),
@@ -2649,11 +2658,11 @@ def packing_item_add(trip_id: str, request: Request, category: str = Form(...),
          **_packing_context(session, trip_id, scope.user_of(request))})
 
 
-def _profile_row(session: Session, traveler_id=None, owner: bool = False):
+def _profile_row(session: Session, traveler_id=None, owner: bool = False, *, account=None):
     """The packing profile to DISPLAY for one person (D-123, 4.1) — their own;
     never another person's. See planning.runner.profile_row."""
     from planning.runner import profile_row
-    return profile_row(session, traveler_id, owner=owner)
+    return profile_row(session, traveler_id, owner=owner, account=account)
 
 
 # The packing profile page (5.0: questionnaire, inventory, templates) lives in
@@ -2705,8 +2714,11 @@ def edit_travel_profile(request: Request, session: Session = Depends(get_session
     from app.acting import acting_for
     acting = acting_for(session, request)
     trav = acting.traveler
+    # D-294: another account's details are shown to nobody else; the name is.
     return templates.TemplateResponse(request, "travel_profile.html",
         {"request": request, "trav": trav, "no_traveller": trav is None,
+         "details": who.details(trav, acting.account),
+         "anothers": who.notice(trav, acting.account, "details"),
          "acting": acting, "currencies": _currency_options(), "zones": _zones(),
          "countries": _country_options(),
          "saved": False})
@@ -2725,8 +2737,9 @@ def save_travel_profile(request: Request, nationality: str = Form(""),
     if trav is None:
         return templates.TemplateResponse(request, "travel_profile.html",
             {"request": request, "trav": None, "no_traveller": True, "acting": acting,
-             "currencies": _currency_options(), "zones": _zones(),
+             "details": who.details(None, None), "currencies": _currency_options(), "zones": _zones(),
          "countries": _country_options(), "saved": False})
+    who.start_over(session, trav, acting.account, "details")
     nat = (nationality or "").strip().upper()
     # A real ISO-2 country only (YONDER-320); a code saved before the picker
     # existed is kept rather than silently cleared.
@@ -2739,11 +2752,13 @@ def save_travel_profile(request: Request, nationality: str = Form(""),
     trav.aliases = [a.strip() for a in (aliases or "").splitlines() if a.strip()]
     flag_modified(trav, "aliases")
     trav.notes = (notes or "").strip()[:512] or None
+    who.profile_saved(session, trav.id, acting.account, "details")
     name_error = _rename_traveler(session, trav, display_name)
     session.commit()
     session.refresh(trav)
     return templates.TemplateResponse(request, "travel_profile.html",
         {"request": request, "trav": trav, "no_traveller": False, "acting": acting,
+         "details": who.details(trav, acting.account),
          "currencies": _currency_options(), "zones": _zones(),
          "countries": _country_options(), "saved": True, "name_error": name_error})
 
@@ -2793,14 +2808,15 @@ def _discovery_profile_row(session: Session, traveler: TravelerIdentity | None,
 def _stored_discovery_row(session: Session, traveler: TravelerIdentity | None,
                           owner: bool = False) -> DiscoveryProfile | None:
     """ONE person's discovery profile (4.1, D-95: exactly one per person). The
-    row on their traveller; for the `self` traveller, a pre-4.1 unassigned row
-    counts too (it was the owner's). Nobody else ever sees another person's
+    row on their traveller; for the `self` traveller, with auth off, the row that
+    names nobody counts too (it was the owner's). With sign-in on nobody gets that
+    one: nothing says whose it is (D-294). Nobody else ever sees another person's
     profile — no traveller, or no row yet, means a blank profile. (Trip editors
     see only the constraints of the people who said yes, combined and
     unattributed: D-251, D-289, trip_preferences.py.) `owner` (auth
     off, single-user): with no traveller at all, the unassigned row."""
     if traveler is None:
-        if not owner:
+        if not owner or settings.auth_required:
             return None
         return (session.query(DiscoveryProfile)
                 .filter(DiscoveryProfile.traveler_id.is_(None))
@@ -2808,7 +2824,7 @@ def _stored_discovery_row(session: Session, traveler: TravelerIdentity | None,
     own = (session.query(DiscoveryProfile)
            .filter(DiscoveryProfile.traveler_id == traveler.id)
            .order_by(DiscoveryProfile.created_at).first())
-    if own is not None or traveler.kind != "self":
+    if own is not None or traveler.kind != "self" or settings.auth_required:
         return own
     return (session.query(DiscoveryProfile)
             .filter(DiscoveryProfile.traveler_id.is_(None))
@@ -2840,6 +2856,7 @@ def discovery_profile_public(session: Session, traveler: TravelerIdentity | None
     def tagged(keys, labels):
         return [{"key": k, "label": labels.get(k, k)} for k in keys or []]
 
+    mine = who.details(traveler, account)
     out = {
         "food": {
             "dietary_restrictions": tagged(food.get("dietary_restrictions"), diet_l),
@@ -2858,12 +2875,11 @@ def discovery_profile_public(session: Session, traveler: TravelerIdentity | None
                      and not effective_activities(activity.get("interests"))},
         "practical": {"mobility": {"key": mob,
                                    "label": dict(DISCOVERY_MOBILITY).get(mob, mob)}},
-        "travel": {"nationality": traveler.nationality if traveler else None,
-                   "base_currency": traveler.base_currency if traveler else None},
+        "travel": {"nationality": mine.nationality, "base_currency": mine.base_currency},
         "notes": (v.get("notes") or "").strip(),
         "not_my_thing": hidden_dislikes(session, user_id),
-        # D-289: why it is empty, when another account kept the saved one.
-        "notice": who.PROFILE_IS_ANOTHERS if who.profile_hidden(traveler, account) else None,
+        # D-294: why it is empty, when another account kept the saved one.
+        "notice": who.notice(traveler, account, "preferences"),
     }
     out["blank"] = row is None or not any([
         food.get("dietary_restrictions"), food.get("cuisine_dislikes"),
@@ -2888,14 +2904,6 @@ def discovery_profile_public(session: Session, traveler: TravelerIdentity | None
     return out
 
 
-def _profile_account(request, acting):
-    """Whose eyes and hands the discovery profile page is in (D-289)."""
-    if acting.owner_mode:
-        return who.ANYONE
-    user = scope.user_of(request)
-    return None if acting.is_other or user is None else user.id
-
-
 def _discovery_form_ctx(request: Request, session: Session,
                         saved: bool = False) -> dict:
     from app.acting import acting_for
@@ -2903,7 +2911,7 @@ def _discovery_form_ctx(request: Request, session: Session,
     trav, owner = acting.traveler, acting.owner_mode
     # D-289: another account's own words are shown to nobody else, so whoever
     # looks after the traveller, or is linked to them now, starts from an empty form.
-    account = _profile_account(request, acting)
+    account = acting.account
     row = _discovery_profile_row(session, trav, owner, account=account)
     d = _discovery_default()
     v = {**d, **((row.values if row else None) or {})}
@@ -2927,7 +2935,7 @@ def _discovery_form_ctx(request: Request, session: Session,
     return {
         "request": request, "saved": saved, "acting": acting,
         "no_traveller": trav is None and not owner,
-        "anothers": who.PROFILE_IS_ANOTHERS if who.profile_hidden(trav, account) else None,
+        "anothers": who.notice(trav, account, "preferences"),
         "dietary": [{"value": k, "label": t, "checked": k in diet}
                     for k, t in DISCOVERY_DIETARY],
         "cuisine_groups": cuisine_groups,
@@ -2959,7 +2967,7 @@ def edit_discovery_profile(request: Request, session: Session = Depends(get_sess
 
 
 @router.post("/settings/discovery-profile", response_class=HTMLResponse)
-async def save_discovery_profile(request: Request,
+def save_discovery_profile(request: Request, form: FormData = Depends(form_data),
                            dietary_restrictions: list[str] = Form(default=[]),
                            allergies: str = Form(""),
                            prefer_local_food: str = Form(""),
@@ -2969,7 +2977,6 @@ async def save_discovery_profile(request: Request,
                            mobility: str = Form("no_limits"),
                            notes: str = Form(""),
                            session: Session = Depends(get_session)):
-    form = await request.form()
     # Cuisines are one radio group each (cuisine:<key> = like | neutral |
     # dislike; YONDER-328).
     prefs = {k[8:]: str(v) for k, v in form.multi_items() if k.startswith("cuisine:")}
@@ -2986,9 +2993,7 @@ async def save_discovery_profile(request: Request,
     if trav is None and not owner:   # signed in, no traveller: nowhere to keep it
         return templates.TemplateResponse(request, "discovery_profile.html",
                                           _discovery_form_ctx(request, session))
-    account = _profile_account(request, acting)
-    save_discovery_values(session, trav, values, owner=owner,
-                          account=None if account is who.ANYONE else account)
+    save_discovery_values(session, trav, values, account=acting.account)
     session.commit()
     return templates.TemplateResponse(request, "discovery_profile.html",
                                       _discovery_form_ctx(request, session, saved=True))
@@ -3031,19 +3036,16 @@ def discovery_values(*, dietary=(), allergies="", prefer_local=False, budget=0,
 
 
 def save_discovery_values(session: Session, traveler: TravelerIdentity | None,
-                          values: dict, *, account: str | None,
-                          owner: bool = False) -> DiscoveryProfile:
+                          values: dict, *, account) -> DiscoveryProfile:
     """Write ONE person's discovery profile (D-95). The caller has already
     decided whose it is: the web from `acting_for`, the API from the signed-in
     user's own traveller only (D-211). `account` is whose words these are: the
     signed-in person's id for their own, None for anyone entering it for someone
-    else (D-289). `owner` (auth off) is the web's alone. Doesn't commit."""
+    else (D-289), who.ANYONE with sign-in off, which is the web's alone. Doesn't
+    commit."""
     tid = traveler.id if traveler else None
-    row = _stored_discovery_row(session, traveler, owner)
-    if row is not None and who.profile_hidden(traveler, account):
-        session.delete(row)          # another account's: replaced, dates and all
-        session.flush()
-        row = None
+    who.start_over(session, traveler, account, "preferences")
+    row = _stored_discovery_row(session, traveler, account is who.ANYONE)
     if row is None:
         row = DiscoveryProfile(traveler_id=tid, values=values)
         session.add(row)
@@ -3071,7 +3073,7 @@ def discovery_editor(session: Session, traveler: TravelerIdentity | None,
     activity = {**d["activity"], **(v.get("activity") or {})}
     return {
         "exists": row is not None,
-        "notice": who.PROFILE_IS_ANOTHERS if who.profile_hidden(traveler, account) else None,
+        "notice": who.notice(traveler, account, "preferences"),
         "values": {
             "food": {
                 "dietary_restrictions": list(food.get("dietary_restrictions") or []),
@@ -3249,12 +3251,23 @@ def _manage_trip(session: Session, request: Request, trip_id: str) -> Trip:
     return trip
 
 
+async def _reason_of(request: Request) -> str | None:
+    typed = request.headers.get("HX-Prompt")
+    if typed is None:
+        try:
+            typed = (await request.form()).get("reason")
+        except Exception:                       # no body: no reason
+            typed = None
+    return proposals.clean_reason(typed)
+
+
 @router.post("/{trip_id}/cancel", response_class=HTMLResponse)
-async def cancel_trip_route(trip_id: str, request: Request,
-                            session: Session = Depends(get_session)):
+def cancel_trip_route(trip_id: str, request: Request,
+                      reason: str | None = Depends(_reason_of),
+                      session: Session = Depends(get_session)):
     from app.trips import cancelling
     trip = _manage_trip(session, request, trip_id)
-    cancelling.cancel_trip(trip, by=_user_id(request), reason=await _reason_of(request))
+    cancelling.cancel_trip(trip, by=_user_id(request), reason=reason)
     session.commit()
     return _redirect(f"/trips/{trip_id}")
 
@@ -4117,12 +4130,11 @@ def _collect_values(t: activity_types.ActivityType, form) -> dict:
 
 
 @router.post("/{trip_id}/activity", response_class=HTMLResponse)
-async def create_activity(trip_id: str, request: Request,
-                          session: Session = Depends(get_session)):
+def create_activity(trip_id: str, request: Request, form: FormData = Depends(form_data),
+                    session: Session = Depends(get_session)):
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
         return HTMLResponse("", status_code=404)
-    form = await request.form()
     t = _type_or_none(form.get("activity_kind"))
     if t is None:
         # D-209: no default type. Hand the form back, link and travellers kept.
@@ -4153,13 +4165,13 @@ async def create_activity(trip_id: str, request: Request,
 
 
 @router.post("/{trip_id}/activity/{activity_id}", response_class=HTMLResponse)
-async def update_activity(trip_id: str, activity_id: str, request: Request,
-                          session: Session = Depends(get_session)):
+def update_activity(trip_id: str, activity_id: str, request: Request,
+                    form: FormData = Depends(form_data),
+                    session: Session = Depends(get_session)):
     a = session.get(TripActivity, activity_id)
     if (a is None or a.trip_id != trip_id
             or scope.trip_or_none(session, request, trip_id) is None):
         return HTMLResponse("", status_code=404)
-    form = await request.form()
     t = activity_types.get_type(form.get("activity_kind") or a.type)
     values, geo = prepare_activity(t.key, _collect_values(t, form),
                                    old_geo=a.geo if a.type == t.key else None,
@@ -4199,21 +4211,11 @@ def delete_activity(trip_id: str, activity_id: str, request: Request,
 # marked, and counts for nothing. The reason is the person's own words, sent
 # by the button's prompt (htmx `HX-Prompt`) or a `reason` form field.
 
-async def _reason_of(request: Request) -> str | None:
-    typed = request.headers.get("HX-Prompt")
-    if typed is None:
-        try:
-            typed = (await request.form()).get("reason")
-        except Exception:                       # no body: no reason
-            typed = None
-    return proposals.clean_reason(typed)
-
-
 @router.post("/{trip_id}/activity/{activity_id}/cancel", response_class=HTMLResponse)
-async def cancel_activity(trip_id: str, activity_id: str, request: Request,
-                          session: Session = Depends(get_session)):
+def cancel_activity(trip_id: str, activity_id: str, request: Request,
+                    reason: str | None = Depends(_reason_of),
+                    session: Session = Depends(get_session)):
     trip, a = _proposal_item(session, request, trip_id, activity_id)
-    reason = await _reason_of(request)
     _step(lambda: proposals.cancel(a, by=_user_id(request), reason=reason))
     session.commit()
     return _timeline_fragment(request, session, trip, message="Cancelled.")

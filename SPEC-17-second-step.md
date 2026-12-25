@@ -183,7 +183,9 @@ What was given away with only a password doesn't outlive the person's second ste
   - Managers from before 5.3 count as made with only a password, by whoever the account log names
     and when it says.
 - **People brought into a household and logins approved** record the same
-  (`traveler_identities.brought_by`, `brought_at`, `brought_with`). `scope.in_doubt` decides.
+  (`traveler_identities.brought_by`, `brought_at`, `brought_with`). `scope.in_doubt` decides,
+  inside `scope.can_act_for`. Whose words the homes and details are (D-294) is asked after that, so
+  what an unlinked account entered stays hidden from whoever may open the person.
   - **A person who waits** is open only to the manager who brought them, while they manage that
     household. The other managers see the name. *(build)* An account that left, or is a plain
     member by now, can answer but not open them (D-291).
@@ -192,6 +194,7 @@ What was given away with only a password doesn't outlive the person's second ste
     "This is all right" opens them. *(build)* "Not me" gives a person back to the account, when
     they are still its own. Otherwise they stay closed to everyone, and a login stays off the
     trips, which can still be let in on each trip. Both answers take a proven step.
+  - A login that is unlinked, or replaced by another account's, takes the record with it.
   - When the household closes, a person who waits goes to the account that brought them, or to
     nobody when that is gone.
 - **Mails.** The account in whose name it was done is mailed when it joins or leaves a household,

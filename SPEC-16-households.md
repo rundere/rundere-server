@@ -233,8 +233,8 @@ shown to anyone outside it.
     removed or is deleted. Stepping down changes nothing but who can open them.
   - **The copy** is a manager's to take, ticked by name and never by default, when leaving
     or closing. It holds the name, travel details, homes, packing and preferences. It is on
-    no trip and in no household, and the two are changed separately from then on. Preferences
-    that an account since unlinked entered as its own are not in it (D-289).
+    no trip and in no household, and the two are changed separately from then on. What an
+    account since unlinked entered as its own is not in it (D-294).
   - **Taking someone out** of the household gives them, with everything entered, to the
     manager who added them, or to the one doing it when that account is closed. The same
     goes for closing it.
@@ -272,8 +272,9 @@ shown to anyone outside it.
     admin. A request an admin was asked doesn't pass to a household with someone brought in.
   - **Approving doesn't add the account to the household.** That takes an invitation and
     their own yes.
-  - **What the managers entered stays**, and is the child's own from then on (D-289,
-    `profile_user_id`). It stops counting on every trip until they say yes. On a trip that
+  - **What the managers entered stays**, and is the child's own from then on, as is the
+    traveller (D-294). If an admin unlinks the login later, the managers get neither back:
+    an admin looks after the traveller, and starts with empty pages. It stops counting on every trip until they say yes. On a trip that
     waits they can't answer yet: they are asked once let in.
   - **Waiting for a trip's owner** is `trip_travelers.awaiting_owner`. Until the owner
     agrees, the account is not on that trip for any rule, list, count or export, and

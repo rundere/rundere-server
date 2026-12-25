@@ -28,7 +28,8 @@ from dataclasses import dataclass
 # that a table's entry doesn't declare fails the registry test.
 PERSON_COLUMNS = frozenset({"owner_id", "user_id", "author_id", "actor_id", "created_by",
                             "updated_by", "fetched_by", "requested_by", "traveler_id",
-                            "profile_user_id"})
+                            "profile_user_id", "details_user_id", "homes_user_id",
+                            "packing_user_id"})
 
 USER, TRAVELLER = "user", "traveller"       # what a person-link column holds
 
@@ -151,7 +152,9 @@ _ENTRIES: tuple[Entry, ...] = (
                         "is cleared"),
 
     # ---------------------------------------------------------------- §1.3 traveller and profiles
-    Entry("traveler_identities", PROFILE, EXPORT_OWN, CONDITIONAL, _u("owner_id", "profile_user_id", "brought_by"),
+    Entry("traveler_identities", PROFILE, EXPORT_OWN, CONDITIONAL,
+          _u("owner_id", "profile_user_id", "details_user_id", "homes_user_id",
+             "packing_user_id", "brought_by"),
           parent="users.traveler_id",
           export_note="the person's own row, and people without a login whom they made or "
                       "look after as a household manager (SPEC-16); companions appear in "
@@ -162,9 +165,9 @@ _ENTRIES: tuple[Entry, ...] = (
                         "manager's (SPEC-16 §6). Other "
                         "guests the person owned (D-265) pass to the owner of the "
                         "earliest surviving trip that lists them, or are deleted when "
-                        "nothing lists them. A discovery profile the person kept for a "
-                        "traveller they are no longer linked to goes too, and "
-                        "profile_user_id is cleared (D-289)"),
+                        "nothing lists them. What the person kept for a traveller "
+                        "they are no longer linked to (preferences, travel details, homes, "
+                        "packing) goes too, and its mark is cleared (D-294)"),
     Entry("home_profiles", PROFILE, EXPORT_OWN, DELETE, _t("traveler_id")),
     Entry("packing_profiles", PROFILE, EXPORT_OWN, DELETE, _t("traveler_id")),
     Entry("discovery_profiles", PROFILE, EXPORT_OWN, DELETE, _t("traveler_id")),

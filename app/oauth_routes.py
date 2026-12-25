@@ -275,16 +275,25 @@ def revoke(request: Request, token: str = Form(""), client_id: str = Form(None),
 
 
 # --------------------------------------------------------------------------- DCR
-@router.post("/oauth/register", status_code=201)
-async def register(request: Request, session: Session = Depends(get_session)):
+_SLOW_DOWN = object()
+
+
+async def _metadata(request: Request):
+    """The JSON sent, None when it isn't any. Counted first: too many, and it isn't read."""
     if not register_limiter.allow(_client_ip(request)):
+        return _SLOW_DOWN
+    try:
+        return await request.json()
+    except ValueError:
+        return None
+
+
+@router.post("/oauth/register", status_code=201)
+def register(meta=Depends(_metadata), session: Session = Depends(get_session)):
+    if meta is _SLOW_DOWN:
         return JSONResponse({"error": "slow_down",
                              "error_description": "too many registrations"},
                             status_code=429)
-    try:
-        meta = await request.json()
-    except ValueError:
-        meta = None
     if not isinstance(meta, dict):
         return _oauth_error(oauth.OAuthError("invalid_client_metadata", "JSON body required"))
     method = meta.get("token_endpoint_auth_method") or "none"
