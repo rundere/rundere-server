@@ -1033,7 +1033,7 @@ def test_an_archive_holds_what_is_still_theirs(w):
     _link(w, "ben", "none")
     who_, packing, prefs = kept("ben")
     assert who_ == {"traveller": {**before[0]["traveller"], "name": None},
-                    "homes": before[0]["homes"]}
+                    "homes": before[0]["homes"], "origins": []}
     assert (packing, prefs) == before[1:]
     # Not what someone else saved since, nor the name of whoever is linked there now.
     save(w, "ada", "homes", HERS["homes"], "ben")
@@ -1041,7 +1041,7 @@ def test_an_archive_holds_what_is_still_theirs(w):
     _link(w, "cam", w.tid["ben"])
     save(w, "cam", "details", {**HERS["details"], "display_name": w.name("camnow")})
     who_, packing, prefs = kept("ben")
-    assert who_ == {"traveller": None, "homes": []} and (packing, prefs) == before[1:]
+    assert who_ == {"traveller": None, "homes": [], "origins": []} and (packing, prefs) == before[1:]
     # Linked to another traveller, it is that one's.
     _link(w, "ben", w.tid["gran"])
     text = json.dumps(kept("ben"), default=str)

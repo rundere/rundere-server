@@ -1,0 +1,80 @@
+{# How the last import went (SPEC-13 §7.4, §7.5). Polls itself while one runs. #}
+{% from "_import_leaving.html" import leaving_files with context %}
+{% set running = run and run.status == "running" %}
+<div id="import-status"{% if running %} hx-get="/account/import/status" hx-trigger="every 4s" hx-swap="outerHTML"{% endif %}>
+{% if running %}
+  <p class="why" role="status"><b>Importing…</b> {{ run.made }} of {{ run.trips_to_do }} trips so far.
+    This page updates by itself. You can leave it and come back.</p>
+{% elif run and run.status == "stopped" %}
+  <p class="violations" style="margin:0 0 12px">The import stopped before it was done. What it brought over so far is here
+    ({{ run.made }} of {{ run.trips_to_do }} trips), and nothing is there twice.</p>
+  {% if run.can_go_on %}
+    <form method="post" action="/account/import/carry-on"><button class="act" type="submit">Carry on</button></form>
+  {% else %}
+    <p class="why">To get the rest, choose the same archive again below. What is already here is skipped.</p>
+  {% endif %}
+{% elif run and run.counts %}
+  <h3 style="margin-top:0">Your import is done</h3>
+  <p class="why">From the archive {% if run.from.username %}<b>{{ run.from.username }}</b> {% endif %}exported on {{ run.from.exported_at[:10] }}.</p>
+
+  <h3 style="margin-top:20px">Compare the two</h3>
+  <div class="table-scroll"><table class="rd-table imp-table">
+    <thead><tr><th>What</th><th class="num">In the archive</th><th class="num">Here now</th></tr></thead>
+    <tbody>
+      {% for label, there, here in run.counts.rows %}
+      <tr><td>{{ label }}</td><td class="num">{{ there }}</td><td class="num">{% if here != there %}<b>{{ here }}</b>{% else %}{{ here }}{% endif %}</td></tr>
+      {% endfor %}
+      {% for currency, there, here in run.counts.totals %}
+      <tr><td>Spent on the trips that are here, {{ currency }}</td><td class="num">{{ there }}</td><td class="num">{% if here != there %}<b>{{ here }}</b>{% else %}{{ here }}{% endif %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="why">A trip you have changed here since an earlier import can differ.</p>
+
+  {% if run.remarks or run.failed or run.notes or run.counts.hidden or run.counts.not_read or run.counts.shared or run.counts.leaving.files %}
+  <h3 style="margin-top:20px">What to know</h3>
+  <ul class="why imp-list">
+    {% for f in run.failed %}<li><b>{{ f.name }}</b> couldn't be imported. Nothing of it was added.</li>{% endfor %}
+    {% for line in run.remarks %}<li>{{ line }}</li>{% endfor %}
+    {% for line in run.notes %}<li>{{ line }}</li>{% endfor %}
+    {% if run.counts.leaving.files %}<li>Your files: {{ leaving_files(run.counts.leaving) }}</li>{% endif %}
+    {% if run.counts.hidden %}<li>{{ run.counts.hidden }} cost{{ '' if run.counts.hidden == 1 else 's' }} on your trips were hidden from you on the
+      other server, so they aren't in your archive. Totals there can be higher than here.</li>{% endif %}
+    {% if run.counts.not_read %}<li>{{ run.counts.not_read }} capture{{ '' if run.counts.not_read == 1 else 's' }} hadn't been read yet when you
+      exported, so {{ 'it isn’t' if run.counts.not_read == 1 else 'they aren’t' }} in the archive.</li>{% endif %}
+    {% if run.counts.shared %}<li>Trips others shared with you aren't recreated. Their owner has to add you here. What you
+      added to them stays in the archive:
+      {% for t in run.counts.shared %}{{ t.name }} (items: {{ t["items"] }}, expenses: {{ t.expenses }}, comments: {{ t.comments }}){% if not loop.last %}; {% endif %}{% endfor %}.</li>{% endif %}
+  </ul>
+  {% endif %}
+  {% if run.failed and run.can_go_on %}
+  <form method="post" action="/account/import/carry-on"><button class="act" type="submit">Try those again</button></form>
+  <p class="why">For an hour. After that, choose the archive again.</p>
+  {% endif %}
+  {% if run.values_text %}<p class="why">Taken from the archive: {{ run.values_text }}.</p>{% endif %}
+
+  {% if run.trips %}
+  <details style="margin-top:12px"><summary>The trips it added ({{ run.trips | length }})</summary>
+    <ul class="why imp-list">{% for t in run.trips %}<li><a href="/trips/{{ t.id }}">{{ t.name }}</a></li>{% endfor %}</ul>
+    <p class="why">To undo an import, delete these trips.</p>
+  </details>
+  {% endif %}
+
+  <h3 style="margin-top:20px" id="next">What to do next</h3>
+  <p class="why">These never come with an archive, so set up again the ones you use:</p>
+  <ol class="why imp-list">
+    <li><b>Signing in:</b> {% if u.auth_source == "local" %}check your <a href="/account">email address and password</a> here{% else %}you sign in here with this server's sign-in, so there is no password to set{% endif %}.</li>
+    <li><b>Captures:</b> look through your <a href="/inbox">Inbox</a>. What still waited there came along, and nothing was approved for you.</li>
+    <li><b>Forwarding address and capture keys:</b> you have new ones here. <a href="/capture/setup">Set up capture</a>, and change
+      your mail forwarding rules.</li>
+    <li><b>AirTrail and AdventureLog:</b> <a href="/settings/integrations">connect them again</a>. Nothing was sent to them.</li>
+    <li><b>API tokens and the Claude connector:</b> make new ones on <a href="/account">your account page</a> and connect Claude to this server's address.</li>
+    <li><b>The apps:</b> sign out, then sign in with this server's address.</li>
+    <li><b>The people you travel with:</b> share your trips again. When one of them gets an account here, they give
+      their name as it is on your trips and ask to be that person. An admin agrees, or you if they are in your household.</li>
+    <li><b>Preferences:</b> nobody's agreement to share theirs came along. Each person is asked again.</li>
+    <li><b>The old account:</b> once the counts are right{% if run.counts.leaving.files %} and you have downloaded the files listed above{% endif %}, delete it there. Importing never does that.</li>
+  </ol>
+  <form method="post" action="/account/import/done"><button class="act" type="submit">I'm done with this summary</button></form>
+{% endif %}
+</div>

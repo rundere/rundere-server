@@ -25,13 +25,13 @@ Safe to run again, and on a fresh database (the baseline is built from the
 current models, which already have all of this).
 
 Revision ID: 0069
-Revises: 0075
+Revises: 0076
 """
 import sqlalchemy as sa
 from alembic import op
 
 revision = "0069"
-down_revision = "0075"
+down_revision = "0076"
 branch_labels = None
 depends_on = None
 

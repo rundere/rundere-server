@@ -302,6 +302,8 @@ def run(session_factory, *, today: date | None = None, dry_run: bool = False,
             archive_jobs.purge_old_rows(session, dry_run=dry_run)
         from app import import_store
         import_store.sweep(dry_run=dry_run)         # uploads nobody confirmed (§7.7)
+        from app import import_jobs
+        import_jobs.sweep(dry_run=dry_run)          # old import summaries (§7.4)
     except Exception:
         log.exception("retention: the archive step failed; retried tomorrow")
     if not dry_run:

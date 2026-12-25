@@ -38,7 +38,7 @@ spec calls those *travellers without a login*.)
    **Trips → Join a trip** on his own server.
 3. Ben's server shows the trip's name and dates, who invited him, which server hosts
    it and what will be shared. He presses **Join**.
-4. The trip appears in his list, marked **Hosted on** and the host's name.
+4. The trip appears in his list, marked **On** and the host's name.
 5. Ana sees "Ben, from ben.example, last seen today" and can remove him at any time.
 
 Every request goes from the guest server to the host. The guest server needs no open
