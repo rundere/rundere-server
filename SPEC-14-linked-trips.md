@@ -208,7 +208,8 @@ edits the items. The invitation screen says so, and that a copy can't be called 
 - **A name, an address, and a drive's stops and distance are sent as text, also when Run·dere
   filled them in from a withheld link.** Once saved they are the item's own text, which the
   owner sees and can change, and nothing records where they came from. The page says so
-  beside the choice.
+  beside the choice. **The link itself is never copied from Source into Map.** An item saved
+  before 5.3 may have such a copy: its Map field is sent like any other.
 
 The trip's own cancellation reason crosses with the trip's notes, not before. An item that
 is only a proposal (D-252) doesn't cross while proposed times don't.
