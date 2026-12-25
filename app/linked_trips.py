@@ -574,7 +574,8 @@ def stale(link: LinkedTrip | None) -> bool:
     if link is None or not joining() or link.state not in (OK, UNREACHABLE):
         return False
     now = _now()
-    if link.last_error == link_client.BUSY and link.next_at and _aware(link.next_at) > now:
+    if (link.last_error in (link_client.BUSY, link_client.LATER)
+            and link.next_at and _aware(link.next_at) > now):
         return False                     # it said when to come back
     return link.tried_at is None or _aware(link.tried_at) <= now - FRESH
 
