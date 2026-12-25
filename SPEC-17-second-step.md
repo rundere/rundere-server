@@ -144,26 +144,61 @@ What was given away with only a password doesn't outlive the person's second ste
   - **Someone whose sign-in provider asks for the second step** has none to set up here. They are
     sent to the page once, at their first sign-in the provider vouches for, if there is anything on
     it. Behind a sign-in proxy that asks for one, Home has the line instead.
-- **A household's managers** (SPEC-16) record whose word made them, and whether that session had
-  passed a proven second step (`household_members.manager_by`, `made_with`).
+- **In a household** (SPEC-16) a password can make managers, bring people in and approve logins.
+  The rules cut what that opens, instead of following who did what for whom:
+  - **A login opens the trips of whoever approved it,** and no others (SPEC-16 §6). So a household
+    somebody else runs never opens Ana's trips by itself.
+  - **What waits:** a manager made, a person brought in and a login approved in a session without a
+    proven step, once a step stands between that password and the account: the person proves one, or
+    the server requires one. When it is proven, this is written down, and removing the step later
+    changes nothing. Lifting the requirement ends the wait for managers and people. A login put off
+    her trips by it stays off until she lets it in there.
+  - **Only from the 30 days before the step came to stand.** Older things aren't paused, and are
+    listed where the page lists them anyway. Mails went out when they happened, and somebody who
+    left a household long ago mustn't get a say in it. A server without email has only the
+    account's log and the page for that. Links to other servers have no such limit: only the
+    person's own trips hang on them.
+  - **Nobody gains by saying no.** An answer takes something away, and never gives the one who
+    answers a power.
+- **A household's managers** record who made them, when, and whether that session had
+  passed a proven second step (`household_members.manager_by`, `manager_at`, `made_with`).
   - **One made without it waits** once the person who made them has a proven step, and while the
-    server requires one. They stay a member, and can do nothing a member can't. Their invitations
+    server requires one. So does everyone that manager made without one, all the way down. They
+    stay a member, and can do nothing a member can't. Their invitations
     can't be used meanwhile. Whoever started the household never waits.
   - **Who can confirm them:** whoever made them, or a manager made or confirmed with a proven step,
     or who started the household. It takes a session that passed a proven step, on this page or
     the household's. They can also say no, which makes the manager a member. It is the one case
     where a manager ends another's role (D-288), and it ends once they are confirmed.
-  - **Someone made by a manager who isn't sure** counts as made by whoever made that one. So a planted
-    manager can't make a sure one with a second step of their own.
-  - **If nobody else could manage it,** saying no makes the person who made them its manager
-    again, also if a thief stepped them down or left for them.
-  - **If every manager waits and nobody is left to say,** only whoever runs the server can name
-    one: `python -m app.cli household-manager <username>`, with `--with <member>` for someone who is
+  - **Nobody makes or confirms another surer than they are themself.** So a planted manager can't
+    make a sure one with a second step of their own. When a manager nobody was sure of steps down,
+    leaves or is deleted, the ones they made count as made by whoever made that one *(build)*.
+  - **An heir is as sure as the manager they follow,** when the last one's account is deleted
+    (SPEC-16 §6). A manager who waits doesn't count as one who is left, and can always step down
+    or leave.
+  - **If nobody is left who can manage it,** the household has no acting manager. Its people stay as
+    they are, the household's page says so, and only whoever runs the server can name
+    one, which also settles its people who wait: `python -m app.cli household-manager <username>`, with `--with <member>` for someone who is
     in no household. No page or admin can: a member may have been planted too.
-  - **The managers are mailed** when someone becomes one, and when a login is approved for one of
-    the household's people: also the one whose account did it. No names, not to an address in doubt,
-    at most 20 a day.
-  - Managers from before 5.3 count as made with only a password, by whoever the account log names.
+  - Managers from before 5.3 count as made with only a password, by whoever the account log names
+    and when it says.
+- **People brought into a household and logins approved** record the same
+  (`traveler_identities.brought_by`, `brought_at`, `brought_with`). `scope.in_doubt` decides.
+  - **A person who waits** is open only to the manager who brought them, while they manage that
+    household. The other managers see the name. *(build)* An account that left, or is a plain
+    member by now, can answer but not open them (D-291).
+  - **A login that waits** is off the trips of the account it was approved with.
+  - **Both are asked about on this page,** also when the account is a plain member or has left.
+    "This is all right" opens them. *(build)* "Not me" gives a person back to the account, when
+    they are still its own. Otherwise they stay closed to everyone, and a login stays off the
+    trips, which can still be let in on each trip. Both answers take a proven step.
+  - When the household closes, a person who waits goes to the account that brought them, or to
+    nobody when that is gone.
+- **Mails.** The account in whose name it was done is mailed when it joins or leaves a household,
+  steps down, closes it, names a manager, brings a person in or takes one out, or approves a login.
+  The managers are mailed about new managers and logins. No names, not to an address in doubt, at
+  most 20 a day.
+- **A connection taken away** ends a batch that is running: each write checks first.
 - **Not on the page,** because it can only add, or lets nobody read anything of theirs: capture
   keys and the forwarding address (they add to the Inbox), trips others own that they are on, and
   their yes to having their preferences count, combined, on one. Server-wide settings are the
@@ -321,9 +356,9 @@ and `link_hash`, `link_expires_at` (the setup link). *(build)* `users.password_k
 `user_mfa.enrolment_id` names one setting-up of the step, and `wrong`, `wrong_since`,
 `known_wrong` and `known_since` count the month's wrong codes (§4); `given_back_at` and
 `given_back_before` are the last two resets that gave tries back. `reviewed_at` is when the person
-said §3.2's page was all right. `trip_links.made_with`, `household_members.manager_by` and
-`made_with`, and `users.access_review` (for someone whose provider vouches: `waiting`, then `done`)
-are §3.2's too. *(build)*
+said §3.2's page was all right. `trip_links.made_with`; `household_members.manager_by`,
+`manager_at` and `made_with`; `traveler_identities.brought_by`, `brought_at` and `brought_with`;
+and `users.access_review` (for someone whose provider vouches: `waiting`, then `done`) are §3.2's too. *(build)*
 `users.email_unproven_at`, `user_mfa.proven` and `user_mfa.link_proven` are §3.1's, and
 `users.password_chosen_by` is §4.2's. `mfa_recovery_codes`: `user_id`, `code_hash`, `used_at`. Web sessions, refresh
 tokens, grants and personal tokens record whether a second step was passed. Never exported
@@ -351,6 +386,10 @@ QR code.
   step or one is required, until they say it stays. Nobody with only the password can say so.
 - A household manager that only a password made has no manager's power on any page, API or profile
   once the person has a second step or one is required, and can't be confirmed by another such one.
+- Whatever household somebody with only a password brings a person into, its other managers can't open
+  them once a step stands in between, and a login approved there opens none of the owner's trips.
+- Somebody who left a household more than 30 days before can't pause its manager or answer about
+  them. Saying no makes nobody a manager. An heir is no surer than the one before.
 - An SSO sign-in with no `amr`, and no statement from the admin, is asked for a code.
 - On an address that requires SSO, the apps' password sign-in is refused. An account that
   has moved to SSO can't use its old password on any address.
