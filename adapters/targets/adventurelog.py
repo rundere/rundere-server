@@ -196,9 +196,9 @@ class AdventureLogClient:
     def create_collection(self, name: str, start_date: str, end_date: str,
                           *, is_public: bool = False
                           ) -> tuple[int, dict | list | None, str]:
-        # is_public defaults False so the commit-mint path is unchanged; the
-        # Yonder "Push to AdventureLog" path passes True — a private collection
-        # cannot be direct-linked to from outside AdventureLog.
+        # Private unless asked (D-301). Only a person's own tick on "Push to
+        # AdventureLog" asks: a private collection can't be opened by a link
+        # from outside AdventureLog.
         body = {"name": name, "start_date": start_date, "end_date": end_date}
         if is_public:
             body["is_public"] = True

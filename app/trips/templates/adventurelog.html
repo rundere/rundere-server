@@ -23,6 +23,11 @@
 <form hx-post="/trips/{{ trip.id }}/adventurelog/push" hx-target="#al-result"
       hx-swap="innerHTML" class="card blueprint yn-profile-card">
   <div class="bp-group-label">Push to AdventureLog <span class="bp-group-count">{{ push_items | length }}</span></div>
+  {% if readable %}
+  <p class="bp-trip-notes">{% if is_public %}<b>This collection is public in AdventureLog, so what you push is too</b>, with
+    addresses and booking references. To stop that, make the collection private in AdventureLog.
+    {% else %}This collection is private in AdventureLog, and so is what you push.{% endif %}</p>
+  {% endif %}
   {% if push_items %}
   <div class="yn-table-wrap">
     <table class="yn-table">

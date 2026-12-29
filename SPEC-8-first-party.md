@@ -1959,3 +1959,12 @@ Each has a proposed answer above.
   asked, 2026-12-14, reason added 2026-12-15; details proposed; built).**
   Everything on it is kept, with an optional reason; it moves to its own Trips
   tab and leaves Home and auto-filing. See §19.2 and §19.5.
+- **D-301 — A trip pushed to AdventureLog is private unless the person says
+  otherwise (owner, 2026-12-29; built for 5.3).** Before, "Push to AdventureLog" always
+  made a public collection, so that it could be linked to from outside. Now "Make
+  it public" is a tick beside the button, off by default, that says who could
+  see it. Everything pushed later is as public or private as the collection is in
+  AdventureLog at that moment, because AdventureLog takes no item that differs
+  from its collection; the sync page says which it is. A collection that can't be
+  read gets nothing. Collections pushed before keep what they are, and only
+  AdventureLog can change them.
