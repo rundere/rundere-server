@@ -695,8 +695,10 @@ def test_the_answer_goes_out_before_any_of_those_mails(home, how, monkeypatch): 
     _signed_in(home["ana"], mfa=False).post(f"{PAGE}/invite", data={"who": "st-xan"})
     with SessionLocal() as s_:
         invite = households.incoming(s_, s_.get(m.User, xan))[0]["id"]
-    happened = []
-    monkeypatch.setattr(email_mod, "send_email", lambda to, *a: happened.append(to) or True)
+    mailed, answered = [], threading.Event()
+    # As slow as can be: a mail goes only once the answer is out, or shows that it didn't wait.
+    monkeypatch.setattr(email_mod, "send_email", lambda to, *a: mailed.append(
+        (to, answered.wait(5))) or True)
     path = (f"{PAGE}/invitations/{invite}/accept" if how == "web"
             else f"/api/v1/me/household/incoming/{invite}/accept")
     cookie = "; ".join(f"{c.name}={c.value}" for c in _signed_in(xan, mfa=False).cookies.jar)
@@ -711,8 +713,8 @@ def test_the_answer_goes_out_before_any_of_those_mails(home, how, monkeypatch): 
     async def send(message):
         if message["type"] == "http.response.start":
             assert message["status"] in (200, 303)
-        elif not message.get("more_body"):
-            happened.append("answered")
+        else:                            # all of it; a middleware may send an empty end later
+            answered.set()
     asyncio.run(app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
                      "method": "POST", "path": path, "raw_path": path.encode(), "root_path": "",
                      "scheme": "http", "query_string": b"", "client": ("127.0.0.1", 5000),
@@ -720,8 +722,7 @@ def test_the_answer_goes_out_before_any_of_those_mails(home, how, monkeypatch): 
                      "headers": [(b"host", b"testserver"), (b"origin", b"http://testserver"),
                                  (b"content-length", b"0"), (b"cookie", cookie.encode())]},
                     receive, send))
-    assert happened[0] == "answered"
-    assert sorted(happened[1:]) == [f"st-{n}@example.test" for n in ("ana", "ben", "eve", "xan")]
+    assert sorted(mailed) == [(f"st-{n}@example.test", True) for n in ("ana", "ben", "eve", "xan")]
 
 
 def test_a_founder_who_steps_down_still_belongs(home):  # noqa: F811
