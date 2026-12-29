@@ -32,7 +32,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import authn, scope, trip_sharing
+from app import authn, household_sharing, scope, trip_sharing
 from app.auth import RateLimiter
 from app.models import (AccountEvent, DiscoveryProfile, HomeProfile, Household,
                         HouseholdInvite, HouseholdMember, PackingProfile, RosterWait,
@@ -114,6 +114,7 @@ def _mine(session: Session, user, *, manage: bool = True) -> HouseholdMember:
 
 # --- what only a password did (SPEC-17 §3.2)
 STEP, PAUSED, REFUSED = "step", "paused", "refused"
+SHARING_PAUSED = "household_sharing_paused"
 
 
 def _is(session: Session, member: HouseholdMember, rule) -> bool:
@@ -218,6 +219,8 @@ def confirm_manager(session: Session, user, user_id: str) -> None:
     me = _manages(session, user, member.household_id)
     member.made_with = (STEP if me is None or _is(session, me, scope.sure_managers(session))
                         else None)
+    if member.made_with == STEP:
+        member.joined_with = STEP              # who they are is no question either
     _log(session, user_id, user.id, "household_manager_confirmed")
 
 
@@ -232,6 +235,32 @@ def refuse_manager(session: Session, user, user_id: str) -> None:
     session.commit()
 
 
+def members_to_answer(session: Session, user) -> list[HouseholdMember]:
+    """The members who get no automatic shares until somebody says who they are
+    (`scope.unsure_members`), for a manager who can: any who is sure, or the one whose
+    invitation it was. A manager who waits is asked about as that first."""
+    if not scope.is_household_manager(session, user):
+        return []
+    me = scope.household_of(session, user)
+    sure = _is(session, me, scope.sure_managers(session))
+    return [m for m in session.query(HouseholdMember).filter(
+        HouseholdMember.household_id == me.household_id, HouseholdMember.user_id != user.id,
+        scope.unsure_members(session)).order_by(HouseholdMember.user_id)
+        if (sure or m.invited_by == user.id) and not waits(session, m)]
+
+
+def confirm_member(session: Session, user, user_id: str) -> None:
+    """A manager says that this member belongs here. As `confirm_manager`: the caller
+    has checked the session, and commits. Trips made meanwhile stay unshared."""
+    _hold_account(session, user.id)
+    me = _mine(session, user)
+    member = _other(session, me, user_id)
+    if member.user_id not in {m.user_id for m in members_to_answer(session, user)}:
+        raise NotFound
+    member.joined_with = STEP if _is(session, me, scope.sure_managers(session)) else None
+    _log(session, user_id, user.id, "household_member_confirmed")
+
+
 def _hand_up(session: Session, member: HouseholdMember) -> None:
     """A manager goes. The ones they made are as doubtful as before: when nobody is
     sure of this one, they rest on the word this one rested on."""
@@ -240,6 +269,9 @@ def _hand_up(session: Session, member: HouseholdMember) -> None:
             HouseholdMember.manager_by == member.user_id,
             HouseholdMember.user_id != member.user_id).update(
             {"manager_by": member.manager_by}, synchronize_session="fetch")
+        session.query(HouseholdMember).filter(
+            HouseholdMember.invited_by == member.user_id).update(
+            {"invited_by": member.manager_by}, synchronize_session="fetch")
 
 
 def _no_manager(session: Session, member: HouseholdMember) -> None:
@@ -350,8 +382,11 @@ def step_proven(session: Session, user) -> None:
         # then the people by id: closing one, or an account going, would else wait for this
         # while this waits for it. Looked up again once they are held.
         made = _made_by(session, user.id, start)
-        homes = {h for (h,) in session.query(HouseholdMember.household_id).filter(
-            HouseholdMember.user_id.in_(made))} | {
+        # Their own too, and where someone they or those let in is: whoever joins at
+        # this moment is seen here, or sees the proven step (`accept`).
+        homes = {h for (h,) in session.query(HouseholdMember.household_id).filter(or_(
+            HouseholdMember.user_id.in_(made | {user.id}),
+            HouseholdMember.invited_by.in_(made | {user.id})))} | {
             h for (h,) in session.query(TravelerIdentity.household_id).filter(
                 *brought, TravelerIdentity.household_id.isnot(None))}
         if homes <= held:
@@ -361,6 +396,16 @@ def step_proven(session: Session, user) -> None:
         held |= homes
     session.query(HouseholdMember).filter(HouseholdMember.user_id.in_(made)).update(
         {"made_with": PAUSED}, synchronize_session="fetch")
+    session.query(HouseholdMember).filter(
+        HouseholdMember.invited_by.in_(made | {user.id}), HouseholdMember.joined_with.is_(None),
+        HouseholdMember.joined_at >= start).update(
+        {"joined_with": PAUSED}, synchronize_session="fetch")
+    # Sharing with the household is their own choice (D-300), and this may not have been.
+    if session.query(HouseholdMember).filter(
+            HouseholdMember.user_id == user.id, HouseholdMember.shares_since >= start,
+            func.coalesce(HouseholdMember.shares_with, "") != STEP).update(
+            {"shares_since": None, "shares_with": None}, synchronize_session="fetch"):
+        _log(session, user.id, None, SHARING_PAUSED)
     _mark(session, PAUSED, *brought)
     shut(session, theirs, TravelerIdentity.brought_with == PAUSED)
 
@@ -441,10 +486,12 @@ def _name(raw: str) -> str:
 
 
 # ------------------------------------------------------------------ the household
-def _join(session: Session, user_id: str, household_id: str, role: str) -> None:
+def _join(session: Session, user_id: str, household_id: str, role: str, *,
+          invited_by: str | None = None, joined_with: str | None = None) -> None:
     try:
         with session.begin_nested():
             session.add(HouseholdMember(user_id=user_id, household_id=household_id, role=role,
+                                        invited_by=invited_by, joined_with=joined_with,
                                         manager_by=user_id if role == MANAGER else None,
                                         manager_at=_now() if role == MANAGER else None))
     except IntegrityError:                # joined another one at the same moment
@@ -469,7 +516,8 @@ def create(session: Session, user, name: str) -> str:
     home = Household(name=name)
     session.add(home)
     session.flush()
-    _join(session, user.id, home.id, MANAGER)
+    # Nobody let them in, so there is nothing to be unsure of, also once they step down.
+    _join(session, user.id, home.id, MANAGER, joined_with=STEP)
     _log(session, user.id, user.id, "household_created")
     session.commit()
     return home.id
@@ -491,8 +539,10 @@ def members(session: Session, household_id: str) -> list[dict]:
             .order_by(User.username).all())
     acting = {u for (u,) in session.query(HouseholdMember.user_id).filter(
         HouseholdMember.household_id == household_id, scope.acting_managers(session))}
+    unsure = {u for (u,) in session.query(HouseholdMember.user_id).filter(
+        HouseholdMember.household_id == household_id, scope.unsure_members(session))}
     return sorted(({"user_id": m.user_id, "username": username, "name": name,
-                    "manager": m.role == MANAGER,
+                    "manager": m.role == MANAGER, "unsure": m.user_id in unsure,
                     "waits": m.role == MANAGER and m.user_id not in acting}
                    for m, username, name in rows),
                   key=lambda p: not p["manager"])
@@ -517,6 +567,8 @@ def name_manager(session: Session, user, user_id: str) -> None:
         word = None                                  # never surer than who made them
     them.role, them.manager_by, them.manager_at = MANAGER, user.id, _now()
     them.made_with = word
+    if word == STEP:
+        them.joined_with = STEP
     _log(session, them.user_id, user.id, "household_manager_on")
     home_id = them.household_id
     session.commit()
@@ -654,6 +706,7 @@ def _end(session: Session, member: HouseholdMember) -> None:
     """The one way a membership ends, whoever ends it."""
     _hand_up(session, member)
     _cancel_sent(session, member)
+    household_sharing.end(session, member.user_id)
     # An older invitation must not let someone who was removed straight back in.
     # One sent to a name still shows as waiting: its going would tell the
     # managers whose email they typed.
@@ -1119,7 +1172,10 @@ def invite(session: Session, user, typed: str) -> None:
     asked = (session.query(HouseholdInvite)
              .filter_by(household_id=me.household_id, typed=typed).all())
     row = next((r for r in asked if r.created_by == user.id), None)
+    word = _word(session, user)
     if row is not None and row.cancelled_at is None and row.answer != ACCEPTED:
+        if word == STEP:                  # asked again, and now it shows that it's them
+            row.made_with = STEP
         session.commit()
         return                            # already waiting
     if row is None:
@@ -1128,7 +1184,7 @@ def invite(session: Session, user, typed: str) -> None:
         row = HouseholdInvite(household_id=me.household_id, typed=typed, created_by=user.id)
         session.add(row)
     now = _now()
-    row.user_id = target_id
+    row.user_id, row.made_with = target_id, word
     row.created_at, row.expires_at, row.cancelled_at = now, now + timedelta(days=DAYS), None
     row.answer = DECLINED if said_no and target_id else None
     _log(session, user.id, user.id, "household_invited")
@@ -1144,7 +1200,7 @@ def make_link(session: Session, user) -> str:
     _room(session, me)
     code = "yhh_" + secrets.token_urlsafe(32)
     session.add(HouseholdInvite(household_id=me.household_id, created_by=user.id,
-                                code_hash=_hash(code),
+                                code_hash=_hash(code), made_with=_word(session, user),
                                 expires_at=_now() + timedelta(days=DAYS)))
     _log(session, user.id, user.id, "household_link_made")
     session.commit()
@@ -1241,24 +1297,51 @@ def _for_me(session: Session, user, invite_id: str) -> HouseholdInvite:
     return row
 
 
-def accept(session: Session, user, invite_id: str) -> None:
-    """Join. Saying yes twice is safe."""
+def accept(session: Session, user, invite_id: str) -> str | None:
+    """Join. Saying yes twice is safe. Returns the household when they joined it just
+    now: the caller hands it to `tell_joined` once the answer has been sent."""
     _hold_account(session, user.id)
     row = _for_me(session, user, invite_id)
     current = _member(session, user.id)
     if (current is not None and row.answer == ACCEPTED
             and current.household_id == row.household_id):
-        return
+        return None
     if _open(session, HouseholdInvite.id == row.id).first() is None:
         raise Refused("That invitation has ended. Ask for a new one.")
     if current is not None:
         raise Refused(_ALREADY)
-    _join(session, user.id, row.household_id, MEMBER)
+    _join(session, user.id, row.household_id, MEMBER, invited_by=row.created_by,
+          joined_with=_let_in_by(session, row))
     session.query(HouseholdInvite).filter(_same(row)).update(
         {"answer": ACCEPTED}, synchronize_session=False)
     _log(session, user.id, user.id, "household_joined")
+    home_id = row.household_id
     session.commit()
-    _tell(session, user.id, "You joined a household.")
+    return home_id
+
+
+def tell_joined(user_id: str, household_id: str) -> None:
+    """The mails about somebody who joined. After the answer and in a session of its own:
+    each takes time, and how long the answer took would tell how many there share (§11).
+    Whoever shares their new trips now shares them with one more, and only they hear it."""
+    from app.db import SessionLocal
+    with SessionLocal() as session:
+        _tell(session, user_id, "You joined a household.")
+        for (sharer,) in session.query(HouseholdMember.user_id).filter(
+                HouseholdMember.household_id == household_id, HouseholdMember.user_id != user_id,
+                HouseholdMember.shares_since.isnot(None)).order_by(HouseholdMember.user_id).all():
+            _tell(session, sharer, "Someone joined it. You share new trips with your household, "
+                  "so they can view the ones you make from now on. You can turn that off.")
+
+
+def _let_in_by(session: Session, row: HouseholdInvite) -> str | None:
+    """How sure it is that the household wants this person (`scope.unsure_members`):
+    as sure as the session that invited them, and never surer than its manager."""
+    from app import second_step
+    if row.made_with == STEP:
+        sent = _member(session, row.created_by)
+        return STEP if _is(session, sent, scope.sure_managers(session)) else None
+    return PAUSED if second_step.has_proven(session, session.get(User, row.created_by)) else None
 
 
 def decline(session: Session, user, invite_id: str) -> None:
@@ -1347,6 +1430,8 @@ def account_deleted(session: Session, user_id: str) -> dict[str, int]:
     session.query(HouseholdMember).filter(
         HouseholdMember.manager_by == user_id, HouseholdMember.user_id != user_id).update(
         {"manager_by": None}, synchronize_session=False)
+    session.query(HouseholdMember).filter(HouseholdMember.invited_by == user_id).update(
+        {"invited_by": None}, synchronize_session=False)
     session.query(TravelerIdentity).filter(TravelerIdentity.brought_by == user_id).update(
         {"brought_by": None}, synchronize_session="fetch")
     gone["household_invites"] = session.query(HouseholdInvite).filter(sent).delete(
@@ -1415,7 +1500,7 @@ def by_operator(session: Session, user, beside: str | None = None) -> str:
         if other is None:
             return f"{user.username} isn't in a household"
         _lock(session, other.household_id)
-        _join(session, user.id, other.household_id, MANAGER)
+        _join(session, user.id, other.household_id, MANAGER, joined_with=STEP)
         me = _member(session, user.id)
     else:
         _lock(session, me.household_id)
@@ -1424,7 +1509,7 @@ def by_operator(session: Session, user, beside: str | None = None) -> str:
             return f"{user.username} can't manage the household"
         me.role = MANAGER
         me.manager_by, me.manager_at = me.manager_by or user.id, me.manager_at or _now()
-    me.made_with = STEP
+    me.made_with = me.joined_with = STEP
     session.flush()
     _mark(session, STEP, TravelerIdentity.household_id == me.household_id)
     _log(session, user.id, None, "household_manager_confirmed")

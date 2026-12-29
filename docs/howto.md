@@ -208,6 +208,18 @@ its plans. Until they say yes, the trip says "Not included" with their name.
 Others may have saved nothing, so ask everyone about allergies yourself. They can change their answer on the trip
 page, and nobody can answer for them.
 
+### Sharing new trips with your household
+
+Under **Settings › Household**, **Share my new trips** lets everyone in your household view the trips
+you make from then on, or that your bookings make. It is off until you turn it on, and only you can.
+They see the timeline with notes and booking references. They can't change your trips, and don't see
+costs, packing or your journal. Trips you already have,
+ones that are over when you add them and ones you import aren't shared.
+
+A trip's **Sharing** tab says who sees it through the household. **Stop sharing this trip with the
+household** takes it back for good. **Always keep** goes on sharing it with one person, in the
+household or not. When you or they leave the household, the rest ends.
+
 ### Sharing with someone on another server
 
 If your server allows it (`TX_LINKS_HOST`), the trip's **Sharing** tab can invite

@@ -54,12 +54,14 @@ def with_login_to_pick(session: Session, traveler_ids: Iterable[int],
     return with_login(session, ids - waits_for(session, owner_id, ids))
 
 
-def order_key(traveler_id, name: str, logins: set[int], me: int | None = None) -> tuple:
-    """How every list of people is ordered (YONDER-428): you, then people with
-    a login, then guests, each by name. The apps keep this order and can fold
-    the guests away."""
+def order_key(traveler_id, name: str, logins: set[int], me: int | None = None,
+              household: set[int] | frozenset[int] = frozenset()) -> tuple:
+    """How every list of people is ordered (YONDER-428): you, then in a picker your
+    household (SPEC-16 §4), then people with a login, then guests, each by name. The
+    apps keep this order and can fold the guests away."""
     tid = int(traveler_id)
-    return (0 if me is not None and tid == me else 1 if tid in logins else 2,
+    return (0 if me is not None and tid == me else 1 if tid in household
+            else 2 if tid in logins else 3,
             (name or "").lower())
 
 
@@ -264,8 +266,12 @@ def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int
     waits |= doubt
     if owner is None:
         return waits
-    seen = rows.filter(scope.trip_filter(session, owner, support=False)).all()
-    return waits | ({t for t, w in seen if w} - {t for t, w in seen if not w})
+    seen = rows.add_columns(Trip.id).filter(
+        scope.trip_filter(session, owner, support=False)).all()
+    # Seeing them on a trip only the household shows says nothing for them (D-300).
+    home = scope.household_trip_ids(session, owner)
+    return waits | ({t for t, w, _ in seen if w}
+                    - {t for t, w, trip_id in seen if not w and trip_id not in home})
 
 
 def keep_waiting(session: Session, owner_id: str | None, traveler_ids: Iterable[int]) -> None:

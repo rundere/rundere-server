@@ -140,7 +140,7 @@ def test_no_route_changes_a_linked_trip(linked):
     planned = set()
     assert before
     # These end her place in the household: after the routes that need it.
-    last = re.compile(r"/settings/household/(close|leave|step-down)|/members/")
+    last = re.compile(r"/household/(close|leave|step-down)$|/members/")
     for method, path, op in sorted(_operations(), key=lambda o: bool(last.search(o[1]))):
         if method == "get" or path.startswith(("/users", "/account", "/logout")):
             continue

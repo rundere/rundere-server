@@ -261,26 +261,34 @@ def _list_context(session: Session, q: str, status: str, user=None,
         d["by_support"] = support and scope._trip_by_support(session, user, t, loaded)
         return d
 
+    # Last, under a heading of their own: a relative's trips don't bury the person's (D-300).
+    household = [t for (t, _) in in_tab[tab] if t.id in loaded.household]
+    in_order = {**in_tab, tab: [(t, st) for (t, st) in in_tab[tab]
+                                if t.id not in loaded.household]}
     groups = []
     if tab == "upcoming":
         for key, label in STATUS_LABELS:
             if key == "past":
                 continue
             # In progress first, then upcoming — both ascending by start.
-            members = sorted((t for (t, st) in in_tab[tab] if st == key),
+            members = sorted((t for (t, st) in in_order[tab] if st == key),
                              key=lambda t: t.start_date or "")
             if members:
                 groups.append({"label": label,
                                "trips": [disp(t) for t in members]})
     else:
         # Most recent first, one group per year.
-        members = sorted((t for (t, _) in in_tab[tab]),
+        members = sorted((t for (t, _) in in_order[tab]),
                          key=lambda t: t.start_date or t.end_date or "", reverse=True)
         for t in members:
             year = (t.start_date or t.end_date or "")[:4] or "Undated"
             if not groups or groups[-1]["label"] != year:
                 groups.append({"label": year, "trips": []})
             groups[-1]["trips"].append(disp(t))
+    if household:
+        household.sort(key=lambda t: t.start_date or t.end_date or "", reverse=tab != "upcoming")
+        groups.append({"label": "Shared by your household",
+                       "trips": [disp(t) for t in household]})
 
     other = "past" if tab == "upcoming" else "upcoming"
     return {
@@ -424,7 +432,7 @@ def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
     None too for a linked trip: its owner is on another server (SPEC-14 §6.2)."""
     if user is None or scope.is_linked(trip):
         return {"sharing": None}
-    from app import demo, trip_sharing
+    from app import demo, household_sharing, trip_sharing
     from app.models import TripMember, TripTraveler, User
     # Explicit view-only shares.
     members = (session.query(User).join(TripMember, TripMember.user_id == User.id)
@@ -437,8 +445,15 @@ def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
     # Not on a demo server (D-198, YONDER-261): the share would be refused.
     can_share = scope.can_share_trip(user, trip) and not demo.read_only()
 
+    through = household_sharing.marked(session, user, trip)
+    waiting = household_sharing.waiting(session, trip)
+    members = [u for u in members if u.id in through or u.id not in waiting]
+    home = {uid for uid, _ in scope.household_people(session, user)}
+
     def people(users):
-        return [{"id": u.id, "username": u.username} for u in users]
+        return [{"id": u.id, "username": u.username, "via_household": u.id in through,
+                 "waiting": u.id in waiting,
+                 "household": u.id in home} for u in users]
 
     return {"sharing": {
         "owner": owner.username if owner else None,
@@ -446,6 +461,7 @@ def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
         "travellers": [u.username for u in traveller_users if u.id != trip.owner_id],
         "members": people(members),
         "can_share": can_share,
+        "household_sees": bool(through) and can_share,          # and they can stop it (D-300)
         # D-285: only people the owner knows; anyone else is asked, and the
         # requests are for whoever decides who sees the trip, nobody else.
         "add_choices": people(trip_sharing.choices(session, user, trip)) if can_share else [],
@@ -834,7 +850,9 @@ def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
     avail_q = session.query(TravelerIdentity).filter(scope.traveler_filter(session, user))
     if roles:
         avail_q = avail_q.filter(~TravelerIdentity.id.in_(roles))
-    available = avail_q.order_by(TravelerIdentity.display_name).all()
+    home = scope.household_travellers(session, user)           # first (SPEC-16 §4)
+    available = sorted(avail_q.order_by(TravelerIdentity.display_name).all(),
+                       key=lambda t: t.id not in home)
     from app.trips import trip_preferences
     trip = session.get(Trip, trip_id)
     return {
@@ -846,7 +864,7 @@ def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
         "my_prefs": who.my_answer(session, trip_id, _traveler_of(session, user)),
         "travelers": travelers,
         "travelers_waiting": _waiting_for_owner(session, trip_id, user, waiting),
-        "travelers_available": [{"id": t.id, "name": t.display_name}
+        "travelers_available": [{"id": t.id, "name": t.display_name, "household": t.id in home}
                                 for t in available],
         "travelers_manage_url": "/admin/traveler-identity/list",
     }
@@ -1188,6 +1206,20 @@ def unshare_trip(trip_id: str, request: Request, user_id: str = Form(""),
     from app.models import TripMember
     session.query(TripMember).filter_by(trip_id=trip.id, user_id=user_id).delete()
     session.commit()
+    return _to_sharing(trip.id)
+
+
+@router.post("/{trip_id}/unshare-household", response_class=HTMLResponse)
+def unshare_household(trip_id: str, request: Request, session: Session = Depends(get_session)):
+    """Take this trip back from the household, for good (D-300). Shares made by hand stay."""
+    trip = scope.trip_or_none(session, request, trip_id)
+    me = scope.user_of(request)
+    if trip is None or me is None:
+        return HTMLResponse("", status_code=404)
+    if not scope.can_share_trip(me, trip):
+        return HTMLResponse("<p>Only the trip owner can change sharing.</p>", status_code=403)
+    from app import household_sharing
+    household_sharing.off_for_trip(session, trip)
     return _to_sharing(trip.id)
 
 
@@ -3232,6 +3264,8 @@ def create_trip(request: Request, name: str = Form(""), start: str = Form(""),
     session.flush()                       # need trip.id for the self-traveller link
     _link_creator(session, trip.id, _u)   # §11.2: you're on your own trip
     session.commit()
+    from app import household_sharing
+    household_sharing.share_new(session, trip)            # if they chose to (D-300)
     _recheck_waiting(session, trip, _u)
     return _redirect("/trips")
 

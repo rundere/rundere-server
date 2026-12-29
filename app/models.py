@@ -11,7 +11,7 @@ import uuid
 from datetime import date, datetime, timezone
 
 from sqlalchemy import (Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, JSON,
-                        String, Text, UniqueConstraint, text)
+                        String, Text, UniqueConstraint, false, text)
 from sqlalchemy import event
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -720,6 +720,10 @@ class TripMember(Base):
     trip_id: Mapped[str] = mapped_column(String(36), index=True)
     user_id: Mapped[str] = mapped_column(String(36), index=True)
     role: Mapped[str] = mapped_column(String(16), default="member")
+    # D-300: made because the owner shares new trips with their household, and ends when
+    # either of them leaves it. False: made by hand, also when it began the other way.
+    via_household: Mapped[bool] = mapped_column(Boolean, default=False,
+                                                server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -1930,6 +1934,15 @@ class HouseholdMember(Base):
     manager_by: Mapped[str | None] = mapped_column(String(36))
     made_with: Mapped[str | None] = mapped_column(String(8))
     manager_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The same about being let in: whose invitation it was, and how sure that is.
+    # `scope.unsure_members` reads them. Empty for whoever started the household.
+    invited_by: Mapped[str | None] = mapped_column(String(36))
+    joined_with: Mapped[str | None] = mapped_column(String(8))
+    # D-300: they share the trips they make from then on with this household, to view.
+    # NULL is off. Here and not on the account, so that it ends with the membership: the
+    # next household is another choice. `shares_with`: as `made_with`.
+    shares_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    shares_with: Mapped[str | None] = mapped_column(String(8))
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -1949,6 +1962,8 @@ class HouseholdInvite(Base):
     user_id: Mapped[str | None] = mapped_column(String(36), index=True)
     typed: Mapped[str | None] = mapped_column(String(255))
     code_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    # As `HouseholdMember.made_with`, for the session that sent it (SPEC-17 §3.2).
+    made_with: Mapped[str | None] = mapped_column(String(8))
     answer: Mapped[str | None] = mapped_column(String(16))
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

@@ -260,6 +260,10 @@ def dashboard(request: Request, session: Session = Depends(get_session)):
     trips = session.query(Trip).filter(scope.trip_filter(session, user, support=False)).all()
     # Over once the last day's timeline is done, not at midnight (D-255).
     statuses = nextup.trip_statuses(session, trips, nextup.now_key(now), user)
+    # A trip only the household shows them (D-300) is in the Trips list, and not theirs
+    # to count down to.
+    total, theirs = len(trips), scope.household_trip_ids(session, user)
+    trips = [t for t in trips if t.id not in theirs]
     upcoming_count = sum(1 for t in trips
                          if t.start_date and _trip_status(t, today, statuses) == "upcoming")
     return templates.TemplateResponse(request, "dashboard.html", {
@@ -285,7 +289,7 @@ def dashboard(request: Request, session: Session = Depends(get_session)):
         "trip_cards": _trip_cards(session, trips, today, user=user, statuses=statuses),
         "counts": _pipeline_counts(session, user),
         "capture": _capture_activity(session, today, user),
-        "trip_count": len(trips),
+        "trip_count": total,
         "upcoming_count": upcoming_count,
         "version": settings.app_version,
     })

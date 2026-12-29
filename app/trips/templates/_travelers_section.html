@@ -90,8 +90,10 @@
       hx-target="#travelers-section" hx-swap="outerHTML">
   <select class="input" name="traveler_id" required>
     <option value="" disabled selected>Add someone you've saved…</option>
-    {% for a in travelers_available %}
-    <option value="{{ a.id }}">{{ a.name }}</option>
+    {% for g in (travelers_available | groupby("household") | sort(attribute="grouper", reverse=true)) %}
+    {% if g.grouper %}<optgroup label="Your household">{% elif g.list | length < travelers_available | length %}<optgroup label="Others">{% endif %}
+    {% for a in g.list %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}
+    {% if g.grouper or g.list | length < travelers_available | length %}</optgroup>{% endif %}
     {% endfor %}
   </select>
   <button class="btn btn-secondary bp-sm" type="submit">Add</button>

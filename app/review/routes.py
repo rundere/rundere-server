@@ -1104,8 +1104,10 @@ def _passenger_context(session: Session, payload: dict, me: int | None = None,
     logins = who.with_login_to_pick(session, ids, trip.owner_id if trip else owner_id)
     if trip is not None:                          # let in on this trip, waiting on another
         logins |= who.with_login(session, ids & set(who.roster_ids(session, trip.id)), trip.id)
+    from app.models import User
+    home = scope.household_travellers(session, session.get(User, owner_id)) if own else set()
     identities = sorted(identities, key=lambda i: who.order_key(i.id, i.display_name,
-                                                                logins, me))
+                                                                logins, me, home))
     return {
         "have_identities": bool(identities),
         "identities": [{"id": i.id, "name": i.display_name, "kind": i.kind,

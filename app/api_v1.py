@@ -15,7 +15,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Annotated, Any
 
-from fastapi import (APIRouter, Depends, File, Form, HTTPException, Query, Request, Response,
+from fastapi import (APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, Response,
                      UploadFile)
 from fastapi import Path as PathParam
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -68,6 +68,9 @@ class TripSummary(BaseModel):
     # stays for older app builds; it is true exactly when my_role isn't viewer,
     # except on a linked trip (`hosted_on`), where it is always false.
     my_role: str = "viewer"
+    # SPEC-16 §4 (capability households): the caller sees it only because someone in their
+    # household shares new trips. List it apart, and never as their next trip or countdown.
+    via_household: bool = False
     # Whether the caller may add, change, move and cancel timeline items: with
     # `can_edit`, and also on a trip on another server that takes their changes
     # (SPEC-14 §9). There nothing else can be changed, an item can't be deleted, and
@@ -556,6 +559,7 @@ class TravelerChoiceOut(BaseModel):
     display_name: str
     kind: str | None = None      # self | guest
     has_account: bool = False    # can sign in (D-199); false = a guest
+    household: bool = False      # in the caller's household, so listed first (SPEC-16 §4)
 
 
 class RosterOut(BaseModel):
@@ -729,6 +733,8 @@ def _trip_summary(session: Session, t: Trip, user, acts=None, loaded=None,
                        can_edit_items=can_edit or linked_edits.open_now(session, user, t, link,
                                                                         loaded),
                        my_role=scope.trip_role(session, user, t, loaded) or "viewer",
+                       via_household=t.id in (loaded.household if loaded is not None else
+                                              scope.household_trip_ids(session, user)),
                        theme=t.theme, theme_suggestion=t.theme_suggestion,
                        cancelled=t.cancelled_at is not None, cancelled_at=t.cancelled_at,
                        cancel_reason=t.cancel_reason,
@@ -1104,6 +1110,9 @@ def api_dashboard(now: Annotated[str | None, Query(
     trips = session.query(Trip).filter(scope.trip_filter(session, user, support=False)).all()
     # A trip whose last day's timeline is done is over already (D-255).
     statuses = nextup.trip_statuses(session, trips, now, user)
+    # Not a trip only the household shows them (D-300): it isn't theirs to go on.
+    total, theirs = len(trips), scope.household_trip_ids(session, user)
+    trips = [t for t in trips if t.id not in theirs]
     nxt = _next_trip(trips, today, statuses)
     upcoming = sum(1 for t in trips
                    if t.start_date and _trip_status(t, today, statuses) == "upcoming")
@@ -1132,7 +1141,7 @@ def api_dashboard(now: Annotated[str | None, Query(
         upcoming=[_moment(m) for m in ahead],
         counts=_pipeline_counts(session, user),
         capture=_capture_activity(session, today, user),
-        trip_count=len(trips), upcoming_count=upcoming)
+        trip_count=total, upcoming_count=upcoming)
 
 
 @router.get("/trips", response_model=list[TripSummary])
@@ -1758,6 +1767,8 @@ def api_create_trip(body: TripIn, user=Depends(authn.current_user),
     from app.trips.routes import _link_creator
     _link_creator(session, trip.id, user)
     session.commit()
+    from app import household_sharing
+    household_sharing.share_new(session, trip)            # if they chose to (D-300)
     if trip.start_date or trip.end_date:
         # It may be the trip a waiting capture needs (YONDER-222).
         from app.trips.routes import _recheck_waiting
@@ -1775,10 +1786,11 @@ def _roster_out(session: Session, trip: Trip, user) -> RosterOut:
                 .filter(scope.traveler_filter(session, user)).all() if t.id not in on]
         logins = who.with_login_to_pick(session, [t.id for t in rest], trip.owner_id)
         me = getattr(user, "traveler_id", None)
+        home = scope.household_travellers(session, user)
         available = [TravelerChoiceOut(id=t.id, display_name=t.display_name, kind=t.kind,
-                                       has_account=t.id in logins)
+                                       has_account=t.id in logins, household=t.id in home)
                      for t in sorted(rest, key=lambda t: who.order_key(
-                         t.id, t.display_name, logins, me))]
+                         t.id, t.display_name, logins, me, home))]
     return RosterOut(travelers=_roster_travelers(session, trip.id), available=available)
 
 
@@ -1890,6 +1902,14 @@ def api_answer_my_trip_preferences(trip_id: str, body: MyTripPreferencesIn,
 class ShareOut(BaseModel):
     user_id: str
     username: str
+    via_household: bool = Field(False, description=(
+        "On `shares`: they view it because the owner shares new trips with their household, "
+        "which ends when either leaves (SPEC-16 §4). Only the owner and the household are "
+        "told. Sharing with them yourself makes it an ordinary share."))
+    waiting: bool = Field(False, description=(
+        "With `via_household`: they can't view it yet, because a manager has to confirm them "
+        "or the owner in the household first (on the web)."))
+    household: bool = Field(False, description="On `choices`, listed first: in your household.")
 
 
 class ShareRequestOut(BaseModel):
@@ -1936,8 +1956,11 @@ class OwnerIn(BaseModel):
 
 def _shares_out(session: Session, trip, user) -> TripSharesOut:
     """The web's Sharing panel (`_sharing_context`) for the apps."""
-    from app import demo, trip_sharing
+    from app import demo, household_sharing, trip_sharing
     from app.models import TripMember, TripTraveler
+    through = household_sharing.marked(session, user, trip)
+    waiting = household_sharing.waiting(session, trip)
+    home = {uid for uid, _ in scope.household_people(session, user)}
     members = (session.query(User).join(TripMember, TripMember.user_id == User.id)
                .filter(TripMember.trip_id == trip.id).order_by(User.username).all())
     roster = session.query(TripTraveler.traveler_id).filter(TripTraveler.trip_id == trip.id,
@@ -1946,13 +1969,16 @@ def _shares_out(session: Session, trip, user) -> TripSharesOut:
     owner = session.get(User, trip.owner_id) if trip.owner_id else None
     can_share = scope.can_share_trip(user, trip) and not demo.read_only()
 
-    def out(users):
-        return [ShareOut(user_id=u.id, username=u.username) for u in users]
+    def out(users, **more):
+        return [ShareOut(user_id=u.id, username=u.username,
+                         **{k: u.id in ids for k, ids in more.items()}) for u in users]
 
     return TripSharesOut(
         can_share=can_share, owner=owner.username if owner else None,
-        shares=out(members), travellers=out(travellers),
-        choices=out(trip_sharing.choices(session, user, trip)) if can_share else [],
+        shares=out([u for u in members if u.id in through or u.id not in waiting],
+                   via_household=through, waiting=waiting), travellers=out(travellers),
+        choices=(out(trip_sharing.choices(session, user, trip), household=home)
+                 if can_share else []),
         requests=[ShareRequestOut(id=r.id, who=r.typed, expires_at=r.expires_at)
                   for r in trip_sharing.waiting(session, trip)] if can_share else [])
 
@@ -2052,6 +2078,17 @@ def api_unshare_trip(trip_id: str, user_id: str, user=Depends(authn.current_user
     trip = _require_manager(session, user, trip_id, "change sharing")
     session.query(TripMember).filter_by(trip_id=trip.id, user_id=user_id).delete()
     session.commit()
+    return Response(status_code=204)
+
+
+@router.delete("/trips/{trip_id}/household-shares", status_code=204)
+def api_unshare_household(trip_id: str, user=Depends(authn.current_user),
+                          session: Session = Depends(get_session)):
+    """Take this trip back from your household, for good (SPEC-16 §4). Removes the
+    shares marked `via_household`; those you made yourself stay. Owner only. Idempotent."""
+    from app import household_sharing
+    trip = _require_manager(session, user, trip_id, "change sharing")
+    household_sharing.off_for_trip(session, trip)
     return Response(status_code=204)
 
 
@@ -3416,6 +3453,279 @@ def api_hand_back_household_person(person_id: PersonId, user=Depends(authn.curre
     from app import households
     _household_do(households.hand_back, session, user, person_id)
     return _household_people(session, user)
+
+
+# ------------------------------------------------------------------ your household (5.3)
+# SPEC-16 §9: the web's Settings › Household for the apps. The rules and refusals are
+# app/households.py's. Changes, and the texts managers typed, are for the person's own app
+# (`first_party_user`), and there are no MCP tools: an assistant neither joins, invites
+# nor decides what is shared. Saying who a doubted member or manager is takes a second
+# step, and is on the web only (SPEC-17 §3.2).
+class HouseholdMemberOut(BaseModel):
+    user_id: str
+    username: str
+    name: str | None = None
+    manager: bool
+    waiting: bool = Field(description="A manager who can do nothing yet, or a member who is "
+                                      "shared no trips yet, until a manager confirms them on "
+                                      "the web.")
+    you: bool
+
+
+class HouseholdOut(BaseModel):
+    name: str
+    can_manage: bool
+    members: list[HouseholdMemberOut]
+    share_new_trips: bool = Field(description="Your own choice: the trips you make are shared "
+                                              "with the household, to view, with their notes "
+                                              "and booking references: say so before they "
+                                              "choose. Off by default. Nobody else is told, "
+                                              "but whoever sees such a trip can tell.")
+    shared_trips: int = Field(description="How many of your trips the household sees that way.")
+
+
+class HouseholdNameIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(max_length=200)
+
+
+class HouseholdSharingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    share_new_trips: bool
+    end_shared: bool = Field(False, description="With false: also take back the trips shared "
+                                                "this way so far.")
+
+
+class HouseholdGoIn(BaseModel):
+    """Leaving or closing. `copies`: people without a login to take a copy of."""
+    model_config = ConfigDict(extra="forbid")
+    copies: list[PersonId] = Field([], max_length=100)
+
+
+class HouseholdInviteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    who: str = Field(max_length=300, description="An exact username or email.")
+
+
+class HouseholdInviteOut(BaseModel):
+    id: str
+    who: str | None = Field(None, description="What was typed; null for a one-time link. It "
+                                              "waits until it ends, whether or not it matches "
+                                              "an account, and also after a no.")
+    created_at: datetime
+    expires_at: datetime
+
+
+class HouseholdLinkOut(BaseModel):
+    url: str = Field(description="Shown once: it can't be read again.")
+
+
+class HouseholdIncomingOut(BaseModel):
+    id: str
+    household: str
+    from_username: str
+    expires_at: datetime
+
+
+class HouseholdCodeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(max_length=200)
+
+
+def _household_out(session: Session, user) -> HouseholdOut:
+    from app import household_sharing, households
+    from app.models import Household
+    me = scope.household_of(session, user)
+    if me is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return HouseholdOut(
+        name=session.get(Household, me.household_id).name,
+        can_manage=scope.is_household_manager(session, user),
+        members=[HouseholdMemberOut(user_id=p["user_id"], username=p["username"], name=p["name"],
+                                    manager=p["manager"], waiting=p["waits"] or p["unsure"],
+                                    you=p["user_id"] == user.id)
+                 for p in households.members(session, me.household_id)],
+        share_new_trips=me.shares_since is not None,
+        shared_trips=household_sharing.shared_count(session, user))
+
+
+@router.get("/me/household", response_model=HouseholdOut)
+def api_household(user=Depends(authn.current_user), session: Session = Depends(get_session)):
+    """Your household and who is in it (SPEC-16). 404 when you aren't in one."""
+    return _household_out(session, user)
+
+
+@router.post("/me/household", response_model=HouseholdOut, status_code=201)
+def api_create_household(body: HouseholdNameIn, user=Depends(authn.first_party_user),
+                         session: Session = Depends(get_session)):
+    """Start one, as its manager. 409 when you are in one already."""
+    from app import households
+    _household_do(households.create, session, user, body.name)
+    return _household_out(session, user)
+
+
+@router.patch("/me/household", response_model=HouseholdOut)
+def api_rename_household(body: HouseholdNameIn, user=Depends(authn.first_party_user),
+                         session: Session = Depends(get_session)):
+    """Managers only."""
+    from app import households
+    _household_do(households.rename, session, user, body.name)
+    return _household_out(session, user)
+
+
+@router.put("/me/household/sharing", response_model=HouseholdOut)
+def api_household_sharing(body: HouseholdSharingIn, user=Depends(authn.first_party_user),
+                          session: Session = Depends(get_session)):
+    """Share the trips you make from now on with your household, to view (D-300), or stop.
+    Never trips you have already, and nobody can choose it for you. DELETE
+    /trips/{id}/household-shares takes one trip back."""
+    from app import household_sharing
+    if body.share_new_trips and body.end_shared:
+        raise HTTPException(status_code=422, detail="end_shared goes with share_new_trips: false")
+    _household_do(lambda: household_sharing.turn(session, user, body.share_new_trips,
+                                                 end_shared=body.end_shared))
+    return _household_out(session, user)
+
+
+@router.post("/me/household/leave", status_code=204)
+def api_leave_household(body: HouseholdGoIn, user=Depends(authn.first_party_user),
+                        session: Session = Depends(get_session)):
+    """What the household shares ends both ways; trips you are on, and shares made by hand,
+    stay. 409 for the only manager: name another, or close it."""
+    from app import households
+    _household_do(households.leave, session, user, body.copies)
+    return Response(status_code=204)
+
+
+@router.post("/me/household/close", status_code=204)
+def api_close_household(body: HouseholdGoIn, user=Depends(authn.first_party_user),
+                        session: Session = Depends(get_session)):
+    """End the household for everyone (managers only). No trip or account is deleted."""
+    from app import households
+    _household_do(households.close, session, user, body.copies)
+    return Response(status_code=204)
+
+
+@router.post("/me/household/step-down", response_model=HouseholdOut)
+def api_household_step_down(user=Depends(authn.first_party_user),
+                            session: Session = Depends(get_session)):
+    """Stop being a manager, and stay a member."""
+    from app import households
+    _household_do(households.step_down, session, user)
+    return _household_out(session, user)
+
+
+@router.post("/me/household/members/{user_id}/manager", response_model=HouseholdOut)
+def api_name_household_manager(user_id: str, user=Depends(authn.first_party_user),
+                               session: Session = Depends(get_session)):
+    """Make a member a manager (managers only). Only they can undo it."""
+    from app import households
+    _household_do(households.name_manager, session, user, user_id)
+    return _household_out(session, user)
+
+
+@router.delete("/me/household/members/{user_id}", response_model=HouseholdOut)
+def api_remove_household_member(user_id: str, user=Depends(authn.first_party_user),
+                                session: Session = Depends(get_session)):
+    """Take a member out (managers only). 409 for another manager."""
+    from app import households
+    _household_do(households.remove, session, user, user_id)
+    return _household_out(session, user)
+
+
+def _household_invites(session: Session, user) -> list[HouseholdInviteOut]:
+    from app import households
+    me = scope.household_of(session, user)
+    if me is None:
+        raise HTTPException(status_code=404, detail="not found")
+    if not scope.is_household_manager(session, user):
+        raise HTTPException(status_code=403,
+                            detail="only a manager of the household can do this")
+    return [HouseholdInviteOut(id=r.id, who=r.typed, created_at=r.created_at,
+                               expires_at=r.expires_at)
+            for r in households.waiting(session, me.household_id)]
+
+
+@router.get("/me/household/invites", response_model=list[HouseholdInviteOut])
+def api_household_invites(user=Depends(authn.first_party_user),
+                          session: Session = Depends(get_session)):
+    """Invitations your household sent that still wait (managers only)."""
+    return _household_invites(session, user)
+
+
+@router.post("/me/household/invites", response_model=list[HouseholdInviteOut])
+def api_household_invite(body: HouseholdInviteIn, user=Depends(authn.first_party_user),
+                         session: Session = Depends(get_session)):
+    """Invite an account by its exact username or email (managers only). The answer is
+    the same whether or not there is one, and nobody is emailed."""
+    from app import households
+    _household_do(households.invite, session, user, body.who)
+    return _household_invites(session, user)
+
+
+@router.post("/me/household/links", response_model=HouseholdLinkOut, status_code=201)
+def api_household_link(request: Request, response: Response,
+                       user=Depends(authn.first_party_user),
+                       session: Session = Depends(get_session)):
+    """A one-time link for someone with no account yet (managers only)."""
+    from app import households
+    from app.config import settings
+    code = _household_do(households.make_link, session, user)
+    response.headers["Cache-Control"] = "no-store"
+    base = (settings.public_base_url or str(request.base_url)).rstrip("/")
+    return HouseholdLinkOut(url=f"{base}/household/join#{code}")
+
+
+@router.delete("/me/household/invites/{invite_id}", status_code=204)
+def api_cancel_household_invite(invite_id: str, user=Depends(authn.first_party_user),
+                                session: Session = Depends(get_session)):
+    from app import households
+    _household_do(households.cancel_invite, session, user, invite_id)
+    return Response(status_code=204)
+
+
+def _household_incoming(session: Session, user) -> list[HouseholdIncomingOut]:
+    from app import households
+    return [HouseholdIncomingOut(**r) for r in households.incoming(session, user)]
+
+
+@router.get("/me/household/incoming", response_model=list[HouseholdIncomingOut])
+def api_household_incoming(user=Depends(authn.current_user),
+                           session: Session = Depends(get_session)):
+    """Households that invite you: who asks and its name, not who is in it. Say before a
+    yes that joining shares none of your trips, that you can then choose to share your new
+    ones with everyone in it, whoever joins later included, and that its members can add
+    you to their trips."""
+    return _household_incoming(session, user)
+
+
+@router.post("/me/household/incoming/claim", response_model=list[HouseholdIncomingOut])
+def api_claim_household_link(body: HouseholdCodeIn, user=Depends(authn.first_party_user),
+                             session: Session = Depends(get_session)):
+    """Bring the code of a one-time link (what follows the `#`). It becomes an invitation to
+    you, still to be answered."""
+    from app import households
+    _household_do(households.claim, session, user, body.code)
+    return _household_incoming(session, user)
+
+
+@router.post("/me/household/incoming/{invite_id}/accept", response_model=HouseholdOut)
+def api_accept_household(invite_id: str, after: BackgroundTasks, user=Depends(authn.first_party_user),
+                         session: Session = Depends(get_session)):
+    """Join. 409 when it has ended, or you are in a household already."""
+    from app import households
+    if joined := _household_do(households.accept, session, user, invite_id):
+        after.add_task(households.tell_joined, user.id, joined)
+    return _household_out(session, user)
+
+
+@router.post("/me/household/incoming/{invite_id}/decline", status_code=204)
+def api_decline_household(invite_id: str, user=Depends(authn.first_party_user),
+                          session: Session = Depends(get_session)):
+    """Say no. The managers aren't told."""
+    from app import households
+    _household_do(households.decline, session, user, invite_id)
+    return Response(status_code=204)
 
 
 # ----------------------------------------------------------- your inventory, bags, templates (5.1)

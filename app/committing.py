@@ -1551,6 +1551,7 @@ def commit_pending(session: Session, adventurelog=None, airtrail=None, *,
             progress("logging", idx, total, str(item.canonical_key or item.id)[:70])
         c = clients_for(item.owner_id)
         airports, airlines = references(c)
+        had = (item.resolution or {}).get("yonder_trip_id")
         env = commit_item(session, item, c.adventurelog, c.airtrail,
                           identities=with_picked(session, item, identities_for_owner(
                               session, people, item.owner_id)),
@@ -1573,4 +1574,20 @@ def commit_pending(session: Session, adventurelog=None, airtrail=None, *,
                                  "results": env["results"]})
         if not dry_run:
             session.commit()
+            # Only the capture that made the trip has its id here, so it is asked once.
+            made = (item.resolution or {}).get("yonder_trip_id")
+            if made and made != had:
+                _share_minted(session, item, made)
     return summary
+
+
+def _share_minted(session: Session, item: TravelItem, trip_id: str) -> None:
+    """A booking made its owner a new trip, which they may share with their household
+    (D-300). Not one an import brought: moving here publishes nobody's past."""
+    from app import household_sharing
+    from app.models import Trip
+    if (item.source or {}).get("ref") == household_sharing.FROM_ARCHIVE:
+        return
+    trip = session.get(Trip, trip_id)
+    if trip is not None:
+        household_sharing.share_new(session, trip)

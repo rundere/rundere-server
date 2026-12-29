@@ -23,8 +23,9 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import Field
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
-from app import authn, demo, households, scope, second_step
+from app import authn, demo, household_sharing, households, scope, second_step
 from app.config import settings
 from app.confirm import web_user
 from app.db import get_session
@@ -57,6 +58,8 @@ def _page(request: Request, session: Session, user: User, **extra) -> HTMLRespon
         "can_be_confirmed": (households.can_be_confirmed(session, me) if i_wait
                              else nobody and households.any_can_be_confirmed(session, me)),
         "logins_waiting": households.logins_waiting(session, user),
+        "sharing": household_sharing.for_page(session, user, me),
+        "to_answer_members": {m.user_id for m in households.members_to_answer(session, user)},
         "to_answer": {m.user_id for m in households.to_answer(session, user)},
         # Managers only: what they typed can be someone's email address.
         "waiting": households.waiting(session, me.household_id) if manager else [],
@@ -166,6 +169,17 @@ def household_confirm_manager(member_id: str, user: User = Depends(web_user),
     return _answer(session, user, "They manage the household", _confirm, member_id)
 
 
+def _confirm_member(session: Session, user: User, member_id: str) -> None:
+    households.confirm_member(session, user, member_id)
+    session.commit()
+
+
+@router.post(PAGE + "/members/{member_id}/belongs")
+def household_confirm_member(member_id: str, user: User = Depends(web_user),
+                             session: Session = Depends(get_session)):
+    return _answer(session, user, "They belong to the household", _confirm_member, member_id)
+
+
 @router.post(PAGE + "/members/{member_id}/refuse")
 def household_refuse_manager(member_id: str, user: User = Depends(web_user),
                              session: Session = Depends(get_session)):
@@ -181,6 +195,19 @@ def household_remove(member_id: str, user: User = Depends(web_user),
 @router.post(PAGE + "/step-down")
 def household_step_down(user: User = Depends(web_user), session: Session = Depends(get_session)):
     return _change("You are a member now", households.step_down, session, user)
+
+
+@router.post(PAGE + "/sharing")
+def household_share(on: str = Form(""), user: User = Depends(web_user),
+                    session: Session = Depends(get_session)):
+    """Their own choice to share the trips they make from now on (D-300)."""
+    if on not in ("1", "0", "all-off"):
+        raise HTTPException(status_code=400, detail="on: 1, 0 or all-off")
+    done = {"1": "New trips you make are shared with your household",
+            "0": "New trips you make aren't shared any more",
+            "all-off": "Your household can't view those trips any more"}[on]
+    return _change(done, lambda: household_sharing.turn(session, user, on == "1",
+                                                        end_shared=on == "all-off"))
 
 
 @router.post(PAGE + "/leave")
@@ -253,7 +280,12 @@ def household_decline_link(person_id: PersonId, user_id: str, user: User = Depen
 @router.post(PAGE + "/invitations/{invite_id}/accept")
 def household_accept(invite_id: str, user: User = Depends(web_user),
                      session: Session = Depends(get_session)):
-    return _change("You joined the household", households.accept, session, user, invite_id)
+    joined: list[str | None] = []
+    done = _change("You joined the household",
+                   lambda: joined.append(households.accept(session, user, invite_id)))
+    if any(joined):
+        done.background = BackgroundTask(households.tell_joined, user.id, joined[0])
+    return done
 
 
 @router.post(PAGE + "/invitations/{invite_id}/decline")
