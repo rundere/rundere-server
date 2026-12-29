@@ -30,7 +30,7 @@ import re
 import secrets
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from sqlalchemy.orm import Session
 
@@ -72,11 +72,14 @@ _WAIT = "This trip is being updated. Nothing was changed. Try again in a moment.
 
 
 class NotSaved(Exception):
-    """Told to the person. The copy is as the host last sent it."""
+    """Told to the person. The copy is as the host last sent it. `unsure`: the host may have
+    made the change all the same. `there`: the item an id was used for before (REUSED)."""
 
-    def __init__(self, why: str, host: str = "", text: str | None = None):
+    def __init__(self, why: str, host: str = "", text: str | None = None, *,
+                 there: str | None = None):
         super().__init__(text or _SAYS[why].format(host=host))
-        self.why, self.status = why, STATUS[why]
+        self.why, self.status, self.there = why, STATUS[why], there
+        self.unsure = why == UNSURE
 
 
 # --------------------------------------------------------------------------- may they
@@ -300,7 +303,12 @@ def _ask(host_url: str, credential: str, body: dict) -> link_client.Edited:
         # The same request, so if only its answer was lost nothing happens twice.
         if ex.code != link_client.UNREACHABLE or time.monotonic() - began > SOON:
             raise
-    return link_client.edit(host_url, credential, body)
+        lost = ex.sent
+    try:
+        return replace(link_client.edit(host_url, credential, body), lost=lost)
+    except HostError as ex:
+        ex.sent, ex.lost = ex.sent or lost, lost
+        raise
 
 
 def _in_turn(user_id: str, *asked) -> link_client.Edited:
@@ -398,7 +406,10 @@ def send(session: Session, user, trip_id: str, change: Change,
     try:
         said = _in_turn(user_id, host_url, credential, body)
     except HostError as ex:
-        raise _not_answered(link_id, token, host, ex) from None
+        why = _not_answered(link_id, token, host, ex)
+        # A "no" says nothing about the same request sent a moment before.
+        why.unsure = getattr(ex, "lost", False) or why.unsure and ex.sent
+        raise why from None
     if said.refused == NOT_ALLOWED:
         _let_go(link_id, token, etag=None, editing=False, costs=None)
     elif said.trip is None:
@@ -409,12 +420,14 @@ def send(session: Session, user, trip_id: str, change: Change,
         if came != "updated":            # they left meanwhile, or it was no copy of this trip
             raise NotSaved(UNSURE, host, f"{host} answered, but the copy here couldn't be "
                                          "updated. Open the trip again to see how it is.")
-    if said.refused is not None:
-        raise NotSaved(said.refused, host)
     session.expire_all()
     link = session.get(LinkedTrip, link_id)
     local = _origins(session, link, "activity").filter(
-        Origin.origin_id == said.ref).one_or_none() if link is not None else None
+        Origin.origin_id == said.ref).one_or_none() if link is not None and said.ref else None
+    if said.refused is not None:
+        why = NotSaved(said.refused, host, there=local.local_id if local is not None else None)
+        why.unsure = said.lost and said.refused != REUSED
+        raise why
     if local is None:                    # made, and deleted on the host since
         raise NotSaved(MISSING, host)
     return local.local_id

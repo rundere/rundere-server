@@ -1201,9 +1201,8 @@ def derived_locations(trip_id: str, request: Request,
     pipeline's starting point rather than guessing at it. On-demand modal, read
     from the same discover.places output a run would use, so it doubles as a
     pre-flight check."""
-    trip = scope.trip_or_none(session, request, trip_id)
-    if trip is None or scope.is_linked(trip) and not scope.plans_here(
-            session, scope.user_of(request), trip):
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
+    if trip is None:
         return HTMLResponse("", status_code=404)
     return templates.TemplateResponse(request, "_derived_locations.html",
                                       _derived_locations_ctx(request, session, trip))
@@ -1778,7 +1777,7 @@ def discovery_status_route(trip_id: str, request: Request,
     run (restart → failed). When the run is no longer `running`, the returned
     section carries no poll trigger, so the panel stops on its own."""
     from app.trips import discovery_jobs as dj
-    trip = scope.trip_or_none(session, request, trip_id)
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
     if trip is None:
         return HTMLResponse("", status_code=404)
     dj.running_run(session, trip_id, _viewer_uid(request))   # settle orphans
@@ -2584,7 +2583,8 @@ def packing_item_qty(trip_id: str, item_id: str, request: Request,
     row `edited` so a later re-generate never overwrites it back."""
     i = session.get(PackingItem, item_id)
     uid = _pack_identity(request)[0]
-    if i is None or i.trip_id != trip_id or i.user_id != uid:
+    if (i is None or i.trip_id != trip_id or i.user_id != uid
+            or scope.trip_or_none(session, request, trip_id, own=True) is None):
         return HTMLResponse("", status_code=404)
     i.quantity = max(1, min(99, quantity))
     i.edited = True
@@ -2601,7 +2601,8 @@ def packing_item_bag(trip_id: str, item_id: str, request: Request,
     catalog's default load-out."""
     i = session.get(PackingItem, item_id)
     uid = _pack_identity(request)[0]
-    if i is None or i.trip_id != trip_id or i.user_id != uid:
+    if (i is None or i.trip_id != trip_id or i.user_id != uid
+            or scope.trip_or_none(session, request, trip_id, own=True) is None):
         return HTMLResponse("", status_code=404)
     if bag not in _bag_valid_values(session, scope.user_of(request)):
         return HTMLResponse("", status_code=400)
@@ -2619,7 +2620,8 @@ def packing_item_label(trip_id: str, item_id: str, request: Request,
     the master packing catalog."""
     i = session.get(PackingItem, item_id)
     uid = _pack_identity(request)[0]
-    if i is None or i.trip_id != trip_id or i.user_id != uid:
+    if (i is None or i.trip_id != trip_id or i.user_id != uid
+            or scope.trip_or_none(session, request, trip_id, own=True) is None):
         return HTMLResponse("", status_code=404)
     label = label.strip()[:128]
     if not label:
@@ -2656,7 +2658,8 @@ def packing_item_action(trip_id: str, item_id: str, action: str, request: Reques
     (bring back an omitted item, which crosses sections) re-renders the section."""
     i = session.get(PackingItem, item_id)
     uid = _pack_identity(request)[0]
-    if i is None or i.trip_id != trip_id or i.user_id != uid:
+    if (i is None or i.trip_id != trip_id or i.user_id != uid
+            or scope.trip_or_none(session, request, trip_id, own=True) is None):
         return HTMLResponse("", status_code=404)
     if action == "pack":
         i.status = "packed"

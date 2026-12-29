@@ -12,9 +12,10 @@ import pytest
 
 from test_capture_ownership import _flight, _hotel, _t
 from test_linked_edits import _text, host      # noqa: F401 - `host` is a fixture
-from test_linked_trips import _items, _join, _link, client, me      # noqa: F401
+from test_linked_trips import _items, _join, _link, _set, client, me      # noqa: F401
 
 from app import integrations, linked_filing, linked_trips, models as m, oauth, retention, scope
+from app.config import settings
 from app.committing import commit_item, commit_pending
 from app.db import SessionLocal
 from app.resolving import resolve_pending
@@ -92,7 +93,11 @@ def _pick(me, item_id, trip_id):      # noqa: F811
 
 
 def _send(me, item_id, trip_id, **fields):      # noqa: F811
-    r = me.post(f"/review/item/{item_id}/save", and_send=trip_id, **fields)
+    """As the browser does it: with what the page they see says of an earlier try."""
+    first = re.search(r'name="send_first" value="(\d+)"',
+                      me.get(f"/review/item/{item_id}").text)
+    r = me.post(f"/review/item/{item_id}/save", and_send=trip_id,
+                **({"send_first": first[1]} if first else {}), **fields)
     assert r.status_code == 200, r.text
     return _text(r)
 
@@ -116,7 +121,7 @@ def test_the_person_picks_sees_what_goes_and_sends(me, host, inbox):      # noqa
     page = _send(me, item, trip_id)
     assert _bucket(item) == "logged"
     sent = host.sent[-1]
-    assert sent["action"] == "add" and sent["id"] == f"capture-{item}"
+    assert sent["action"] == "add" and sent["id"].startswith("capture-")
     assert sent["item"]["values"] == {"name": "Hotel Example", "when": "2031-05-03",
                                       "endWhen": "2031-05-05", "confirmation": "SAME01",
                                       "address": "Lisbon, PT"} | {
@@ -305,13 +310,14 @@ def test_a_trip_that_takes_no_changes_is_not_offered(me, host, inbox):      # no
 def _strict(host, monkeypatch, *, lose=0):      # noqa: F811
     """As app/link_edits.py has it: an id is for one request, letter for letter. The first
     `lose` answers get lost, after the host did what was asked."""
-    bodies, left = {}, [lose]
+    bodies, left, refs = {}, [lose], host.done
     lock = threading.Lock()
 
     def answer(h):
         with lock:
             if bodies.setdefault(h.body["id"], h.body) != h.body:
-                return h.say(409, {"version": 1, "code": "reused", "trip": host.doc},
+                return h.say(409, {"version": 1, "code": "reused", "trip": host.doc,
+                                   "ref": refs[h.body["id"]]},
                              ETag=f'"{host.etag}"')
             if not left[0]:
                 return host.answer(h)
@@ -458,3 +464,162 @@ def test_the_hosts_words_stay_out_of_what_a_send_looks_up(me, host, inbox, monke
     _send(me, second, trip_id)
     assert _bucket(second) == "logged" and asked
     assert "ebrafish" not in json.dumps(asked)
+
+
+# ------------------------------------------------------------------ a try without an answer
+EDITS = ("POST", "/link/v1/trip/edits")
+
+
+def _later():
+    p = _stay()
+    p["lodging"]["check_out"] = _t("2031-05-06", "date")
+    return p
+
+
+def _open_tries(item):
+    with SessionLocal() as s:
+        return s.query(m.CommitAttempt).filter_by(item_id=item, response_status=None).count()
+
+
+@pytest.mark.parametrize("why", ["paused", "limit", "not_allowed", "busy", "full"])
+def test_only_a_yes_closes_a_try_without_an_answer(me, host, inbox, monkeypatch, why):  # noqa: F811
+    trip_id = _join(me, host)
+    first = inbox(_stay())
+    _pick(me, first, trip_id)
+    _strict(host, monkeypatch, lose=1)
+    _send(me, first, trip_id)
+    strict = host.answers[EDITS]
+    with monkeypatch.context() as patch:
+        if why == "limit":
+            def no(*a):
+                raise linked_trips.Refused("x")
+            patch.setattr(linked_trips, "_count", no)
+        else:
+            host.answers[EDITS] = {
+                "paused": 404, "busy": 429,
+                "not_allowed": lambda h: h.say(403, {"version": 1, "code": "not_allowed"}),
+                "full": lambda h: h.say(422, {"version": 1, "code": "full"})}[why]
+        page = _send(me, first, trip_id)
+        assert "may still have reached" in page and _open_tries(first) == 1
+    host.answers[EDITS] = strict
+    with SessionLocal() as s:                         # the host is itself again
+        s.query(m.LinkedTrip).filter_by(trip_id=trip_id).update(
+            {"state": "ok", "editing": True})
+        s.commit()
+    second = inbox(_later(), at=60)
+    _pick(me, second, trip_id)
+    _send(me, second, trip_id)
+    assert [h["values"]["endWhen"] for h in _hotels(host)] == ["2031-05-06"]
+    assert _bucket(second) == "logged" and _open_tries(first) == 0
+
+
+def test_the_page_shows_what_goes_out_first(me, host, inbox, monkeypatch):      # noqa: F811
+    trip_id = _join(me, host)
+    item = inbox(_stay("Hotel First Text"))
+    _pick(me, item, trip_id)
+    _strict(host, monkeypatch, lose=1)
+    page = _send(me, item, trip_id)
+    # Corrected, and pressed on a page from before the try: nothing goes that wasn't shown.
+    me.post(f"/review/item/{item}/save", **{"f:/lodging/property_name": "Hotel Corrected"})
+    sent = len(host.sent)
+    page = _text(me.post(f"/review/item/{item}/save", and_send=trip_id))
+    assert "changed what sending does" in page and len(host.sent) == sent
+    told = page.split("will get")[1]
+    assert told.index("an earlier try again") < told.index("Hotel First Text") < told.index(
+        "Then it is changed to this") < told.index("Hotel Corrected")
+
+    cancel = inbox(_stay("Hotel First Text", status="cancelled"), at=60)
+    page = _pick(me, cancel, trip_id)
+    told = page.split("will get")[1]
+    assert told.index("Hotel First Text") < told.index("Then:") < told.index("was cancelled")
+
+
+@pytest.mark.parametrize("why", ["refused", "no name", "blocked"])
+def test_a_try_without_a_connection_was_not_sent(me, host, inbox, monkeypatch, why):  # noqa: F811
+    trip_id = _join(me, host)
+    item = inbox(_stay("Hotel Secret Text"))
+    _pick(me, item, trip_id)
+    good = _link(trip_id).host_url
+    bad = {"refused": "http://127.0.0.1:9", "no name": "http://nowhere.invalid",
+           "blocked": "http://10.1.2.3"}[why]
+    monkeypatch.setattr(settings, "integration_allowed_hosts",
+                        f"{host.name},127.0.0.1:9,nowhere.invalid")
+    _set(trip_id, host_url=bad)
+    page = _send(me, item, trip_id)
+    assert "Not sent" in page and _open_tries(item) == 0 and "send_first" not in page
+    _set(trip_id, host_url=good, state="ok")
+    _send(me, item, trip_id, **{"f:/lodging/property_name": "Hotel Example"})
+    assert [b["action"] for b in host.sent] == ["add"]
+    assert "Secret" not in json.dumps(host.sent) and _bucket(item) == "logged"
+
+
+def test_a_second_no_says_nothing_about_a_lost_yes(me, host, inbox, monkeypatch):   # noqa: F811
+    """The request is sent twice in one click: the first arrives and its answer doesn't."""
+    trip_id = _join(me, host)
+    item = inbox(_stay())
+    _pick(me, item, trip_id)
+    _strict(host, monkeypatch, lose=1)
+    monkeypatch.setattr("app.linked_edits.SOON", 5)
+    strict, tries = host.answers[EDITS], []
+
+    def then_paused(h):
+        tries.append(1)
+        return strict(h) if len(tries) == 1 else h.say(404)
+    host.answers[EDITS] = then_paused
+    _send(me, item, trip_id)
+    assert len(tries) == 2 and len(_hotels(host)) == 1 and _open_tries(item) == 1
+
+
+def test_two_captures_of_one_booking_at_once(me, host, inbox, monkeypatch):      # noqa: F811
+    trip_id = _join(me, host)
+    both = [inbox(_stay()), inbox(_later(), at=60)]
+    for item in both:
+        _pick(me, item, trip_id)
+    _strict(host, monkeypatch)
+    # Both have looked before either has written down what it sends.
+    ready, real = threading.Barrier(2), linked_filing._write_down
+
+    def together(*a):
+        ready.wait(20)
+        return real(*a)
+    monkeypatch.setattr(linked_filing, "_write_down", together)
+    tabs = [threading.Thread(target=_send, args=(me, item, trip_id)) for item in both]
+    [t.start() for t in tabs]
+    [t.join() for t in tabs]
+    assert len(_hotels(host)) == 1 and [_bucket(i) for i in both] == ["logged"] * 2
+    assert not sum(map(_open_tries, both))
+
+
+def test_deleted_there_it_can_be_sent_again(me, host, inbox, monkeypatch):      # noqa: F811
+    trip_id = _join(me, host)
+    item = inbox(_stay())
+    _pick(me, item, trip_id)
+    _strict(host, monkeypatch, lose=1)
+    _send(me, item, trip_id)
+    strict = host.answers[EDITS]
+    host.doc["timeline"] = [i for i in host.doc["timeline"] if i["type"] != "lodging"]
+    host.stamp()
+    assert "somebody there deleted it" in _send(me, item, trip_id)
+    assert host.answers[EDITS] is strict and "send_first" not in _text(
+        me.get(f"/review/item/{item}"))
+    _send(me, item, trip_id)
+    assert len(_hotels(host)) == 1 and _bucket(item) == "logged"
+
+
+def test_a_newer_capture_warns_after_joining_again(me, host, inbox):      # noqa: F811
+    trip_id = _join(me, host)
+    first = inbox(_stay())
+    _pick(me, first, trip_id)
+    _send(me, first, trip_id)
+    second = inbox(_later(), at=60)
+    assert "sent before" not in _pick(me, second, trip_id)
+    me.post(f"/trips/{trip_id}/leave")
+    from test_linked_trips import CODE
+    again = _join(me, host, "Z" + CODE[1:])
+    assert "sent before" in _pick(me, second, again)
+
+
+def test_the_page_says_that_a_position_goes_too(me, host, inbox):      # noqa: F811
+    trip_id = _join(me, host)
+    page = _pick(me, inbox(_stay()), trip_id)
+    assert "its position on the map goes too" in page and "map link fills in" not in page

@@ -389,7 +389,12 @@ def generate_plan(session: Session, trip, *, resolve_airport, geocoder,
                            generated_at=generated_at, manual_archetypes=override,
                            bag_ids=bag_ids_saved, error=str(ex)[:1000])
         session.add(plan)
-    finally:
-        plan.finished_at = _now()
-        session.commit()
+    # The trip may have been deleted, or left, while this ran. Its lock first: whoever deletes
+    # it has done so by now, or waits and takes these rows along.
+    from app import trip_links
+    if not trip_links.lock(session, trip_id):
+        session.rollback()
+        raise HTTPException(status_code=404, detail="trip not found")
+    plan.finished_at = _now()
+    session.commit()
     return plan

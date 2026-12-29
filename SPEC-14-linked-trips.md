@@ -158,13 +158,16 @@ port. The host must be reachable from it.
     while capturing, **Log approved**, or an approval, whoever approves. In review they pick the
     trip, which sends nothing; the page then names the server and lists what it will get; the
     button sends it. On the web only for now. Not with an assistant's or a personal token.
-  - **What goes** is the timeline item: its fields, booking reference and notes included, and who
-    it is for. What doesn't: the captured email, page or file, its subject or address (the item's
+  - **What goes** is the timeline item: its fields, booking reference and notes included, who it is
+    for, the place's position on the map, and what a map link in it fills in. The page says so. What doesn't: the captured email, page or file, its subject or address (the item's
     Source stays empty), its price, and any passenger's name.
-  - **Never two.** The request's id is made from the capture. The request is written down before
-    it is sent, and one whose answer was lost is sent again word for word, also when the capture
-    was corrected since or a newer capture of the booking came; the difference follows as a
-    change. A capture that was sent, or may have been, is left out of **Reprocess all**.
+  - **Never two.** The request's id is made from the booking and the link, so two captures of it
+    sent at the same moment make one item. The request is written down before it is sent. One whose
+    answer was lost stays open until the host says yes, or that the id was used: a refusal in between
+    says nothing about it. It is sent again word for word, also when the capture was corrected
+    since or a newer capture of the booking came; the difference follows as a change. **The page
+    shows both before the click,** and a click on a page that didn't sends nothing. A request that
+    never had a connection to go out on wasn't sent, and isn't sent later either. A capture that was sent, or may have been, is left out of **Reprocess all**.
   - **All or nothing here.** The capture is logged once the host has said yes. If the host is down
     or refuses, it stays in review as it was, with the reason.
   - **A later version** of the booking waits in review like the first. Sent, it changes the item
@@ -172,7 +175,7 @@ port. The host must be reachable from it.
     it cancelled, because a link can't delete (D-296).
   - **There is no undo of sending.** The item is cancelled on the trip's page. When the copy goes,
     the capture stays logged and is no longer on a trip. After joining again nothing here can tell
-    whether the item is still there, so review warns before the same capture is sent again.
+    whether the item is still there, so review warns before any capture of that booking is sent.
   - **Not the person's own AirTrail or AdventureLog.** Those still wait for their approval.
   - **The capture is kept** by its own dates (D-196), not by the trip's, which the host sets.
   - **Own Discover and packing** are the ordinary ones, on this server, own-only, never sent to the
@@ -623,7 +626,7 @@ notes, sharing and the roster. They stay with people on the host.
 |---|---|---|
 | `409` `stale` | The item changed since | What he typed beside how it is now, with the host's version of what he left alone. Saving again puts his in place |
 | `409` `missing` | It was deleted | What he typed, to add as a new item |
-| `409` `reused` | The id was used for something else | How the trip is now |
+| `409` `reused`, with the `ref` of the item it was used for | The id was used for something else | How the trip is now |
 | `422` `invalid`, `not_now`, `full` | It doesn't fit, can't be done in the item's state, or is over a limit | Why, with what he typed |
 | `403` `not_allowed` | The link is a viewer's now | That he can only view it. The buttons go |
 | `410`, `404`, `429` | Ended, paused, too many | As for a refresh, with what he typed where the copy stays |

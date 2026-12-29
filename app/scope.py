@@ -728,12 +728,17 @@ def _refusal(session, user, trip, usual: str) -> str:
     return usual
 
 
+def _own_hidden(session, user, trip) -> bool:
+    return is_linked(trip) and not plans_here(session, user, trip)
+
+
 def trip_or_none(session, request, trip_id, *, own: bool = False):
     """Drop-in for `session.get(Trip, trip_id)` that enforces access by HTTP
     method: a READ (GET/HEAD) needs view access; a WRITE (POST/DELETE/…) needs
     edit access. No view access → None (each route's `if trip is None` 404 path
     handles it, so existence never leaks). View-but-not-edit on a write → 403.
-    `own`: the write is to the person's own Discover or packing (`plans_here`)."""
+    `own`: it is about the person's own Discover or packing (`plans_here`), which someone
+    who only views a linked trip can't open either, also what they made before."""
     trip = session.get(Trip, trip_id)
     if trip is None:
         return None
@@ -741,6 +746,8 @@ def trip_or_none(session, request, trip_id, *, own: bool = False):
     if not can_view_trip(session, user, trip):
         return None
     method = getattr(request, "method", "GET").upper()
+    if own and method in _READ_METHODS and _own_hidden(session, user, trip):
+        return None
     if method not in _READ_METHODS and not (
             plans_here if own else can_edit_trip)(session, user, trip):
         from fastapi import HTTPException
@@ -759,6 +766,8 @@ def require_trip(session, user, trip_id, *, edit: bool = False, own: bool = Fals
     from fastapi import HTTPException
     trip = session.get(Trip, trip_id)
     if trip is None or not can_view_trip(session, user, trip):
+        raise HTTPException(status_code=404, detail="trip not found")
+    if own and not edit and _own_hidden(session, user, trip):
         raise HTTPException(status_code=404, detail="trip not found")
     if edit and not (plans_here if own else can_edit_trip)(session, user, trip):
         raise HTTPException(status_code=403,

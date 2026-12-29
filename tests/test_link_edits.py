@@ -309,6 +309,7 @@ def test_the_same_request_twice_changes_things_once(w, ed):   # noqa: F811
     assert _count(w) == 1 and len(_edits(w)) == 1
     r = ed.raw({**body, "item": {"type": "dining", "values": {"name": "Other"}}})
     assert (r.status_code, r.json()["code"]) == (409, "reused") and _count(w) == 1
+    assert r.json()["ref"] == first.json()["ref"]         # so the other server can find it
     # Another link's id is its own.
     with SessionLocal() as s:
         gran = m.TravelerIdentity(display_name="Gran Example", kind="guest", owner_id=w.ids["ana"])

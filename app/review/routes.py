@@ -718,7 +718,9 @@ def save(item_id: str, request: Request, bucket: str = "attention",
             if not authn.by_own_hand(request):
                 raise HTTPException(status_code=403, detail="send this yourself, on the web")
             linked_filing.send(session, scope.user_of(request), item_id,
-                               str(form.get("and_send")))
+                               str(form.get("and_send")),
+                               int(first) if (first := str(form.get("send_first") or "")
+                                              ).isdecimal() else None)
         except linked_edits.NotSaved as why:
             session.rollback()
             final = scope.capture_or_none(session, request, item_id)
@@ -991,13 +993,22 @@ def _send_context(session: Session, item: TravelItem, view: dict, user) -> dict 
     from app.trips import types as activity_types
     kind, values = linked_filing.what(item)
     t = activity_types.get_type(kind)
-    labels = {f["key"]: f["label"] for f in t.fields}
-    return {"trip_id": item.trip_id, "trip": _trip_name(item),
+
+    def fields(t, values) -> list[tuple]:
+        labels = {f["key"]: f["label"] for f in t.fields}
+        return [(labels.get(k, k), v) for k, v in values.items() if v]
+    # A try with no answer goes out again before anything else, as it was.
+    first = None
+    if (again := linked_filing.unanswered(session, item)) is not None:
+        old = again.request_payload["body"]["item"]
+        was = activity_types.get_type(old.get("type"))
+        first = {"id": again.id, "type": was.label, "fields": fields(was, old.get("values", {}))}
+    return {"first": first, "map_link": bool(values.get("mapLink")), "trip_id": item.trip_id, "trip": _trip_name(item),
             "host": linked_filing.host_of(session, item),
             "can": item.trip_id in {c.id for c, _ in linked_filing.choices(session, user, item)},
             "before": linked_filing.sent_elsewhere(session, item),
-            "cancels": (item.revision or {}).get("action") == "supersede",
-            "type": t.label, "fields": [(labels.get(k, k), v) for k, v in values.items()]}
+            "cancels": linked_filing.cancels(item),
+            "type": t.label, "fields": fields(t, values)}
 
 
 def _reresolve(session: Session, item: TravelItem) -> None:

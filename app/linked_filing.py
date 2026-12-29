@@ -10,25 +10,30 @@ comes here.
 email's subject or the page's address says more than the booking. The capture stays here,
 with its raw file and its price.
 
-**Once.** The request's id is made from the capture. What is asked is written down before
-the host hears it (`commit_attempts`, D-19), and an attempt with no answer is sent again as
-it was, however the capture was edited since; what differs follows as a change.
+**Once.** The request's id is made from the booking. What is asked is written down before
+the host hears it (`commit_attempts`, D-19). A try with no answer stays open until the host
+says what became of it, and is sent again as it was, however the capture was edited since;
+what differs follows as a change. The page shows both before the click. A try that never had
+a connection to go out on was not sent, and is over.
 
 **All or nothing here.** The capture is marked logged after the host said yes, and until then
 it is as it was, in review.
 """
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timezone
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app import db, link_client, linked_edits, linked_trips, scope
 from app.linked_edits import NotSaved
-from app.models import CommitAttempt, TravelItem, Trip, TripActivity, User
+from app.models import CommitAttempt, LinkedTrip, TravelItem, Trip, TripActivity, User
 
 TARGET = "linked.activity"               # commit_attempts.target
+GONE = 410                               # an attempt's status: made, and deleted there since
 DONE = "yonder.activity"                 # what it is of the item's own targets
 
 
@@ -74,6 +79,14 @@ def what(item: TravelItem) -> tuple[str, dict]:
     return kind, values
 
 
+def cancels(item: TravelItem) -> bool:
+    """Also where the person had corrected the booking, which makes its cancellation a
+    conflict to look at and not a `supersede`: it must not be sent as a booking."""
+    payload = (item.extraction or {}).get("payload") or {}
+    return ((item.revision or {}).get("action") == "supersede"
+            or payload.get("booking_status") == "cancelled")
+
+
 def _for(session: Session, item: TravelItem, trip) -> list[int] | None:
     """Who it is for, among the people of the copy. None: the host's way, everyone."""
     from app.trips import who
@@ -91,27 +104,39 @@ def _for(session: Session, item: TravelItem, trip) -> list[int] | None:
     return sorted(set((item.review or {}).get("traveler_ids") or []) & roster or me) or None
 
 
-def _attempts(session: Session, item: TravelItem, trip_id: str) -> list[CommitAttempt]:
-    """What was sent to this trip of the same booking, the latest last: of this capture and
-    of earlier ones of the same person."""
+def _attempts(session: Session, item: TravelItem) -> list[CommitAttempt]:
+    """What was sent anywhere of the same booking, the latest last: of this capture and of
+    other ones of the same person."""
     same = TravelItem.id == item.id
     if item.canonical_key:
-        same = (TravelItem.owner_id == item.owner_id) & (
-            TravelItem.canonical_key == item.canonical_key)
-    rows = session.query(CommitAttempt).join(TravelItem, TravelItem.id == CommitAttempt.item_id
-                                             ).filter(CommitAttempt.target == TARGET, same)
-    return [a for a in rows.order_by(CommitAttempt.id)
-            if (a.request_payload or {}).get("trip_id") == trip_id]
+        same = or_(same, (TravelItem.owner_id == item.owner_id) & (
+            TravelItem.canonical_key == item.canonical_key))
+    return session.query(CommitAttempt).join(
+        TravelItem, TravelItem.id == CommitAttempt.item_id).filter(
+        CommitAttempt.target == TARGET, same).order_by(CommitAttempt.id).all()
+
+
+def _over(attempts: list[CommitAttempt], link_id: str) -> list[CommitAttempt]:
+    return [a for a in attempts if (a.request_payload or {}).get("link_id") == link_id]
+
+
+def unanswered(session: Session, item: TravelItem) -> CommitAttempt | None:
+    """The try whose answer never came: it goes out again first, word for word, so the page
+    shows it before the click."""
+    trip = session.get(Trip, item.trip_id) if item.trip_id else None
+    link = linked_trips.of(session, trip) if trip is not None else None
+    return next((a for a in reversed(_over(_attempts(session, item), link.id))
+                 if a.response_status is None), None) if link is not None else None
 
 
 def sent_elsewhere(session: Session, item: TravelItem) -> bool:
-    """Was it, or may it have been, sent over another link than the one its trip has now?
-    After leaving and joining again nothing tells the two apart but the person."""
-    trip = session.get(Trip, item.trip_id) if item.trip_id else None
-    link = linked_trips.of(session, trip) if trip is not None else None
+    """Was the booking, or may it have been, sent over a link that is gone? After leaving and
+    joining again nothing tells whether it is still there but the person."""
+    live = {row[0] for row in session.query(LinkedTrip.id).filter(
+        LinkedTrip.user_id == item.owner_id, LinkedTrip.trip_id.isnot(None))}
     return any(a.response_status in (None, 200)
-               and (a.request_payload or {}).get("link_id") != (link.id if link else None)
-               for a in session.query(CommitAttempt).filter_by(item_id=item.id, target=TARGET))
+               and (a.request_payload or {}).get("link_id") not in live
+               for a in _attempts(session, item))
 
 
 def batches_tried(session: Session, item_ids: list[str]) -> set[str]:
@@ -140,45 +165,69 @@ def _answered(attempt_id: int, status: int, said: str) -> None:
             s.commit()
 
 
-class _Done(Exception):
-    """Somebody finished it meanwhile: the same person, in another tab."""
+def _answer(attempt_id: int, link_id: str, status: int, said: str) -> None:
+    """Close the attempt, and any other with its request id: the host makes one item of them."""
+    _answered(attempt_id, status, said)
+    with db.SessionLocal() as s:
+        asked = s.get(CommitAttempt, attempt_id).request_payload["body"]["id"]
+        for a in s.query(CommitAttempt).filter(CommitAttempt.target == TARGET,
+                                               CommitAttempt.response_status.is_(None)):
+            sent = a.request_payload or {}
+            if sent.get("link_id") == link_id and sent["body"]["id"] == asked:
+                a.response_status, a.response_body = 409, linked_edits.REUSED
+        s.commit()
 
 
-def _add(session: Session, user, trip_id: str, link_id: str, item_id: str,
-         change: linked_edits.Change, attempt_id: int | None = None) -> str:
-    """The item's id in the copy, once the host has it."""
+def _add(session: Session, user, trip_id: str, link_id: str, item_id: str, host: str,
+         change: linked_edits.Change, attempt_id: int | None = None) -> tuple[str, bool]:
+    """(the item's id in the copy, is it as this request has it) once the host has it.
+    `attempt_id`: an earlier try, sent again."""
     kept = [attempt_id]
     if attempt_id is None:
         change.before_asking = lambda body: kept.__setitem__(
             0, _write_down(item_id, trip_id, link_id, body))
     try:
-        there = linked_edits.send(session, user, trip_id, change)
+        there, exact = linked_edits.send(session, user, trip_id, change), True
     except NotSaved as why:
-        # The other tab was first.
-        if why.why == linked_edits.REUSED and _sent(session.get(
-                TravelItem, item_id, populate_existing=True)):
+        if kept[0] is None:
+            raise
+        if why.why == linked_edits.REUSED and why.there:
+            there, exact = why.there, False      # another tab's, or another capture's
+        elif why.why in (linked_edits.REUSED, linked_edits.MISSING):
+            _answer(kept[0], link_id, GONE, why.why)
+            raise NotSaved(linked_edits.MISSING, text=(
+                "This booking was on the trip, and somebody there deleted it since. To put it "
+                "there again, send it once more.")) from None
+        elif attempt_id is not None:
+            # Only a yes says what became of the first try. It stays open, whatever this is.
+            raise NotSaved(why.why, text=f"{why} An earlier try may still have reached "
+                                         f"{host}.") from None
+        elif why.unsure:
+            raise
+        else:
             _answered(kept[0], why.status, why.why)
-            raise _Done from None
-        # Without an answer it may be there: the attempt stays open, to be sent again.
-        if kept[0] is not None and why.why != linked_edits.UNSURE:
-            _answered(kept[0], why.status, why.why)
-        raise
-    _answered(kept[0], 200, there)
-    return there
+            if why.why == linked_edits.UNSURE:
+                raise NotSaved(why.why, text=f"{host} can't be reached, so nothing was sent. "
+                                             "Try again later.") from None
+            raise
+    _answer(kept[0], link_id, 200, there)
+    return there, exact
 
 
-def send(session: Session, user, item_id: str, trip_id: str) -> None:
-    """`_send`, where being second in two tabs is as good as being first."""
-    try:
-        _send(session, user, item_id, trip_id)
-    except _Done:
-        pass
+def _request_id(item: TravelItem, link_id: str, tried: list[CommitAttempt], here: set[str]) -> str:
+    """One for each booking and link, so two captures of it sent at the same moment are one
+    item there. Another once the item is known to be gone: the host never uses an id twice."""
+    gone = {a.request_payload["body"]["id"] for a in tried if a.response_status == GONE
+            or a.response_status == 200 and a.response_body not in here}
+    booking = f"{link_id}|{item.canonical_key or item.id}|{len(gone)}"
+    return f"capture-{hashlib.sha256(booking.encode()).hexdigest()[:48]}"
 
 
-def _send(session: Session, user, item_id: str, trip_id: str) -> None:
+def send(session: Session, user, item_id: str, trip_id: str, first: int | None = None) -> None:
     """Send the capture to the trip the page showed, and mark it logged. NotSaved, told to
-    the person, when it isn't there for certain; the capture is then as it was. The caller
-    has checked that the person themself is asking."""
+    the person, when it isn't there for certain; the capture is then as it was. `first`: the
+    unanswered try the page showed. The caller has checked that the person themself is
+    asking."""
     from app.review.routes import _reresolve
     item = session.get(TravelItem, item_id)
     trip = scope.linked_trip_or_none(session, user, trip_id)
@@ -196,40 +245,37 @@ def _send(session: Session, user, item_id: str, trip_id: str) -> None:
             or DONE not in ((item.resolution or {}).get("targets") or [])):
         raise NotSaved(linked_edits.INVALID, text="It wasn't sent: it still needs a look. "
                                                   "See below.")
+    again = unanswered(session, item)
+    if (again.id if again is not None else None) != first:
+        raise NotSaved(linked_edits.STALE, text="An earlier try changed what sending does. "
+                                                "Look below at what goes out now.")
     link, host = linked_trips.of(session, trip), host_of(session, item)
     kind, values = what(item)
-    cancelled = (item.revision or {}).get("action") == "supersede"
-    tried = _attempts(session, item, trip.id)
-    # Of an earlier capture of the booking too, or this one would be added beside it.
-    unsure = [(a.id, a.item_id, a.request_payload["body"]) for a in reversed(tried)
-              if a.response_status is None and a.request_payload.get("link_id") == link.id]
+    cancelled = cancels(item)
     here = {row[0] for row in session.query(TripActivity.id).filter_by(trip_id=trip.id)}
+    tried = _over(_attempts(session, item), link.id)
     there = next((a.response_body for a in reversed(tried)
                   if a.response_status == 200 and a.response_body in here), None)
     link_id, people = link.id, _for(session, item, trip)
-    for n, (attempt_id, sent_for, body) in enumerate(unsure, 1):
-        try:
-            there = _add(session, user, trip_id, link_id, sent_for,
-                         linked_edits.Change(action="add", again=body), attempt_id)
-            break
-        except NotSaved as why:
-            # Two tabs sent it, not quite alike: the host has the other one's.
-            if why.why != linked_edits.REUSED or n == len(unsure):
-                raise
+    request_id = _request_id(item, link_id, tried, here)
+    if again is not None:
+        there, _ = _add(session, user, trip_id, link_id, again.item_id, host,
+                        linked_edits.Change(action="add", again=again.request_payload["body"]),
+                        again.id)
     if there is None and cancelled:
         raise NotSaved(linked_edits.MISSING, text="This cancels a booking that isn't on that "
                                                   "trip from here, so nothing was sent.")
+    operation = "update"
     if there is None:
-        operation, there = "create", _add(
-            session, user, trip_id, link_id, item_id,
-            linked_edits.Change(action="add", kind=kind, values=values, travelers=people,
-                                request_id=f"capture-{item_id}"))
-    elif cancelled:                      # nothing is deleted through a link
+        there, exact = _add(session, user, trip_id, link_id, item_id, host, linked_edits.Change(
+            action="add", kind=kind, values=values, travelers=people, request_id=request_id))
+        operation = "create" if exact else "update"
+    if cancelled:                        # nothing is deleted through a link
         operation = "cancel"
         linked_edits.send(session, user, trip_id, linked_edits.Change(cancelled=True), there)
-    else:
+    elif operation == "update":
         # What others wrote in the fields a booking doesn't have stays, as it does here.
-        operation, now = "update", session.get(TripActivity, there, populate_existing=True)
+        now = session.get(TripActivity, there, populate_existing=True)
         linked_edits.send(session, user, trip_id, linked_edits.Change(
             kind=kind, values={**(now.values or {}), **values}), there)
     _logged(session, item_id, there, operation, host)

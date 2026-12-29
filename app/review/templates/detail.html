@@ -209,6 +209,15 @@
 {# D-297: which server, and what it gets, before the click. #}
 <div class="writes" style="overflow-wrap:anywhere">
   <h3>What {{ send.host }} will get</h3>
+  {% if send.first %}
+  <input type="hidden" name="send_first" value="{{ send.first.id }}">
+  <p class="why"><b>First, an earlier try again.</b> It got no answer, so it may or may not be on the trip. It is sent once more exactly as it was, which never adds it twice:</p>
+  <dl>
+    <dt>Type</dt><dd>{{ send.first.type }}</dd>
+    {% for label, value in send.first.fields %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+  </dl>
+  <p class="why"><b>{{ 'Then:' if send.cancels else 'Then it is changed to this, where it differs:' }}</b></p>
+  {% endif %}
   {% if send.cancels %}
   <p class="why">That this booking was cancelled. The item stays on the trip there, marked as cancelled.</p>
   {% else %}
@@ -216,7 +225,7 @@
     <dt>Type</dt><dd>{{ send.type }}</dd>
     {% for label, value in send.fields %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
   </dl>
-  <p class="why">With who it is for, to everyone on “{{ send.trip }}”. Booking references and notes are included, and what
+  <p class="why">With who it is for, to everyone on “{{ send.trip }}”. The place is looked up here, and its position on the map goes too{% if send.map_link %}, and so does what the map link fills in where a field is empty, such as an address or a note{% endif %}. Booking references and notes are included, and what
     was sent can't be called back. The email or file you captured, its price and its subject stay here.</p>
   {% endif %}
   {% if send.before %}<p class="why"><b>This was sent before,</b> when you were on a trip through an earlier invitation, and may still be there. Check the trip first, or it could be on it twice.</p>{% endif %}

@@ -2457,7 +2457,7 @@ def api_set_discovery_place(trip_id: str, place_key: str, body: DiscoveryPlaceIn
 def api_discovery_status(trip_id: str, user=Depends(authn.current_user),
                          session: Session = Depends(get_session)):
     """Poll the caller's run. When `running` turns false, reload the trip."""
-    trip = scope.require_trip(session, user, trip_id)
+    trip = scope.require_trip(session, user, trip_id, own=True)
     return _discovery_status(session, trip, user)
 
 

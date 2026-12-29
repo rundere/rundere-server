@@ -17,7 +17,7 @@ from test_linked_trips import _item, _join, _link, _refresh, client, me      # n
 
 from app import linked_places, linked_trips, models as m, oauth
 from app.config import settings
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 from app.main import app
 from app.trips import discovery_jobs
 
@@ -262,6 +262,14 @@ def test_nobody_else_and_not_as_a_viewer(me, trip, host, services):      # noqa:
     assert me.get(f"/trips/{trip}/derived-locations").status_code == 404
     for path in ("discover", "pack", "derived-locations/mine"):
         assert me.post(f"/trips/{trip}/{path}").status_code == 403, path
+    # Nor what they made before, by its own address.
+    with SessionLocal() as s:
+        finding = s.query(m.DiscoveryFinding.id).filter_by(trip_id=trip).first()[0]
+        line = s.query(m.PackingItem.id).filter_by(trip_id=trip).first()[0]
+    for path in ("discover/status", f"finding/{finding}/edit"):
+        assert me.get(f"/trips/{trip}/{path}").status_code == 404, path
+    assert me.get(f"/api/v1/trips/{trip}/discover/status").status_code == 404
+    assert me.post(f"/trips/{trip}/pack-item/{line}/pack").status_code == 403
     snapshot = me.get(f"/api/v1/trips/{trip}").json()
     assert not snapshot["discovery"] and not snapshot["packing"]
     assert _own(trip) == before                            # kept, and back with the role
@@ -314,3 +322,24 @@ def test_a_new_invitation_after_a_refused_link_keeps_them(me, trip, host, servic
     host.credentials.clear()
     assert _join(me, host, "Z" + CODE[1:]) == trip
     assert _places(me, trip) == {"PT:Lisbon"}
+
+
+@pytest.mark.parametrize("when", ["profile_ready", "assemble"])
+def test_leaving_while_a_list_is_made_leaves_nothing(me, trip, host, monkeypatch, when):  # noqa: F811
+    """Before the first row is written, and (the rest rolls back) from inside the run."""
+    from planning import runner
+    if when == "assemble" and engine.dialect.name == "sqlite":
+        pytest.skip("SQLite has one writer, so nobody leaves while rows are being written")
+    _choose(me, trip, suggestion="PT:Lisbon")
+    real, left = getattr(runner, when), []
+
+    def meanwhile(*a, **k):
+        if not left:
+            t = threading.Thread(target=lambda: left.append(
+                me.post(f"/trips/{trip}/leave").status_code))
+            t.start()
+            t.join(20)
+        return real(*a, **k)
+    monkeypatch.setattr(runner, when, meanwhile)
+    assert me.post(f"/trips/{trip}/pack").status_code == 404
+    assert left == [303] and _own(trip) == {} and _link(trip) is None

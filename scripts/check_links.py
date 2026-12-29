@@ -305,7 +305,8 @@ def walk(host: Server, guest: Server) -> None:
     ok(ben.post(f"{item}/save", data={"and_approve": "1"}))
     assert "Harbour Hotel Example" not in names(here)
     host.stop()
-    assert "may not have been saved" in ok(ben.post(f"{item}/save", data={"and_send": here})).text
+    said = ok(ben.post(f"{item}/save", data={"and_send": here})).text
+    assert "nothing was sent" in said and "send_first" not in said
     host.start()
     for _ in range(2):
         ok(ben.post(f"{item}/save", data={"and_send": here}))
