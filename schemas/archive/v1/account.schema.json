@@ -103,7 +103,8 @@
       "additionalProperties": false,
       "required": [
         "name",
-        "role"
+        "role",
+        "managed"
       ],
       "properties": {
         "name": {

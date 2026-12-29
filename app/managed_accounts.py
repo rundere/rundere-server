@@ -393,7 +393,7 @@ def _tell_account(session: Session, user_id: str, what: str, *, always: bool = F
     manager typed, and may be anybody's."""
     account = session.get(User, user_id)
     if account is not None and account.last_login_at is not None:
-        _tell(session, user_id, what, always=always)
+        _tell(session, user_id, what, always=always, doubted_too=True)
 
 
 def _done(session: Session, user, them: HouseholdMember, action: str, yours: str,

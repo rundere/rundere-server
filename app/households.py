@@ -419,15 +419,19 @@ def lately(session: Session, household_id: str) -> list[dict]:
 _told = RateLimiter(20, 24 * 3600)          # as the mails about links (trip_links)
 
 
-def _tell(session: Session, user_id: str, what: str, *, always: bool = False) -> None:
+def _tell(session: Session, user_id: str, what: str, *, always: bool = False,
+          doubted_too: bool = False) -> None:
     """Mail the account in whose name something was done, or that it concerns: it may
     have been somebody with the password. Nobody's name in it, and not to an address
-    in doubt. `always`: for what has a limit of its own, which others mustn't use up."""
+    in doubt. `always`: for what has a limit of its own, which others mustn't use up.
+    `doubted_too`: about the account itself, whose address the person may have given
+    with no more than a password."""
     from app import second_step
     from app.email import send_email
     person = session.get(User, user_id)
     if (person is None or not second_step.link_reaches(person)
-            or second_step.email_doubted(person) or not (always or _told.allow(person.id))):
+            or (second_step.email_doubted(person) and not doubted_too)
+            or not (always or _told.allow(person.id))):
         return
     send_email(person.email, "Your Run·dere household changed",
                f"{what} See it under Settings, Household.\n\nAccount: {person.username}"
