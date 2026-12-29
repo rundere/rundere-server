@@ -463,6 +463,7 @@ if DEPS:
             "refresh": "a1" * 32, "reset": "b2" * 32, "code": "c3" * 32, "grant": "d4" * 32,
             "grant_prev": "e5" * 32, "pat": "f6" * 32, "key": "a7" * 32,
             "ct": "v1:arx-ciphertext-Zm9vYmFy", "hint": "…x9Qz", "inbox": "arxinboxtoken77",
+            "mfa": "v1:arx-mfa-ciphertext", "recovery": "b8" * 32,
         }
         with SessionLocal() as s:
             s.add_all([
@@ -484,6 +485,8 @@ if DEPS:
                                   credential_ct=secrets["ct"], credential_hint=secrets["hint"],
                                   remote_user_id="arx-remote-42"),
                 m.InboxAddress(user_id=ana.id, token=secrets["inbox"]),
+                m.UserMfa(user_id=ana.id, secret_enc=secrets["mfa"]),
+                m.MfaRecoveryCode(user_id=ana.id, code_hash=secrets["recovery"]),
             ])
             s.commit()
             row = s.get(m.User, ana.id)

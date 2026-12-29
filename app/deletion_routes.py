@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from starlette.datastructures import FormData
 
 from app import account_deletion as deletion
-from app import authn, confirm
+from app import authn, confirm, households
 from app.account_purge import DELETE, HAND
 from app.config import settings
 from app.db import get_session
@@ -54,6 +54,8 @@ def _same(typed: str, username: str) -> bool:
 
 def _page(request: Request, session: Session, user: User, err: str = "",
           status: int = 200):
+    # First: it looks by doing, and rolls back.
+    alone = [name for _, name in households.left_by_deleting(session, user.id)]
     person = session.get(User, user.id)
     rec = deletion.record(session, person)
     ctx = {"u": person, "err": err, "pending": deletion.pending(person), "record": rec,
@@ -63,6 +65,7 @@ def _page(request: Request, session: Session, user: User, err: str = "",
            "smtp": email_configured(), "has_email": bool(person.email),
            "last_admin": deletion.last_admin(session, person),
            "confirmed": confirm.is_fresh(request, person),
+           "alone": alone,
            "shared": [] if deletion.pending(person) else deletion.shared_trips(session, person)}
     resp = templates.TemplateResponse(request, "account_delete.html", ctx, status_code=status)
     resp.headers["Cache-Control"] = "no-store"
@@ -109,7 +112,7 @@ def delete_submit(request: Request, username: str = Form(""),
     # Every session ended with the request, this one included. The browser
     # that asked gets a new web session, which the lock holds to this page.
     resp = RedirectResponse("/account/delete", status_code=303)
-    authn.set_session_cookie(resp, authn.issue_web_token(person))
+    authn.set_session_cookie(resp, authn.issue_web_token(person, mfa=user.passed_second_step))
     confirm.clear(resp)
     return resp
 
@@ -173,8 +176,13 @@ def users_delete(request: Request, user_id: str, confirm_username: str = Form(""
                          base_url=_base_url(request))
     except deletion.Refused as why:
         return _users(err=str(why))
-    return _users(msg=f"{target.username} is locked and will be deleted in "
-                      f"{deletion.GRACE_DAYS} days.")
+    name = target.username
+    # How many, never who: an admin can't look into a household (D-211, D-286).
+    alone = len(households.left_by_deleting(session, user_id))
+    return _users(msg=f"{name} is locked and will be deleted in {deletion.GRACE_DAYS} days."
+                  + (f" {alone} without a login would then have nobody to look after them: until it "
+                     f"is deleted, {households.COMMAND} can name a manager in their household."
+                     if alone else ""))
 
 
 @router.post("/users/{user_id}/delete/cancel")

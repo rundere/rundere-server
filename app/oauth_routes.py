@@ -54,6 +54,8 @@ def _oauth_error(e: oauth.OAuthError) -> JSONResponse:
         body["error_description"] = e.description
     if e.deletion_pending:                    # D-242: the apps say why, and link to the page
         body["deletion_pending"] = True
+    if e.mfa_required:                        # D-287: sign in again, with a second step
+        body["mfa_required"] = True
     headers = dict(_NO_STORE)
     if e.status == 401:
         headers["WWW-Authenticate"] = 'Basic realm="yonder"'
@@ -143,7 +145,10 @@ _PARAMS = ("response_type", "client_id", "redirect_uri", "code_challenge",
 @router.get("/oauth/authorize", response_class=HTMLResponse)
 def authorize_page(request: Request, session: Session = Depends(get_session)):
     p = {k: request.query_params.get(k) for k in _PARAMS}
-    user = authn.resolve_user(session, request)
+    if request.headers.get("authorization"):
+        return _error_page(request, "Connecting an application takes a browser that is "
+                                    "signed in, not a token.", status=403)      # D-287
+    user = authn.web_session_user(session, request)
     if user is not None and authn.deletion_pending(user):
         # D-242: a locked account gets no code, whatever was asked for. The
         # browser the app opened lands on the one page it can use.
@@ -179,7 +184,10 @@ def authorize_page(request: Request, session: Session = Depends(get_session)):
 @router.post("/oauth/authorize")
 def authorize_decide(request: Request, req: str = Form(""), decision: str = Form(""),
                      session: Session = Depends(get_session)):
-    user = authn.resolve_user(session, request)
+    if request.headers.get("authorization"):
+        return _error_page(request, "Connecting an application takes a browser that is "
+                                    "signed in, not a token.", status=403)      # D-287
+    user = authn.web_session_user(session, request)
     if user is not None and authn.deletion_pending(user):        # locked: D-242
         return RedirectResponse("/account/delete", status_code=303)
     claims = authn.jwt_decode(req)
@@ -201,7 +209,8 @@ def _issue_code(session, request: Request, client: OAuthClient, user, p: dict):
     code = oauth.create_code(session, client=client, user=user,
                              redirect_uri=p["redirect_uri"],
                              code_challenge=p["code_challenge"],
-                             scope=p.get("scope"), resource=p.get("resource"))
+                             scope=p.get("scope"), resource=p.get("resource"),
+                             mfa=user.passed_second_step)               # D-287
     oauth._audit(session, user.id, "oauth_sign_in" if client.first_party else "oauth_consent",
                  client.name, actor_id=user.id)
     session.commit()

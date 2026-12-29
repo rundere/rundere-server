@@ -17,7 +17,7 @@ except ImportError:
     DEPS = False
 
 if DEPS:
-    from app import authn
+    from app import authn, second_step
     from app.config import settings
     from app.db import SessionLocal, engine
     from app.main import app
@@ -159,9 +159,11 @@ if DEPS:
                                      data={"username": "created1", "password": "pw"},
                                      follow_redirects=False).headers["location"]
         # a reset link for someone else is emailed to them, never shown to the admin
-        loc = client.post(f"/users/{uid}/reset-link", headers=hdr,
+        with SessionLocal() as s:
+            seen = second_step.seen(s, s.get(User, uid))
+        loc = client.post(f"/users/{uid}/reset-link", headers=hdr, data={"seen": seen},
                           follow_redirects=False).headers["location"]
-        assert "link=" not in loc
+        assert "link=" not in loc and "changed" not in loc
         # …while an admin's own link is shown
         with SessionLocal() as s:
             me = s.query(User).filter_by(username="acct-admin").one().id

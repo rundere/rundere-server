@@ -14,6 +14,9 @@ How a person confirms depends on how they sign in:
 - **Trusted proxy header:** Run·dere can't re-authenticate, because the proxy is
   the authenticator. The person types their username, and the page says so.
 
+Someone with a second step on (SPEC-17 §4, D-287) also gives a code. After an SSO
+round trip the provider's own second step counts, when its token shows one.
+
 A confirmation lasts 10 minutes, is bound to the user and their
 `token_version` (so "sign out everywhere" ends it), and is held in a signed,
 http-only cookie. It grants nothing by itself: every route that asks for it
@@ -64,10 +67,7 @@ def web_user(request: Request) -> User:
     if request.headers.get("authorization"):
         raise HTTPException(status_code=403, detail="this is only available on the web")
     with SessionLocal() as session:
-        cookie = request.cookies.get(settings.auth_cookie_name)
-        user = authn.user_from_token(session, cookie, kinds=("web",)) if cookie else None
-        if user is None and settings.auth_proxy_header_trust:
-            user = authn.resolve_proxy_user(session, request)
+        user = authn.web_session_user(session, request)
         if user is not None:
             session.expunge(user)
     if user is None:
@@ -81,10 +81,15 @@ def method(user) -> str:
 
 
 # --------------------------------------------------------------------------- the cookie
-def grant(response, user) -> None:
-    """Mark this browser as freshly confirmed for `user`, for 10 minutes."""
+_DONE = "confirm"
+_SSO_DONE = "confirm_sso"          # the provider said yes; a code is still to come (D-287)
+
+
+def grant(response, user, kind: str = _DONE, *, own: bool = False) -> None:
+    """Mark this browser as freshly confirmed for `user`, for 10 minutes. `own`:
+    a code from their own second step was part of it."""
     now = int(time.time())
-    token = authn.jwt_encode({"typ": "confirm", "sub": user.id, "ver": user.token_version,
+    token = authn.jwt_encode({"typ": kind, "own": bool(own), "sub": user.id, "ver": user.token_version,
                               "iat": now, "exp": now + TTL})
     # Sent only where it is needed: the Account pages, and the admin's Users
     # page, where deleting another account needs it too (SPEC-13 §3.6), and
@@ -102,15 +107,25 @@ def clear(response) -> None:
 def is_fresh(request, user) -> bool:
     """Has this browser confirmed as `user` in the last 10 minutes? Bound to
     the user and to their current `token_version`."""
+    return _claims(request, user, _DONE) is not None
+
+
+def used_own_step(request, user) -> bool:
+    """Is this confirmation fresh, and did it take a code from their own app?"""
+    return (_claims(request, user, _DONE) or {}).get("own") is True
+
+
+def _claims(request, user, kind: str) -> dict | None:
     claims = authn.jwt_decode(request.cookies.get(COOKIE, "") or "")
-    if not claims or claims.get("typ") != "confirm":
-        return False
-    return claims.get("sub") == user.id and claims.get("ver") == user.token_version
+    if (not claims or claims.get("typ") != kind or claims.get("sub") != user.id
+            or claims.get("ver") != user.token_version):
+        return None
+    return claims
 
 
 # The only pages a confirmation leads back to.
-_DESTINATIONS = ("/account", "/account/export", "/account/delete", "/users",
-                 "/trips/import", "/account/import")
+_DESTINATIONS = ("/account", "/account/export", "/account/delete",
+                 "/account/second-step", "/users", "/trips/import", "/account/import")
 
 
 def safe_next(nxt: str | None) -> str:
@@ -132,6 +147,8 @@ _REASONS = {
     "sso_unreachable": "Your sign-in provider can't be reached right now.",
     "signed_out": "Sign in again, then confirm.",
     "other_account": "That was a different account at your sign-in provider.",
+    "no_second_step": ("Your sign-in provider didn't say it asked for a second step. "
+                       "Sign out of Run·dere and in again, then retry."),
     "not_recent": ("Your sign-in provider didn't ask you to sign in again. "
                    "Sign out there and retry."),
 }
@@ -147,13 +164,22 @@ def _sso_available(request) -> bool:
     return oidc.offered_on(request)
 
 
+def _own_step(user) -> bool:
+    from app import second_step
+    with SessionLocal() as session:
+        return second_step.enrolled(session, user)
+
+
 def _page(request: Request, user, nxt: str, error: str = "", status: int = 200):
     how = method(user)
+    own = _own_step(user)
     return templates.TemplateResponse(request, "confirm.html", {
         "u": user, "next": safe_next(nxt),
         # The import page asks for this again, so Cancel there leads past it.
         "back": "/trips" if safe_next(nxt) == "/trips/import" else safe_next(nxt),
-        "how": how, "error": error,
+        "how": how, "error": error, "own_step": own,
+        # Back from the provider, with only the code left to give.
+        "only_code": how == SSO and own and _claims(request, user, _SSO_DONE) is not None,
         "sso_available": how != SSO or _sso_available(request),
         "sso_name": settings.oidc_display_name, "minutes": TTL // 60}, status_code=status)
 
@@ -168,12 +194,25 @@ def confirm_page(request: Request, next: str = "/account", error: str = "",
 
 @router.post("/account/confirm")
 def confirm_submit(request: Request, next: str = Form("/account"),
-                   password: str = Form(""), username: str = Form(""),
+                   password: str = Form(""), username: str = Form(""), code: str = Form(""),
                    user: User = Depends(web_user)):
     how = method(user)
+    own = _own_step(user)
     if how == SSO:                       # never by typing: only the provider's round trip
-        return _page(request, user, next, "Confirm with your sign-in provider.", 400)
-    if how == PASSWORD:
+        if not (own and _claims(request, user, _SSO_DONE)):
+            return _page(request, user, next, "Confirm with your sign-in provider.", 400)
+    if own:
+        if how == PROXY and not hmac.compare_digest(username.strip().encode(),
+                                                    user.username.encode()):
+            return _page(request, user, next, "That isn't your username.", 400)
+        from app import second_step
+        with SessionLocal() as session:
+            problem = second_step.reauthenticate(request, session, session.get(User, user.id),
+                                                 password, code)
+        if problem:
+            return _page(request, user, next, problem if problem.endswith(".") else problem + ".",
+                         429 if problem == second_step.TOO_MANY else 400)
+    elif how == PASSWORD:
         if not _attempts.allow(user.id):
             return _page(request, user, next,
                          "Too many attempts. Wait a few minutes and try again.", 429)
@@ -188,7 +227,7 @@ def confirm_submit(request: Request, next: str = Form("/account"),
         if not hmac.compare_digest(username.strip().encode(), user.username.encode()):
             return _page(request, user, next, "That isn't your username.", 400)
     resp = RedirectResponse(safe_next(next), status_code=303)
-    grant(resp, user)
+    grant(resp, user, own=own)
     return resp
 
 
@@ -233,6 +272,7 @@ def finish_sso(request, saved: dict, claims: dict) -> RedirectResponse:
     in and provisions nothing: it only confirms the person ALREADY signed in
     here, when the provider says it is the same person and that they have just
     authenticated."""
+    from app import second_step
     from app.oidc_routes import _STATE_COOKIE
     nxt = saved.get("nx", "/account")
     with SessionLocal() as session:
@@ -244,6 +284,15 @@ def finish_sso(request, saved: dict, claims: dict) -> RedirectResponse:
             resp = _fail(nxt, "other_account")
         elif not _recent(claims.get("auth_time")):
             resp = _fail(nxt, "not_recent")
+        elif second_step.provider_used_one(claims):
+            resp = RedirectResponse(safe_next(nxt), status_code=303)
+            grant(resp, user)
+        elif second_step.enrolled(session, user):
+            # The first half; the page now asks for the code (D-287).
+            resp = RedirectResponse(page_url(nxt), status_code=303)
+            grant(resp, user, _SSO_DONE)
+        elif second_step.required(session):
+            resp = _fail(nxt, "no_second_step")
         else:
             resp = RedirectResponse(safe_next(nxt), status_code=303)
             grant(resp, user)

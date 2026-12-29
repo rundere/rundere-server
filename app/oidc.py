@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import secrets
 import time
 import urllib.error
@@ -31,12 +32,21 @@ def enabled() -> bool:
     return bool(settings.oidc_enabled and settings.oidc_issuer and settings.oidc_client_id)
 
 
+def _plain_host(host: str | None) -> str:
+    """One spelling per host: `Trips.Example.test.` is the same address as
+    `trips.example.test`, and every rule that goes by the address reads it here
+    (SPEC-17 §5)."""
+    return (host or "").strip().lower().rstrip(".")
+
+
 def _host_list(csv: str) -> set[str]:
-    return {h.strip().lower() for h in csv.split(",") if h.strip()}
+    # A port or a scheme in the setting is ignored: the lists name hosts.
+    names = (h.strip().split("://")[-1].split("/")[0] for h in csv.split(","))
+    return {_plain_host(re.sub(r":\d*$", "", h)) for h in names if h}
 
 
 def request_host(request) -> str:
-    return (request.url.hostname or "").lower()
+    return _plain_host(request.url.hostname)
 
 
 def listed_host(request) -> bool:

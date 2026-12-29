@@ -96,6 +96,10 @@ _ENTRIES: tuple[Entry, ...] = (
     Entry("oauth_codes", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id")),
     Entry("oauth_grants", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id")),
     Entry("personal_api_tokens", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id")),
+    Entry("user_mfa", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id"),
+          export_note="the authenticator key (SPEC-17)",
+          deletion_note="ciphertext included (D-151)"),
+    Entry("mfa_recovery_codes", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id")),
     Entry("api_keys", ACCOUNT, EXPORT_NEVER, CONDITIONAL, _u("user_id"),
           deletion_note="deleted; a key that a batch of another owner still points at is "
                         "revoked and unlinked instead"),
@@ -127,10 +131,11 @@ _ENTRIES: tuple[Entry, ...] = (
           export_note="the name of the person's own household (D-280)",
           deletion_note="stays for the others; closed when nobody is left who can manage it "
                         "(SPEC-16 §6)"),
-    Entry("household_members", ACCOUNT, EXPORT_OWN, DELETE, _u("user_id"),
+    Entry("household_members", ACCOUNT, EXPORT_OWN, DELETE, _u("user_id", "manager_by"),
           export_note="the person's own role; never who else is in it",
           deletion_note="when they were the last manager, the longest-standing member "
-                        "becomes one (SPEC-16 §6)"),
+                        "becomes one (SPEC-16 §6); manager_by is cleared where they made "
+                        "someone a manager"),
     Entry("household_invites", ACCOUNT, EXPORT_NO, CONDITIONAL, _u("created_by", "user_id"),
           export_note="names other accounts, and ends within 7 days",
           deletion_note="the ones they sent are cancelled and pass to another manager, "
@@ -149,7 +154,7 @@ _ENTRIES: tuple[Entry, ...] = (
     # ---------------------------------------------------------------- §1.3 traveller and profiles
     Entry("traveler_identities", PROFILE, EXPORT_OWN, CONDITIONAL,
           _u("owner_id", "profile_user_id", "details_user_id", "homes_user_id",
-             "packing_user_id"),
+             "packing_user_id", "brought_by"),
           parent="users.traveler_id",
           export_note="the person's own row, and people without a login whom they made or "
                       "look after as a household manager (SPEC-16); companions appear in "

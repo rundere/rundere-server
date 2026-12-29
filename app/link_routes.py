@@ -37,6 +37,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
 from app import link_edits, link_payload, server_identity, trip_links
 from app.auth import RateLimiter, client_ip
@@ -199,7 +200,11 @@ def join(request: Request, body: dict = Depends(_body), session: Session = Depen
         raise _fail(503, "try again shortly", **{"Retry-After": "5"}) from None
     if found is None:
         raise _no_invitation(request)
-    return JSONResponse(_invitation(session, *found))
+    link, trip, first = found
+    mail = trip_links.owner_mail(session, link, trip, joined=True) if first else None
+    # After the answer: a slow mail server mustn't cost the other side its reply.
+    return JSONResponse(_invitation(session, link, trip),
+                        background=BackgroundTask(trip_links.tell, mail) if mail else None)
 
 
 # --------------------------------------------------------------------------- credentials
@@ -269,8 +274,9 @@ def trip(request: Request, link=Depends(_link), session: Session = Depends(get_s
         trip_links.leave(session, link)      # invited while the trip was being deleted
         raise _gone()
     if found is None:
-        # The owner is away (deactivated, or waiting to be deleted). It may come
-        # back, so not a 410, which would delete the copy (§5.4).
+        # Paused: the owner is away (deactivated, or waiting to be deleted), or hasn't
+        # said yet that a link made with only their password was theirs. It may go
+        # on, so not a 410, which would delete the copy (§5.4).
         raise HTTPException(404)
     # Said by a guest's server that can edit (§9). One that can't gets what it always got.
     asked = link_payload.EDITING in request.headers.get(link_payload.ACCEPTS, "").split(",")

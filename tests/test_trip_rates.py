@@ -36,7 +36,8 @@ if DEPS:
     TODAY = date.today().isoformat()
 
     @pytest.fixture(autouse=True)
-    def _clean():
+    def _clean(monkeypatch):
+        monkeypatch.setattr(rates, "today", lambda: TODAY)    # a run may cross midnight
         yield
         with SessionLocal() as s:
             for t in s.query(Trip).filter(Trip.name.like("Rate %")).all():

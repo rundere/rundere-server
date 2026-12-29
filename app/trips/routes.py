@@ -413,6 +413,7 @@ def link_context(session: Session, trip: Trip, user) -> dict | None:
                   "until": fmt_date_short(r.code_expires_at.date().isoformat())
                   if r.joined_at is None else "",
                   "guest_name": r.guest_name, "guest_server": r.guest_server,
+                  "paused": trip_links.paused(session, r, trip),
                   "seen": _seen_on(r.last_seen_at)} for r in rows]}
 
 
@@ -724,7 +725,7 @@ _ROLE_LABELS = {"self": "You", "companion": "Companion"}
 def _traveler_view(t: TravelerIdentity, role: str, has_account: bool = False,
                    left: bool = False) -> dict:
     """`left`: an account no longer linked entered their travel details, which are
-    that account's alone (D-294)."""
+    that account's alone (D-294), or they are closed here (`who.closed`)."""
     return {"id": t.id, "name": t.display_name, "kind": t.kind, "role": role,
             "role_label": _ROLE_LABELS.get(role, role.title()),
             "nationality": None if left else t.nationality, "generic": bool(t.generic),
@@ -822,7 +823,8 @@ def _travelers_context(session: Session, trip_id: str, user=None) -> dict:
     # everyone else on it (SPEC-16 §6); the owner is asked.
     waiting = {r.traveler_id for r in rows if r.awaiting_owner}
     with_login = who.with_login(session, roles, trip_id)
-    left = who.left_behind(session, list(idents.values()), "details")
+    left = (who.left_behind(session, list(idents.values()), "details")
+            | who.closed(session, trip_id, idents))
     travelers = [_traveler_view(idents[tid], role, tid in with_login, tid in left)
                  for tid, role in roles.items() if tid in idents]
     travelers.sort(key=lambda v: (v["role"] != "self", v["name"].lower()))

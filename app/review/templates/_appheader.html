@@ -23,6 +23,14 @@
   <form method="post" action="/account/support-notice" style="margin:0 0 0 auto">
     <button class="act tiny" type="submit">Got it</button></form></div>
 {% endif %}
+{% if cu and second_step_notice is defined and second_step_notice(cu) %}
+{# D-287: an upgraded server starts with it off; admins are told until one answers. #}
+<div class="yn-demo-banner" role="note">{{ icon('lock', 14) }}
+  <span><strong>You can now require a second step at sign-in.</strong> A password alone
+  opens this server. <a href="/users#sign-in-security">Sign-in security</a>.</span>
+  <form method="post" action="/users/security/dismiss" style="margin:0 0 0 auto">
+    <button class="act tiny" type="submit">Not now</button></form></div>
+{% endif %}
 {% include "_whats_new.html" %}
 <header class="appbar">
   <a class="wordmark" href="/" style="text-decoration:none" aria-label="Run·dere home" title="Run·dere — say “run there”">

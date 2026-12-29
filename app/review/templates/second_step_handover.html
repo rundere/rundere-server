@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Setup link{% endblock %}
+{% block content %}
+<div class="app">
+  <div class="ops"><div class="ops-row"><span class="pagetitle">Setup link for {{ u.username }}</span></div></div>
+  <div style="padding:16px;max-width:640px">
+    <div class="saved-note">Copy this now; it isn't shown again:<br>
+      <code id="handover-link" style="user-select:all;word-break:break-all">{{ link }}</code></div>
+    <p><button class="act" type="button" data-copy="handover-link">Copy</button></p>
+    <p class="why">Give it to {{ u.username }} yourself, in person or by phone. It works once, for
+      {{ hours }} hours, and only together with their {{ "password" if u.auth_source == "local" else "sign-in at the provider" }}. Whoever has both can set up the
+      second step on this account.</p>
+    <p><a class="act" href="/users">Back to Users</a></p>
+  </div>
+</div>
+{% endblock %}
