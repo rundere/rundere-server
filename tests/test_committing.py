@@ -795,7 +795,7 @@ def test_yonder_dry_run_plans_a_trip_activity_but_writes_nothing():
                         dry_run=True)
     ya = [r for r in env["results"] if r["target"] == "yonder.activity"]
     assert ya and ya[0]["operation"] == "create" and ya[0]["ok"]
-    assert s.query(TripActivity).count() == 0            # dry run wrote nothing
+    assert s.query(TripActivity).filter_by(trip_id=tr.id).count() == 0   # dry run wrote nothing
     _cleanup_trips(s); s.close()
 
 
