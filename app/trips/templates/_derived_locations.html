@@ -5,11 +5,37 @@
        places Discover researches. #}
     <div class="dialog-title">Refine places · {{ trip_name }}</div>
     <div class="dialog-body">
+      {% if chosen %}
+      {# D-297: a trip on another server. The timeline's words are its host's, and go
+         nowhere: the person says where they are going. #}
+      <p class="bp-trip-notes">
+        Say where you're going. Discovery researches these places and your packing list packs
+        for them. The trip is on another server, so nothing in its timeline is looked up.
+      </p>
+      {% if said %}<div class="bp-error" role="alert">{{ said }}</div>{% endif %}
+      <form hx-post="/trips/{{ trip_id }}/derived-locations/mine" hx-target="#modal-root" hx-swap="innerHTML">
+        <div class="field"><label for="yn-place">City, or an airport code</label>
+          <input class="input" id="yn-place" name="place" maxlength="200" required autocomplete="off"
+                 value="{{ typed if said else '' }}"></div>
+        <button class="btn btn-primary bp-sm" type="submit" hx-disabled-elt="this">Add place</button>
+      </form>
+      {% if chosen.offered %}
+      <p class="bp-trip-notes">Or tap one the timeline names:</p>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+        {% for o in chosen.offered %}
+        <button class="btn btn-secondary bp-sm" hx-post="/trips/{{ trip_id }}/derived-locations/mine"
+                hx-vals='{"suggestion": {{ o.key | tojson }}}' hx-target="#modal-root"
+                hx-swap="innerHTML">{{ o.label }}</button>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% else %}
       <p class="bp-trip-notes">
         The places Discovery researches and your packing list packs for, found from
         this trip's own activities. Exclude a place to skip it on the next Discovery
         run and packing list; include it again any time.
       </p>
+      {% endif %}
 
       {% if places %}
       <div class="yn-derived-list">
@@ -23,7 +49,12 @@
             {% elif p.home_country %}<span class="yn-derived-badge">home country · local topics skipped</span>{% endif %}
             <span class="yn-derived-src">{{ p.sources | join(', ') }}</span>
           </div>
-          {% if not p.is_home %}
+          {% if chosen %}
+          <button class="btn btn-ghost bp-sm" aria-label="Remove {{ p.label }}"
+                  hx-post="/trips/{{ trip_id }}/derived-locations/mine"
+                  hx-vals='{"what": "remove", "remove": {{ p.key | tojson }}}'
+                  hx-target="#modal-root" hx-swap="innerHTML">Remove</button>
+          {% elif not p.is_home %}
           <button class="btn btn-ghost bp-sm"
                   hx-post="/trips/{{ trip_id }}/derived-locations/toggle"
                   hx-vals='{"place_key": {{ p.key | tojson }}}'
@@ -33,6 +64,9 @@
         </div>
         {% endfor %}
       </div>
+      {% if chosen %}
+      <p class="bp-trip-notes">Changes apply the next time you run Discovery or re-generate the list.</p>
+      {% else %}
       <p class="bp-trip-notes">Exclude a place (a layover you only pass through, a
         wrong pin) and Discovery won't research it, nor will your packing list add its
         weather or customs. Changes apply the next time you run Discovery or
@@ -40,6 +74,7 @@
         {% if has_home %} Places at home aren't researched; a non-home city in your
         home country still gets weather/events/food, but currency, plugs and
         language (same as home) are skipped.{% endif %}</p>
+      {% endif %}
       {% if countries %}
       <p class="bp-trip-notes yn-derived-count">
         {{ places | length }} place{{ '' if places|length == 1 else 's' }} ·
@@ -47,7 +82,7 @@
         ({{ countries | join(', ') }})
       </p>
       {% endif %}
-      {% else %}
+      {% elif not chosen %}
       <div class="bp-empty-msg">
         No locations could be derived yet. Add an activity with a place —
         a flight, lodging, or a tour — then check again.
@@ -69,6 +104,20 @@
           usually still captured from a nearby flight or hotel.
         </p>
       </div>
+      {% endif %}
+
+      {% if chosen %}
+      <form hx-post="/trips/{{ trip_id }}/derived-locations/mine" hx-target="#modal-root" hx-swap="innerHTML">
+        <input type="hidden" name="what" value="dates">
+        <div class="bp-field-label">Dates for food and events</div>
+        <p class="bp-trip-notes">{% if chosen.start %}Searches for food, events and safety use {{ chosen.start }} to {{ chosen.end }}.
+          {% else %}Searches for food, events and safety don't know your dates until you save them here. Weather uses the trip's.{% endif %}</p>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-bottom:12px">
+          <label>From <input class="input" type="date" name="start" value="{{ chosen.start or chosen.trip_start }}"></label>
+          <label>To <input class="input" type="date" name="end" value="{{ chosen.end or chosen.trip_end }}"></label>
+          <button class="btn btn-secondary bp-sm" type="submit">{{ 'Change' if chosen.start else 'Use these dates' }}</button>
+        </div>
+      </form>
       {% endif %}
 
       <div class="dialog-actions">

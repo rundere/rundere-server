@@ -15,7 +15,7 @@
     <div class="bp-trip-actions">
       {% if linked %}
       <form method="post" action="/trips/{{ trip.id }}/leave" style="margin:0"
-            data-confirm="Leave this trip? The copy here is deleted. Journal entries you wrote about it stay in your Journal.">
+            data-confirm="Leave this trip? The copy here is deleted{% if plans_here %}, with your own Discover research and packing list for it. They aren't in an export of your data, so save what you want to keep first{% endif %}. Journal entries you wrote about it stay in your Journal.">
         <button class="btn btn-danger" type="submit">Leave trip</button>
       </form>
       {% endif %}
@@ -115,6 +115,11 @@
     <button type="button" role="tab" class="yn-tab" data-tab="journal" data-action="tab">Journal</button>
     {% if linked_captures %}<button type="button" role="tab" class="yn-tab" data-tab="captures" data-action="tab">Captures</button>{% endif %}
     {% elif linked %}
+    {# D-297: a traveller's own, kept here. #}
+    {% if plans_here %}
+    <button type="button" role="tab" class="yn-tab" data-tab="discovery" data-action="tab">Discovery</button>
+    <button type="button" role="tab" class="yn-tab" data-tab="packing" data-action="tab">Packing</button>
+    {% endif %}
     {# D-298: only where the host sends the costs this person is part of. #}
     {% if costs.hosted %}<button type="button" role="tab" class="yn-tab" data-tab="costs" data-action="tab">Costs</button>{% endif %}
     {# SPEC-14 §6.2: their own journal, kept here, about a trip kept elsewhere. #}
@@ -240,6 +245,19 @@
 {% include "_journal_section.html" %}
 </div>
 {% elif linked %}
+{% if plans_here %}
+{% with read_only = false %}
+<div class="yn-tabpanel" role="tabpanel" data-tab="discovery">
+{% include "_discovery_section.html" %}
+</div>
+
+<div class="yn-tabpanel" role="tabpanel" data-tab="packing">
+<p class="bp-trip-notes">Your own list. It stays on this server, only you see it, and it's deleted if you leave the trip or it stops
+  being shared. It packs for the places you chose, and for the kinds of items on the timeline and their dates.</p>
+{% include "_packing_section.html" %}
+</div>
+{% endwith %}
+{% endif %}
 {% if costs.hosted %}
 <div class="yn-tabpanel" role="tabpanel" data-tab="costs">
 {% include "_costs_section.html" %}

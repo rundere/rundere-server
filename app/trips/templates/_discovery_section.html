@@ -3,7 +3,7 @@
 <div id="discovery-section" class="yn-sec"
      {% if discovery_running %}hx-get="/trips/{{ trip.id }}/discover/status"
      hx-trigger="load delay:1500ms, every 2s" hx-target="#discovery-section"
-     hx-swap="outerHTML"{% endif %}>
+     hx-swap="outerHTML"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
 <span id="sec-discovery" class="yn-anchor"></span>
 <div class="bp-timeline-head">
   <div class="yn-sec-title">
@@ -14,13 +14,13 @@
     {# YONDER-264: choose the places before a run (was "What Run·dere found" in the trip header). #}
     {% if not discovery_ended and not read_only %}
     <button class="btn btn-secondary" hx-get="/trips/{{ trip.id }}/derived-locations"
-            hx-target="#modal-root">Refine places</button>
+            hx-target="#modal-root">{{ 'Choose places' if discovery_needs_places else 'Refine places' }}</button>
     {% endif %}
     {% if discovery_running %}
     <span class="yn-run-live">● Researching…</span>
     {% elif discovery_ended %}
     <span class="yn-run-meta">This trip has ended — Discovery runs are off; findings stay readable.</span>
-    {% elif not read_only %}{# D-198: not on a demo server #}
+    {% elif not read_only and not discovery_needs_places %}{# D-198: not on a demo server #}
     <button class="btn btn-primary" hx-post="/trips/{{ trip.id }}/discover"
             hx-target="#discovery-section" hx-swap="outerHTML"
             hx-disabled-elt="this">{{ 'Re-run discovery' if discovery_has_findings else 'Run discovery' }}</button>
@@ -28,6 +28,10 @@
   </div>
 </div>
 <div class="yn-sec-body">
+{% if discovery_stays %}
+<p class="bp-trip-notes">Your own research. It stays on this server, only you see it, and it's deleted if you leave the trip or it stops
+  being shared.{% if discovery_needs_places and not discovery_ended %} Choose the places you're going to first: the other server's text isn't used to look anything up.{% endif %}</p>
+{% endif %}
 
 {% if discovery_running %}
 <div class="card blueprint yn-run-card">

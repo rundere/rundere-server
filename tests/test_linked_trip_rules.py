@@ -46,6 +46,23 @@ THROUGH_HOST = {
     ("post", _API), ("patch", f"{_API}/{{activity_id}}"),
     ("put", f"{_API}/{{activity_id}}/proposal"), ("delete", f"{_API}/{{activity_id}}/proposal"),
     ("post", f"{_API}/{{activity_id}}/lock"), ("post", f"{_API}/{{activity_id}}/unlock")}
+# D-297: a traveller's own Discover and packing. As a viewer they are refused like the rest.
+_T, _A = "/trips/{trip_id}", "/api/v1/trips/{trip_id}"
+OWN = {
+    *(("post", f"{_T}{x}") for x in (
+        "/derived-locations/toggle", "/derived-locations/mine", "/discover", "/pack",
+        "/pack/templates/add", "/pack/templates/remove", "/pack/bags/add", "/pack/bags/remove",
+        "/pack-item/add")),
+    ("post", f"{_A}/discover"), ("put", f"{_A}/discover/places/{{place_key}}"),
+    ("post", f"{_A}/findings"), ("post", f"{_A}/packing/generate"),
+    ("put", f"{_A}/packing/bags"), ("put", f"{_A}/packing/templates"),
+    ("post", f"{_A}/packing-items")}
+OWN_TOOLS = {"save_research", "save_city_guide", "save_phrases", "save_safety",
+             "generate_packing", "add_packing_item", "set_discovery_place"}
+OWN_ROWS = {"discovery_runs", "discovery_findings", "discovery_items", "discovery_exclusions",
+            "packing_plans", "packing_items",
+            # Picked for a capture in review, which sends nothing (tests/test_linked_filing.py).
+            "travel_items"}
 MAY_POINT_AT_IT = {"journal_entries"}
 
 
@@ -96,11 +113,13 @@ def _takes_changes(s, ana, monkeypatch):
                    local_id=ana.joined["activity_id"]))
 
 
-def _copy(engine, joined):
-    """Every row that is the copy's, or points at it from anywhere."""
+def _copy(engine, joined, *, own=False):
+    """Every row that is the copy's, or points at it from anywhere. `own`: but the person's
+    own Discover and packing."""
     ids = {joined["trip_id"], joined["activity_id"]}
     return {key: json.dumps(row, default=str, sort_keys=True)
             for key, row in _rows(engine).items() if key[0] not in MAY_POINT_AT_IT
+            and not (own and key[0] in OWN_ROWS)
             and key[0] != "linked_trips"         # when it was last asked, and what it said
             and (ids & {str(v) for v in row.values()}
                  or key[0] == "traveler_identities" and row["link_id"])}
@@ -117,7 +136,8 @@ def _names_a_trip(path, op, about):
 
 
 def test_no_route_changes_a_linked_trip(linked):
-    before, bad, asked, sent = _copy(linked.engine, linked.about.joined), [], 0, set()
+    before, bad, asked, sent = _copy(linked.engine, linked.about.joined, own=linked.editable), [], 0, set()
+    planned = set()
     assert before
     # These end her place in the household: after the routes that need it.
     last = re.compile(r"/household/(close|leave|step-down)$|/members/")
@@ -137,13 +157,15 @@ def test_no_route_changes_a_linked_trip(linked):
             with db.SessionLocal() as s:
                 assert scope.is_household_manager(s, s.get(m.User, linked.ana.user.id)), path
         r = _ask(linked.client, linked.ana, method, path, op, linked.about, linked.about.ids)
-        now = _copy(linked.engine, linked.about.joined)
+        now = _copy(linked.engine, linked.about.joined, own=linked.editable)
         if now != before:
             bad.append(f"{method} {path} ({r.status_code}) changed the copy: "
                        f"{sorted(k[0] for k in now.keys() ^ before.keys()) or 'in place'}")
             before = now
         if linked.editable and (method, path) in THROUGH_HOST:
             sent.add((method, path)) if r.status_code != 403 else None
+        elif linked.editable and (method, path) in OWN:
+            planned.add((method, path)) if r.status_code < 500 and r.status_code != 403 else None
         elif "{trip_id}" in path and r.status_code not in (403, 404):
             bad.append(f"{method} {path} answered {r.status_code}: refuse it, or list it in "
                        "ALLOWED with the reason")
@@ -153,18 +175,19 @@ def test_no_route_changes_a_linked_trip(linked):
             bad.append(f"{method} {path}: {r.status_code} {r.text[:200]}")
     assert asked > 100
     assert sent == (THROUGH_HOST if linked.editable else set())
+    assert planned == (OWN if linked.editable else set())
     assert not bad, "\n".join(bad)
 
 
 def test_the_list_of_exceptions_is_current():
     there = {(method, path) for method, path, _ in _operations()}
-    assert not (set(ALLOWED) | THROUGH_HOST) - there
+    assert not (set(ALLOWED) | THROUGH_HOST | OWN) - there
 
 
 @pytest.mark.parametrize("who", ["stranger", "admin", "household manager"])
 def test_nobody_else_finds_it(linked, who):
     me, bad = linked.others[who], []
-    before = _copy(linked.engine, linked.about.joined)
+    before = _copy(linked.engine, linked.about.joined, own=linked.editable)
     hidden = {linked.ana.mark + " joined", linked.ana.mark + " bistro", linked.ana.mark + " host",
               f"{linked.ana.name}-host.example.test"}
     for method, path, op in _operations():
@@ -178,7 +201,7 @@ def test_nobody_else_finds_it(linked, who):
             bad.append(f"{method} {path} answered {r.status_code}")
         if found := [x for x in hidden if x in r.text]:
             bad.append(f"{method} {path} ({r.status_code}) shows {found}")
-    if _copy(linked.engine, linked.about.joined) != before:
+    if _copy(linked.engine, linked.about.joined, own=linked.editable) != before:
         bad.append("the copy changed")
     assert not bad, "\n".join(bad)
 
@@ -212,7 +235,7 @@ def _tools(client, user):
 
 def test_no_agent_tool_changes_one_or_finds_anothers(linked):
     bad, joined = [], linked.about.joined
-    before = _copy(linked.engine, joined)
+    before = _copy(linked.engine, joined, own=linked.editable)
     for who, person in {"ana": linked.ana, **linked.others}.items():
         rpc, tried = _tools(linked.client, person.user), 0
         for tool in rpc("tools/list", {})["tools"]:
@@ -222,7 +245,7 @@ def test_no_agent_tool_changes_one_or_finds_anothers(linked):
             tried += 1
             args = _body(takes, linked.about, name, takes.get("$defs"))
             out = rpc("tools/call", {"name": name, "arguments": args})
-            now = _copy(linked.engine, joined)
+            now = _copy(linked.engine, joined, own=linked.editable)
             if now != before:
                 bad.append(f"{name} as {who} changed the copy")
                 before = now
@@ -230,6 +253,7 @@ def test_no_agent_tool_changes_one_or_finds_anothers(linked):
             if who != "ana" and linked.ana.mark in json.dumps(out):
                 bad.append(f"{name} shows it to the {who}")
             elif (who == "ana" and not reads and name not in ALLOWED_TOOLS
+                  and not (linked.editable and name in OWN_TOOLS)
                   and not out.get("isError")):
                 bad.append(f"{name} said yes: {json.dumps(out)[:200]}")
         assert tried > 15
@@ -413,7 +437,7 @@ def test_the_admin_tables_show_none_of_it(linked):
     server = FastAPI()
     mount_admin(server, linked.engine)
     web = TestClient(server, raise_server_exceptions=False, follow_redirects=False)
-    before, bad = _copy(linked.engine, linked.about.joined), []
+    before, bad = _copy(linked.engine, linked.about.joined, own=linked.editable), []
     joined, mark = linked.about.joined, linked.ana.mark
     with db.SessionLocal() as s:
         link = s.query(m.LinkedTrip.id).filter_by(trip_id=joined["trip_id"]).scalar()
@@ -442,7 +466,7 @@ def test_the_admin_tables_show_none_of_it(linked):
             ask("post", f"/admin/{table}/edit/{pk}", data={"display_name": "H", "kind": "guest"})
             for method in ("delete", "post"):
                 ask(method, f"/admin/{table}/delete?pks={pk}")
-    if _copy(linked.engine, joined) != before:
+    if _copy(linked.engine, joined, own=linked.editable) != before:
         bad.append("the copy changed")
     assert not bad, "\n".join(bad)
 

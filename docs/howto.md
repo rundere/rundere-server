@@ -246,6 +246,14 @@ who invites you, and what they will see of you, before you press **Join**.
 - **If you were invited as a traveller** and the other server is new enough, you can also
   change the timeline, and a **Costs** tab shows the costs you are part of, with that server's
   balances. Costs are added and changed there.
+- **Send a capture there.** In the Inbox, pick the trip for a booking. The page shows which
+  server gets it and exactly what: the booking with its reference and notes, not the email
+  or its price. Nothing is sent until you press **Save & send**, and nothing else sends it:
+  not matching, not **Log approved**, not an assistant. If the other server doesn't answer,
+  the capture stays in your Inbox and you can press it again without making two.
+- **Your own Discovery and packing list** work on such a trip too, and stay on your server.
+  Press **Choose places** first and say where you're going: nothing the other server wrote is
+  looked up. Both are deleted when you leave the trip or it stops being shared.
 - **It updates by itself,** and when you open it. If the other server doesn't answer, you
   keep the last copy and see how old it is.
 - **Leave trip** deletes the copy. If the owner stops sharing, the copy goes too and Trips

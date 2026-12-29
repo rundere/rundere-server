@@ -546,6 +546,8 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
         # can_edit_trip is always false but every tab still shows.
         "read_only": not scope.can_edit_trip(session, user, trip),
         "timeline_read_only": not _edits_timeline(session, trip, user),
+        # Their own Discover and packing, on a trip on another server (D-297).
+        "plans_here": scope.plans_here(session, user, trip),
         "can_make_file": user is not None and my_role == "owner",      # D-276
         "trip": {
             "id": trip.id, "name": trip.name,
@@ -1231,11 +1233,45 @@ def derived_locations(trip_id: str, request: Request,
     pipeline's starting point rather than guessing at it. On-demand modal, read
     from the same discover.places output a run would use, so it doubles as a
     pre-flight check."""
-    trip = scope.trip_or_none(session, request, trip_id)
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
     if trip is None:
         return HTMLResponse("", status_code=404)
     return templates.TemplateResponse(request, "_derived_locations.html",
                                       _derived_locations_ctx(request, session, trip))
+
+
+@router.post("/{trip_id}/derived-locations/mine", response_class=HTMLResponse)
+def choose_places(trip_id: str, request: Request, place: str = Form(""),
+                  suggestion: str = Form(""), remove: str = Form(""), start: str = Form(""),
+                  end: str = Form(""), what: str = Form("add"),
+                  session: Session = Depends(get_session)):
+    """On a trip on another server: where the person is going, and which dates a model may
+    be told (D-297). Theirs to say: an assistant has read the host's words."""
+    from app import linked_places
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
+    if trip is None or not scope.is_linked(trip):
+        return HTMLResponse("", status_code=404)
+    authn.refuse_connected_apps(request)
+    if not authn.by_own_hand(request):
+        raise HTTPException(status_code=403, detail="choose places yourself, on the web")
+    said = None
+    try:
+        if what == "remove":
+            linked_places.remove(session, trip, remove)
+        elif what == "dates":
+            linked_places.set_dates(session, trip, start, end)
+        else:
+            linked_places.add(session, trip, _photon(), typed=place, key=suggestion)
+    except linked_places.NotFound as why:
+        session.rollback()
+        said = str(why)
+    sheet = templates.TemplateResponse(request, "_derived_locations.html", {
+        **_derived_locations_ctx(request, session, trip), "said": said, "typed": place})
+    # The tab behind it offers a run once there is a place.
+    behind = templates.env.get_template("_discovery_section.html").render(
+        request=request, trip={"id": trip.id}, oob=True,
+        **_discovery_context(session, trip.id, _viewer_uid(request)))
+    return HTMLResponse(sheet.body.decode() + behind)
 
 
 def _excluded_keys(session: Session, trip_id: str, uid: str | None) -> set[str]:
@@ -1256,8 +1292,9 @@ def discovery_places(session: Session, trip: Trip, uid: str | None) -> dict:
     from discover.places import derive_locations
     # D-252: Discover researches the plan, not what's only proposed.
     acts = proposals.counting(trip_activities(session, trip.id))
-    result = derive_locations(acts, resolve_airport=_airport_resolver(),
-                              geocoder=geocoder_for(trip))
+    from app import linked_places            # on a linked trip, the person's own (D-297)
+    result = linked_places.derived(session, trip) or derive_locations(
+        acts, resolve_airport=_airport_resolver(), geocoder=geocoder_for(trip))
     profiles = load_homes_for_user(session, uid)
     hc = home_country_set(result.places, profiles, trip.start_date)
     excluded = _excluded_keys(session, trip.id, uid)
@@ -1304,7 +1341,14 @@ def set_place_excluded(session: Session, trip_id: str, uid: str | None, place_ke
 def _derived_locations_ctx(request: Request, session: Session, trip: Trip) -> dict:
     # Discover is per person (4.1): the viewer's homes and exclusions.
     found = discovery_places(session, trip, _viewer_uid(request))
+    chosen = None
+    if scope.is_linked(trip):
+        from app import linked_places
+        start, end = linked_places.dates(session, trip)
+        chosen = {"offered": linked_places.offered(session, trip), "start": start, "end": end,
+                  "trip_start": trip.start_date or "", "trip_end": trip.end_date or ""}
     return {
+        "chosen": chosen,
         "request": request, "trip_id": trip.id, "trip_name": trip.name, **found,
         "has_home": any(p["is_home"] or p["home_country"] for p in found["places"]),
     }
@@ -1317,7 +1361,7 @@ def toggle_excluded_place(trip_id: str, place_key: str = Form(""),
     """Exclude/include a derived place, then re-render the viewer. Excluding also
     drops that place's DRAFT findings for instant feedback; country-scope findings
     reconcile on the next run (the runner prunes stale drafts)."""
-    trip = scope.trip_or_none(session, request, trip_id)
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
     if trip is None or not place_key:
         return HTMLResponse("", status_code=404)
     uid = _viewer_uid(request)
@@ -1599,7 +1643,10 @@ def _discovery_context(session: Session, trip_id: str, uid: str | None) -> dict:
                         DiscoveryFinding.user_id == uid).all())
     from discover import sections as disc_sections
     from discover.runner import trip_has_ended
-    ended = trip_has_ended(session.get(Trip, trip_id))
+    trip = session.get(Trip, trip_id)
+    ended = trip_has_ended(trip)
+    from app import linked_places
+    chosen = linked_places.derived(session, trip)        # None on this server's own trips
     grouped: dict[str, list] = {}
     for f in findings:
         grouped.setdefault(f.topic, []).append(f)
@@ -1644,6 +1691,10 @@ def _discovery_context(session: Session, trip_id: str, uid: str | None) -> dict:
             "discovery_last": _run_view(last) if last else None,
             "discovery_running": running,
             "discovery_run": run_progress,
+            # On a trip on another server (D-297): nothing goes from here onto its
+            # timeline, and the person says first where they are going.
+            "discovery_stays": chosen is not None,
+            "discovery_needs_places": chosen is not None and not chosen.places,
             "hide_reasons": _hide_reasons()}
 
 
@@ -1703,7 +1754,7 @@ def run_discovery_route(trip_id: str, request: Request,
     base currency, homes and excluded places, and its findings are theirs; the
     profile carries the constraints of everyone who said yes, combined (D-251,
     D-289)."""
-    trip = scope.trip_or_none(session, request, trip_id)
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
     if trip is None:
         return HTMLResponse("", status_code=404)
     start_discovery(session, trip, scope.user_of(request))   # ended: the section says why
@@ -1758,7 +1809,7 @@ def discovery_status_route(trip_id: str, request: Request,
     run (restart → failed). When the run is no longer `running`, the returned
     section carries no poll trigger, so the panel stops on its own."""
     from app.trips import discovery_jobs as dj
-    trip = scope.trip_or_none(session, request, trip_id)
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
     if trip is None:
         return HTMLResponse("", status_code=404)
     dj.running_run(session, trip_id, _viewer_uid(request))   # settle orphans
@@ -1772,7 +1823,7 @@ def _finding_or_404(session: Session, request: Request, trip_id: str,
     f = session.get(DiscoveryFinding, fid)
     if f is None or f.trip_id != trip_id or f.user_id != _viewer_uid(request):
         return None
-    if scope.trip_or_none(session, request, trip_id) is None:
+    if scope.trip_or_none(session, request, trip_id, own=True) is None:
         return None
     return f
 
@@ -1785,7 +1836,7 @@ def _item_or_none(session: Session, request: Request, trip_id: str, item_id: str
     i = session.get(DiscoveryItem, item_id)
     if i is None or i.trip_id != trip_id or i.user_id != _viewer_uid(request):
         return None
-    if scope.trip_or_none(session, request, trip_id) is None:
+    if scope.trip_or_none(session, request, trip_id, own=True) is None:
         return None
     return i
 
@@ -1797,7 +1848,8 @@ def item_to_timeline_form(trip_id: str, item_id: str, request: Request,
     food, Event on its date, Tour / activity otherwise. The person sets the time."""
     from discover import items as disc_items
     i = _item_or_none(session, request, trip_id, item_id)
-    if i is None:
+    # Not from here onto another server's trip (SPEC-14 §6.2): Discover stays here.
+    if i is None or scope.is_linked(session.get(Trip, trip_id)):
         return HTMLResponse("", status_code=404)
     atype, values = disc_items.activity_for(i)
     ctx = _activity_modal_ctx(request, trip_id, mode="create",
@@ -1822,7 +1874,7 @@ def item_hide(trip_id: str, item_id: str, request: Request, hidden: str = Form("
     else:
         disc_items.unhide(i)
     session.commit()
-    return _discovery_section(request, session, scope.trip_or_none(session, request, trip_id))
+    return _discovery_section(request, session, scope.trip_or_none(session, request, trip_id, own=True))
 
 
 @router.post("/{trip_id}/finding/{fid}/rerun", response_class=HTMLResponse)
@@ -2369,7 +2421,7 @@ def generate_packing_plan_route(trip_id: str, request: Request,
     your ticked-off / removed items."""
     from app.resolving import load_homes_for_user
     from planning.runner import generate_plan
-    trip = scope.trip_or_none(session, request, trip_id)
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
     if trip is None:
         return HTMLResponse("", status_code=404)
     from planning.runner import PackingProfileRequired
@@ -2423,7 +2475,7 @@ def add_pack_template_route(trip_id: str, request: Request, template_id: str = F
     """Apply one of the person's templates to this trip's list and re-generate
     with their explicit set (SPEC-5 §6.7.3; what the trip suggests is the
     starting point). Only their own templates (§6.6)."""
-    trip = scope.trip_or_none(session, request, trip_id)
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
     if trip is None:
         return HTMLResponse("", status_code=404)
     uid = _pack_identity(request)[0]
@@ -2440,7 +2492,7 @@ def remove_pack_template_route(trip_id: str, request: Request, template_id: str 
                                session: Session = Depends(get_session)):
     """Take a template off this trip's list and re-generate. Taking the last one
     off goes back to what the trip suggests on the next generate."""
-    trip = scope.trip_or_none(session, request, trip_id)
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
     if trip is None:
         return HTMLResponse("", status_code=404)
     ids = [i for i in _current_archetype_ids(session, trip_id, _pack_identity(request)[0])
@@ -2495,7 +2547,7 @@ def add_pack_bag_route(trip_id: str, request: Request, bag_id: str = Form(""),
                        session: Session = Depends(get_session)):
     """Pick one of the person's bags for this trip (D-232). `bag_id` may be
     several, comma-separated: "Use it" on a suggested pair."""
-    trip = scope.trip_or_none(session, request, trip_id)
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
     if trip is None:
         return HTMLResponse("", status_code=404)
     ids = _current_bag_ids(session, trip_id, _pack_identity(request)[0])
@@ -2506,7 +2558,7 @@ def add_pack_bag_route(trip_id: str, request: Request, bag_id: str = Form(""),
 @router.post("/{trip_id}/pack/bags/remove", response_class=HTMLResponse)
 def remove_pack_bag_route(trip_id: str, request: Request, bag_id: str = Form(""),
                           session: Session = Depends(get_session)):
-    trip = scope.trip_or_none(session, request, trip_id)
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
     if trip is None:
         return HTMLResponse("", status_code=404)
     ids = [i for i in _current_bag_ids(session, trip_id, _pack_identity(request)[0])
@@ -2563,7 +2615,8 @@ def packing_item_qty(trip_id: str, item_id: str, request: Request,
     row `edited` so a later re-generate never overwrites it back."""
     i = session.get(PackingItem, item_id)
     uid = _pack_identity(request)[0]
-    if i is None or i.trip_id != trip_id or i.user_id != uid:
+    if (i is None or i.trip_id != trip_id or i.user_id != uid
+            or scope.trip_or_none(session, request, trip_id, own=True) is None):
         return HTMLResponse("", status_code=404)
     i.quantity = max(1, min(99, quantity))
     i.edited = True
@@ -2580,7 +2633,8 @@ def packing_item_bag(trip_id: str, item_id: str, request: Request,
     catalog's default load-out."""
     i = session.get(PackingItem, item_id)
     uid = _pack_identity(request)[0]
-    if i is None or i.trip_id != trip_id or i.user_id != uid:
+    if (i is None or i.trip_id != trip_id or i.user_id != uid
+            or scope.trip_or_none(session, request, trip_id, own=True) is None):
         return HTMLResponse("", status_code=404)
     if bag not in _bag_valid_values(session, scope.user_of(request)):
         return HTMLResponse("", status_code=400)
@@ -2598,7 +2652,8 @@ def packing_item_label(trip_id: str, item_id: str, request: Request,
     the master packing catalog."""
     i = session.get(PackingItem, item_id)
     uid = _pack_identity(request)[0]
-    if i is None or i.trip_id != trip_id or i.user_id != uid:
+    if (i is None or i.trip_id != trip_id or i.user_id != uid
+            or scope.trip_or_none(session, request, trip_id, own=True) is None):
         return HTMLResponse("", status_code=404)
     label = label.strip()[:128]
     if not label:
@@ -2635,7 +2690,8 @@ def packing_item_action(trip_id: str, item_id: str, action: str, request: Reques
     (bring back an omitted item, which crosses sections) re-renders the section."""
     i = session.get(PackingItem, item_id)
     uid = _pack_identity(request)[0]
-    if i is None or i.trip_id != trip_id or i.user_id != uid:
+    if (i is None or i.trip_id != trip_id or i.user_id != uid
+            or scope.trip_or_none(session, request, trip_id, own=True) is None):
         return HTMLResponse("", status_code=404)
     if action == "pack":
         i.status = "packed"
@@ -2653,7 +2709,7 @@ def packing_item_action(trip_id: str, item_id: str, action: str, request: Reques
     session.commit()
 
     if action in ("keep", "restore", "own"):
-        trip = scope.trip_or_none(session, request, trip_id)
+        trip = scope.trip_or_none(session, request, trip_id, own=True)
         return templates.TemplateResponse(request, "_packing_section.html",
                                           {"request": request, "trip": trip,
                                            **_packing_context(session, trip_id,
@@ -2675,7 +2731,7 @@ def packing_item_add(trip_id: str, request: Request, category: str = Form(...),
     """Add a custom line to a category — the other half of a line-item edit
     ("remove the jeans, add a pair of slacks instead") that doesn't fit into
     editing an existing row. Never touched by a re-generate (`edited=True`)."""
-    trip = scope.trip_or_none(session, request, trip_id)
+    trip = scope.trip_or_none(session, request, trip_id, own=True)
     if trip is None:
         return HTMLResponse("", status_code=404)
     label = label.strip()[:128]

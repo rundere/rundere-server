@@ -845,6 +845,8 @@ class LinkedTrip(Base):
     you: Mapped[str | None] = mapped_column(String(32))
     # Up to 1 MB, so read only by the Costs of its own trip (linked_trips.costs).
     costs: Mapped[dict | None] = mapped_column(JsonCol, deferred=True)
+    # Where the person says they are going, for their own Discover and packing (D-297).
+    places: Mapped[dict | None] = mapped_column(JsonCol)
     name: Mapped[str | None] = mapped_column(String(200))            # the trip's, for a notice
     credential_ct: Mapped[str | None] = mapped_column(Text)
     invite_hash: Mapped[str | None] = mapped_column(String(64))

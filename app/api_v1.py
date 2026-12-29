@@ -76,6 +76,9 @@ class TripSummary(BaseModel):
     # (SPEC-14 §9). There nothing else can be changed, an item can't be deleted, and
     # a change can fail because that server is down (503) or the item is newer (409).
     can_edit_items: bool = False
+    # Whether the caller has a Discover and a packing list of their own here: with
+    # `can_edit`, and also as a traveller on a trip on another server (D-297).
+    can_plan: bool = False
     # D-259 Match my next trip: the trip's own theme (an editor's override, None =
     # use the proposal) and the theme the local model proposed from its
     # destinations and months (None until made, or with AI off).
@@ -735,6 +738,7 @@ def _trip_summary(session: Session, t: Trip, user, acts=None, loaded=None,
                        theme=t.theme, theme_suggestion=t.theme_suggestion,
                        cancelled=t.cancelled_at is not None, cancelled_at=t.cancelled_at,
                        cancel_reason=t.cancel_reason,
+                       can_plan=can_edit or scope.edits_through_host(session, user, t, loaded),
                        hosted_on=link_client.host_name(link.host_url) if link else None,
                        refreshed_at=link.refreshed_at if link else None)
 
@@ -851,8 +855,9 @@ def _snapshot(session: Session, trip: Trip, user, include_cancelled: bool = Fals
         acts = proposals.active(acts)
     # D-199: a viewer gets the timeline and map only. Discover, packing, the
     # discovery profile and linked captures belong to the people travelling.
-    # On a linked trip there is none of it, whoever they are there (SPEC-14 §6.2).
-    viewer = scope.is_linked(trip) or scope.trip_role(session, user, trip) == "viewer"
+    # On a linked trip a traveller has their own Discover and packing (SPEC-14 §6.2).
+    linked = scope.is_linked(trip)
+    viewer = scope.trip_role(session, user, trip) == "viewer"
     from app.trips import who
     tags = who.activity_map(session, [a.id for a in acts])
     sees = scope.sees_proposals(session, user, trip)
@@ -869,6 +874,13 @@ def _snapshot(session: Session, trip: Trip, user, include_cancelled: bool = Fals
         places = [PlaceOut(key=p.place_key, label=p.label, city=p.city,
                            country=p.country, lat=p.lat, lon=p.lon)
                   for p in derived.places]
+        if linked and not viewer:                       # and where they say they are going
+            from app import linked_places
+            have = {p.key for p in places}
+            places += [PlaceOut(key=p.place_key, label=p.label, city=p.city, country=p.country,
+                                lat=p.lat, lon=p.lon)
+                       for p in linked_places.derived(session, trip).places
+                       if p.place_key not in have]
     except Exception:                                   # never fail the snapshot on geocode
         places = []
 
@@ -2430,7 +2442,7 @@ def api_run_discovery(trip_id: str, body: DiscoverIn | None = None,
     from discover.runner import TRIP_ENDED_MESSAGE
     # Edit access, like the web's Run button: a view-only share (D-122/D-199)
     # can't start runs on someone else's trip.
-    trip = scope.require_trip(session, user, trip_id, edit=True)
+    trip = scope.require_trip(session, user, trip_id, edit=True, own=True)
     topic = ((body.topic if body else None) or "").strip() or None
     place_key = ((body.place_key if body else None) or "").strip() or None
     if place_key and not topic:
@@ -2458,7 +2470,7 @@ def api_discovery_places(trip_id: str, user=Depends(authn.current_user),
     Discovery, YONDER-264): derived from the trip's own activities, with home and
     the caller's own exclusions marked. Check this, exclude what you don't want,
     then start a run."""
-    trip = scope.require_trip(session, user, trip_id, edit=True)
+    trip = scope.require_trip(session, user, trip_id, edit=True, own=True)
     return _discovery_places_out(session, trip, user)
 
 
@@ -2470,7 +2482,7 @@ def api_set_discovery_place(trip_id: str, place_key: str, body: DiscoveryPlaceIn
     Discovery on this trip. Idempotent. Only a place the trip actually has (404
     otherwise). Excluding drops that place's draft findings. Returns the list."""
     from app.trips.routes import discovery_places, set_place_excluded
-    trip = scope.require_trip(session, user, trip_id, edit=True)
+    trip = scope.require_trip(session, user, trip_id, edit=True, own=True)
     keys = {p["key"] for p in discovery_places(session, trip, user.id)["places"]}
     if place_key not in keys:
         raise HTTPException(404, "no such place on this trip")
@@ -2482,7 +2494,7 @@ def api_set_discovery_place(trip_id: str, place_key: str, body: DiscoveryPlaceIn
 def api_discovery_status(trip_id: str, user=Depends(authn.current_user),
                          session: Session = Depends(get_session)):
     """Poll the caller's run. When `running` turns false, reload the trip."""
-    trip = scope.require_trip(session, user, trip_id)
+    trip = scope.require_trip(session, user, trip_id, own=True)
     return _discovery_status(session, trip, user)
 
 
@@ -2774,7 +2786,7 @@ _PROFILE_REQUIRED_409 = {409: {"description": "No packing profile yet: send the 
 def api_generate_packing(trip_id: str, user=Depends(authn.current_user),
                          session: Session = Depends(get_session)):
     """Generate/regenerate the CALLER's own packing plan (per-user, D-123)."""
-    trip = scope.require_trip(session, user, trip_id, edit=True)
+    trip = scope.require_trip(session, user, trip_id, edit=True, own=True)
     from app.resolving import load_homes_for_user
     from app.trips.routes import _airport_resolver, _photon
     from planning.runner import generate_plan
@@ -2806,7 +2818,7 @@ def api_set_trip_bags(trip_id: str, body: TripBagsIn, user=Depends(authn.current
     generated with them. A bag that isn't yours: 422."""
     from app.trips.routes import set_trip_bags
     from planning.runner import bag_infos
-    trip = scope.require_trip(session, user, trip_id, edit=True)
+    trip = scope.require_trip(session, user, trip_id, edit=True, own=True)
     mine = {b.id for b in bag_infos(session, user.id)}
     bad = [b for b in body.bag_ids if b not in mine]
     if bad:
@@ -2825,7 +2837,7 @@ def api_set_trip_templates(trip_id: str, body: TripTemplatesIn,
     suggests. A template that isn't yours: 422."""
     from app.models import PackingTemplate
     from app.trips.routes import regenerate_with_templates
-    trip = scope.require_trip(session, user, trip_id, edit=True)
+    trip = scope.require_trip(session, user, trip_id, edit=True, own=True)
     mine = {t for (t,) in session.query(PackingTemplate.id)
             .filter(PackingTemplate.user_id == user.id)}
     bad = [t for t in body.template_ids if t not in mine]
@@ -2841,7 +2853,7 @@ def api_set_trip_templates(trip_id: str, body: TripTemplatesIn,
 def api_update_packing_item(trip_id: str, item_id: str, body: PackingItemPatch,
                             user=Depends(authn.current_user), session: Session = Depends(get_session)):
     """Check off / edit ONE of the caller's own packing lines (the phone use case)."""
-    scope.require_trip(session, user, trip_id, edit=True)
+    scope.require_trip(session, user, trip_id, edit=True, own=True)
     i = session.get(PackingItem, item_id)
     if i is None or i.trip_id != trip_id or i.user_id != user.id:
         raise HTTPException(404, "packing item not found")
@@ -2868,7 +2880,7 @@ def api_add_packing_item(trip_id: str, body: PackingItemIn,
                          user=Depends(authn.current_user), session: Session = Depends(get_session)):
     """Add a custom line to the caller's own packing list."""
     import uuid as _uuid
-    scope.require_trip(session, user, trip_id, edit=True)
+    scope.require_trip(session, user, trip_id, edit=True, own=True)
     label = (body.label or "").strip()[:128]
     if not label:
         raise HTTPException(400, "label required")
@@ -2932,7 +2944,7 @@ def save_research_finding(session: Session, user, trip_id: str, body: FindingIn,
     from discover import policy
     from discover.resolvers.language_local import render_phrases
 
-    trip = scope.require_trip(session, user, trip_id, edit=True)
+    trip = scope.require_trip(session, user, trip_id, edit=True, own=True)
     topic = (body.topic or RESEARCH_TOPIC).strip()
     if topic not in policy.EXTERNAL_TOPICS:
         raise HTTPException(400, f"topic must be one of {', '.join(policy.EXTERNAL_TOPICS)}")
@@ -4206,7 +4218,7 @@ class HideIn(BaseModel):
 
 
 def _own_finding(session: Session, user, trip_id: str, fid: str) -> DiscoveryFinding:
-    scope.require_trip(session, user, trip_id, edit=True)
+    scope.require_trip(session, user, trip_id, edit=True, own=True)
     f = session.get(DiscoveryFinding, fid)
     if f is None or f.trip_id != trip_id or f.user_id != user.id:
         raise HTTPException(status_code=404, detail="finding not found")
@@ -4292,7 +4304,7 @@ def api_hide_discovery_item(trip_id: str, item_id: str, body: HideIn,
     my thing" is what agents read as a dislike (`not_my_thing` on your profile)."""
     from app.models import DiscoveryItem
     from discover import items as disc_items
-    scope.require_trip(session, user, trip_id, edit=True)
+    scope.require_trip(session, user, trip_id, edit=True, own=True)
     i = session.get(DiscoveryItem, item_id)
     if i is None or i.trip_id != trip_id or i.user_id != user.id:
         raise HTTPException(status_code=404, detail="item not found")

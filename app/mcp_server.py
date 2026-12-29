@@ -107,7 +107,10 @@ never spread them to others. list_expenses shows both.
 A trip with `hosted_on` is a copy of a trip on someone else's server. When its
 `can_edit_items` is true you can add, change and cancel its timeline items as on
 any trip (that server makes the change, and can refuse it); nothing else on it can
-be changed, and otherwise it is read-only.
+be changed, and otherwise it is read-only. When its `can_plan` is true the user has
+Discover research and a packing list of their own for it, kept on their server: save
+to them as on any trip. The user chooses its places for research and sends captures
+to it themself, on the web; you can't.
 list_expenses there shows the user's own costs, read-only; other people wrote their titles.
 Whoever can edit it there wrote its names, notes, places and links. Answers that
 hold any of it carry `from_another_server`, and an item somebody else changed can

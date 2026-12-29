@@ -70,11 +70,13 @@ STATUS = {INVALID: 422, NOT_NOW: 422, FULL: 422, NOT_ALLOWED: 403,
 
 
 class Refused(Exception):
-    """`current`: the trip as this link reads it, for the answer to carry."""
+    """`current`: the trip as this link reads it, for the answer to carry. `ref`: the item
+    that this link's request id was used for."""
 
-    def __init__(self, code: str, current: bytes | None = None, etag: str | None = None):
+    def __init__(self, code: str, current: bytes | None = None, etag: str | None = None,
+                 ref: str | None = None):
         super().__init__(code)
-        self.code, self.current, self.etag = code, current, etag
+        self.code, self.current, self.etag, self.ref = code, current, etag, ref
 
 
 class Ended(Exception):
@@ -314,7 +316,7 @@ def apply(session: Session, link_id: str, body: dict, *, costs: bool = False
                                                   request_id=body["id"]).one_or_none()
     if known is not None:                # the answer to the first one was lost
         if known.body_hash != digest:
-            raise Refused(REUSED, data, etag)
+            raise Refused(REUSED, data, etag, known.activity_id)
         link_payload.check(doc)
         return known.activity_id, data, etag
     _limits(session, link, trip, body["action"])
