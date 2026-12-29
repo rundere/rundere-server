@@ -44,8 +44,8 @@
       {% if not items %}<p class="why">Nobody else, and no tokens or connected apps.</p>{% endif %}
       {% if home %}
       <h3 style="margin-top:20px">Who is in your household</h3>
-      <p class="why">{{ home.name }}{% if home.people %}: {{ home.people | join(", ") }}{% endif %}. Being in
-        it opens none of your trips. <a href="/settings/household">Household</a></p>
+      <p class="why">{{ home.name }}{% if home.people %}: {{ home.people | join(", ") }}{% endif %}. {% if items | selectattr("kind", "equalto", "managed") | list %}Only
+        its managers, listed above, can view your trips by being in it.{% else %}Being in it opens none of your trips.{% endif %} <a href="/settings/household">Household</a></p>
       {% endif %}
       {% if due and can_finish %}
       <p class="why" style="margin-top:20px">Everything still listed stays, except the tokens you ticked.

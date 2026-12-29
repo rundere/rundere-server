@@ -4,14 +4,6 @@
   them sign in, turn the account off, and view the trips it owns. They can't see its Inbox, documents,
   journal, packing, preferences or costs. The person sees who manages the account and what was done.</p>
 
-{% if sign_in_link %}
-<div class="saved-note" style="margin:12px 0" id="sign-in-link">Sign-in link for <strong>{{ link_for }}</strong>. Copy it
-  now: it won't be shown again. It works once, for {{ link_hours }} hours.<br>
-  <code style="user-select:all;overflow-wrap:anywhere;word-break:break-all">{{ sign_in_link }}</code><br>
-  Give it to them yourself. Whoever opens it chooses the password and signs in as {{ link_for }}, so don't
-  open it for them. They see in their account that you made it.</div>
-{% endif %}
-
 {% if accounts %}
 <ul aria-label="Managed accounts" style="list-style:none;margin:12px 0 0;padding:0">
   {% for a in accounts %}
@@ -32,7 +24,7 @@
       <button class="act tiny" type="submit" aria-label="Cancel the deletion of {{ a.username }}">Cancel deletion</button></form>
     {% else %}<p class="why">They, or an admin, asked for that, so a manager can't cancel it.</p>{% endif %}
     {% else %}
-    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px">
       <a class="act tiny" href="/trips?managed=true">Their trips</a>
       {% if not a.no_link and not links_closed %}
       <form method="post" action="{{ at }}/link" style="margin:0"

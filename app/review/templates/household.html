@@ -9,6 +9,14 @@
 
   {% if msg %}<div class="saved-note" role="status">{{ msg }}</div>{% endif %}
   {% if err %}<div class="violations" role="alert">{{ err }}</div>{% endif %}
+  {# SPEC-16 §4.1: first on the page, as this is the only time it is shown. #}
+  {% if sign_in_link %}
+  <div class="saved-note" role="status" id="sign-in-link">Sign-in link for <strong>{{ link_for }}</strong>. Copy it
+    now: it won't be shown again. It works once, for {{ link_hours }} hours.<br>
+    <code style="user-select:all;overflow-wrap:anywhere;word-break:break-all">{{ sign_in_link }}</code><br>
+    Give it to them yourself. Whoever opens it chooses the password and signs in as {{ link_for }}, so don't
+    open it for them. They see in their account that you made it.</div>
+  {% endif %}
 
   <div style="padding:16px;max-width:640px">
   {% if home and household_invites %}
@@ -37,7 +45,8 @@
   {% else %}
     <h3 style="overflow-wrap:anywhere">{{ home.name }}</h3>
     <p class="why">Members see each other's name and username. Nobody sees your trips, inbox,
-      journal, documents or packing by being in the household, and managers don't either.
+      journal, documents or packing by being in the household, and managers don't either, except for
+      the trips of a managed account.
       Any member can add another to a trip. Food, budget and mobility preferences, allergies
       included, count in that trip's plans only if the person added says yes.</p>
 
