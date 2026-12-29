@@ -7,14 +7,14 @@ Safe to run again, and on a fresh database (the baseline is built from the
 current models, which already have this).
 
 Revision ID: 0077
-Revises: 0073
+Revises: 0069
 """
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision = "0077"
-down_revision = "0073"
+down_revision = "0069"
 branch_labels = None
 depends_on = None
 
