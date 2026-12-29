@@ -27,6 +27,7 @@ log = logging.getLogger("rundere.links")
 
 MAX_LISTED = 1000
 MAX_SHARES = 5000                        # people named on them, all together
+MAX_ON_ONE = 200                         # of them on one cost
 MAX_LINES = 400                          # balances, and suggested payments
 MAX_BYTES = 1024 * 1024
 _NUMBER = re.compile(r"(0|[1-9][0-9]{0,21})(\.[0-9]{1,10})?")
@@ -43,6 +44,9 @@ def size(block: dict) -> int:
 
 def _one(e, shares, currency: str | None, refs: dict[int, str]) -> dict | None:
     """A cost as it is sent, or None when it doesn't fit the schema."""
+    if (e.kind not in (costs.EXPENSE, costs.SETTLEMENT) or e.split not in (costs.EQUAL, costs.EXACT)
+            or len(shares) > MAX_ON_ONE or not e.currency):
+        return None
     converted, on = costs.converted(e, currency), day(e.spent_on)
     numbers = [e.amount, *(s.amount for s in shares),
                *([e.rate, converted] if e.rate is not None else [])]
@@ -72,7 +76,7 @@ def _block(session: Session, link, trip, refs: dict[int, str], room: int) -> dic
     # As that person, and nobody's account: what they entered for others isn't theirs here.
     them = SimpleNamespace(id=None, traveler_id=link.traveler_id)
     rows, shares = costs.visible_expenses(session, trip, them)
-    said = costs.summarize(session, trip, them)
+    said = costs.summarize(session, trip, them, (rows, shares))
     # Without a cost of theirs, not the currency either: the first cost anyone enters sets
     # it, so it would tell them that there is one.
     out = {"currency": said.currency if rows else None, "total": _money(said.total),

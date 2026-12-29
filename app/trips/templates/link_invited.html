@@ -5,6 +5,27 @@
 <a class="bp-back" href="/trips/{{ trip.id }}#sharing">← Back to the trip</a>
 {% if error %}
 <div class="bp-error" role="alert">{{ error }}</div>
+{% elif was_here %}
+{# D-298: whoever joins reads that person's costs, so it isn't guessed from a name. #}
+<section class="card blueprint bp-trip-header">
+  <h1 class="bp-h1">Is this the same {{ was_here }}?</h1>
+  <p class="bp-trip-notes">{{ was_here }} was on this trip before. They are still on some of its costs, or changed something on
+    it. Whoever you invite as them reads those costs and is named for those changes. Nobody has been invited yet.</p>
+  <form method="post" action="/trips/{{ trip.id }}/links">
+    <input type="hidden" name="role" value="traveller">
+    <input type="hidden" name="name" value="{{ was_here }}">
+    <input type="hidden" name="email" value="{{ email }}">
+    <input type="hidden" name="same_person" value="true">
+    <button class="btn btn-primary" type="submit">Yes, the same person</button>
+  </form>
+  <form method="post" action="/trips/{{ trip.id }}/links" style="margin-top:16px">
+    <input type="hidden" name="role" value="traveller">
+    <input type="hidden" name="email" value="{{ email }}">
+    <div class="field"><label for="link-other">No, someone else. A name that tells them apart:</label>
+      <input class="input" id="link-other" name="name" maxlength="128" required autocomplete="off"></div>
+    <button class="btn" type="submit">Invite someone else</button>
+  </form>
+</section>
 {% else %}
 <section class="card blueprint bp-trip-header">
   <h1 class="bp-h1">Send this link to {{ link.name }}</h1>

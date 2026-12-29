@@ -372,12 +372,15 @@ def last(session: Session, trip) -> dict[str, dict]:
 _BY = (TripActivity.proposed_by, TripActivity.cancelled_by)
 
 
-def credited(session: Session, traveler_id: int) -> bool:
+def credited(session: Session, traveler_id: int, trip_id: str | None = None) -> bool:
     """Is this person named as who changed something here? Then they can't be deleted: the
-    next traveller could get their id on SQLite, and be credited with it."""
+    next traveller could get their id on SQLite, and be credited with it. `trip_id`: only there."""
+    def on(model):
+        return () if trip_id is None else (model.trip_id == trip_id,)
     return bool(session.query(TripLinkEdit.id).filter(
-        TripLinkEdit.traveler_id == traveler_id).first() or session.query(TripActivity.id).filter(
-        or_(*(column == who.author(traveler_id) for column in _BY))).first())
+        TripLinkEdit.traveler_id == traveler_id, *on(TripLinkEdit)).first()
+        or session.query(TripActivity.id).filter(
+        or_(*(column == who.author(traveler_id) for column in _BY)), *on(TripActivity)).first())
 
 
 def uncredit(session: Session, traveler_id: int) -> None:

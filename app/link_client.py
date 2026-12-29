@@ -525,6 +525,11 @@ def _costs(sent, people: set[str]) -> dict | None:
                           for t in _list(sent.get("transfers"), link_costs.MAX_LINES)]}
     except HostError:
         return None
+    # Someone twice in one list would be two rows with one id in the apps.
+    for people_in in (out["balances"], *(c["shares"] for c in out["list"])):
+        named = [row["person"] for row in people_in if row["person"]]
+        if len(set(named)) < len(named):
+            return None
     if (sum(map(len, shares)) > link_costs.MAX_SHARES or not link_payload.costs_fit(out)
             or len({c["ref"] for c in out["list"]}) < len(listed)
             or out["currency"] is None and (listed or out["unlisted"])):     # totals in what?

@@ -162,15 +162,20 @@ port. The host must be reachable from it.
     trip, and a place is where somebody was. Never the plan, a file or who entered a cost.
   - **People are named only while they are on the trip.** Someone who has left it but is on a
     cost is "someone no longer on the trip", also where a local traveller still sees the name.
+  - **Nobody gets another person's costs by having their name.** When the owner types the name
+    of someone who left the trip but is on a cost or a change of it, nobody is invited until the
+    owner says that it is the same person. For someone else they give a name that tells the two
+    apart, because names are unique among a person's own people (D-265). The API answers `422`
+    until `same_person` is sent.
   - **The totals, balances and suggested payments are the host's numbers.** The guest's server
     adds nothing up and keeps no cost rows: the block stays one document on the link, so it is
     in no total, archive or export there.
   - **Nothing says that there are other costs.** Without a cost of their own they aren't sent
     the trip's currency either, because the first cost anyone enters sets it.
   - **Costs never stop the trip.** They take the room it leaves (§4), and the newest are listed.
-    The rest are counted, and are in the totals. If a stored amount can't be added up, no costs
-    are sent. On the guest's server, costs that don't fit the
-    schema are left out as a whole, and the trip is read without them.
+    The rest are counted, and are in the totals. If a stored amount can't be added up, or the
+    whole doesn't fit the schema, no costs are sent. On the guest's server, costs that don't fit the
+    schema, or name a person twice in one list, are left out as a whole, and the trip is read without them.
 
 ## 3. Invitations
 

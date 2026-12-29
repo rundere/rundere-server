@@ -4,6 +4,7 @@ the other's code. That nobody else sees them and nothing changes them is in the 
 tests/test_linked_trip_rules.py. All data is invented."""
 import copy
 import json
+import random
 from types import SimpleNamespace
 
 import pytest
@@ -16,9 +17,10 @@ from test_linked_trip_rules import _tools
 from test_linked_trips import REF, _join, _link, _refresh, me      # noqa: F401
 from test_trip_links import API, NEVER, client, w      # noqa: F401
 
-from app import link_client, link_costs, link_edits, link_payload, models as m
+from app import expenses, link_client, link_costs, link_edits, link_payload, models as m
 from app.db import SessionLocal, engine
 from app.main import app
+from app.trips import who
 
 READS = {"Rundere-Accepts": "editing,costs"}
 
@@ -179,6 +181,91 @@ def test_a_number_nobody_can_add_up_leaves_the_costs_out(w, mum, caplog, bad):  
     assert mum.send("change", ref, item={"cancelled": True}).status_code == 200
 
 
+def test_odd_rows_are_counted_or_leave_the_costs_out(w, mum):   # noqa: F811
+    """Rows no form makes. Whatever they do to the costs, the trip and changes to it go on."""
+    ref = mum.add().json()["ref"]
+    _spend(w, "Dinner", "90", "ana", "ana", "mum")
+    crowd, gift, thirds, coin = (_spend(w, t, "10", "ana", "ana", "mum") for t in (
+        "Crowd", "Gift", "Thirds", "Coin"))
+    with SessionLocal() as s:
+        s.add_all([m.TripExpenseShare(expense_id=crowd["id"], traveler_id=900_000 + i, amount="1")
+                   for i in range(201)])
+        s.commit()
+    w.change(m.TripExpense, gift["id"], kind="gift")
+    w.change(m.TripExpense, thirds["id"], split="thirds")
+    w.change(m.TripExpense, coin["id"], currency="?")
+
+    def goes_on():
+        doc = mum.doc()
+        r = mum.send("change", ref, item={"cancelled": not mum.item(ref)["cancelled"]})
+        assert r.status_code == 200, r.text
+        assert r.json()["trip"].get("costs") == doc.get("costs")
+        return doc.get("costs")
+    costs = goes_on()
+    assert [c["title"] for c in costs["list"]] == ["Dinner"] and costs["unlisted"] == 4
+    huge = _spend(w, "Huge", "10", "ana", "ana", "mum")
+    w.change(m.TripExpense, huge["id"], amount="9" * 25, rate="1")
+    assert goes_on() is None
+
+
+def test_a_new_person_of_the_same_name_is_not_the_old_one(w, mum, monkeypatch):   # noqa: F811
+    name = f"Mum {w.tag}"
+    _spend(w, "Dinner", "90", "ana", "ana", "mum")
+    with SessionLocal() as s:
+        who.remove_from_roster(s, w.trip, w.people["mum"])
+        s.commit()
+
+    def invite(name, **more):
+        return client.post(f"/trips/{w.trip}/links", headers=w.heads["ana"],
+                           data={"role": "traveller", "name": name, **more})
+
+    def on_trip():
+        with SessionLocal() as s:
+            return w.people["mum"] in who.roster_ids(s, w.trip)
+    r = invite(name)
+    assert r.status_code == 400 and f"Is this the same {name}?" in r.text and not on_trip()
+    api = w.invite(role="traveller", name=name)
+    assert api.status_code == 422 and "before" in api.json()["detail"] and not on_trip()
+    assert invite(f"{name} Junior").status_code == 200 and not on_trip()
+    assert invite(name, same_person="true").status_code == 200 and on_trip()
+    # Who left nothing behind is only a name.
+    with SessionLocal() as s:
+        kid = s.query(m.TravelerIdentity).filter_by(display_name=f"{name} Junior").one().id
+        who.remove_from_roster(s, w.trip, kid)
+        s.commit()
+    assert invite(f"{name} Junior").status_code == 200
+
+
+def test_the_database_picks_the_costs_can_see_would(w):   # noqa: F811
+    """D-183, on rows at random: `visible_expenses` against the rule itself, for everybody."""
+    rnd, people = random.Random(298), list(w.people.values()) + [900_001]
+    owners = [None, *w.ids.values()]
+    with SessionLocal() as s:
+        for n in range(150):
+            e = m.TripExpense(trip_id=rnd.choice([w.trip, w.trip, w.other]), amount="10",
+                              currency="EUR", rate="1", payer_id=rnd.choice(people),
+                              owner_id=rnd.choice(owners), title=str(n),
+                              spent_on=f"2031-05-0{rnd.randint(1, 9)}")
+            s.add(e)
+            s.flush()
+            s.add_all([m.TripExpenseShare(expense_id=e.id, traveler_id=t, amount="5")
+                       for t in rnd.sample(people, rnd.randint(0, 3))])
+        s.commit()
+        trip = s.get(m.Trip, w.trip)
+        users = [s.get(m.User, i) for i in w.ids.values()] + [None] + [
+            SimpleNamespace(id=None, traveler_id=t) for t in (*people, None)]
+        for user in users:
+            rows, shares = expenses.visible_expenses(s, trip, user)
+            assert [e.id for e in rows] == [
+                e.id for e in expenses.expenses_of(s, trip.id)
+                if expenses.can_see_expense(s, user, e)]
+            for e in rows:
+                assert [x.traveler_id for x in shares.get(e.id, [])] == [
+                    x.traveler_id for x in expenses.shares_of(s, e.id)]
+        s.query(m.TripExpenseShare).filter_by(traveler_id=900_001).delete()
+        s.commit()
+
+
 # ------------------------------------------------------------------ the guest's side
 def _cost(ref="c1", title="Dinner Example", **kw):
     return {"ref": ref, "kind": "expense", "title": title, "date": "2031-05-03",
@@ -325,6 +412,8 @@ def _with(where, **kw):
     _with("transfers", amount="NaN"), _with(None, total="1e999999"), _with(None, unlisted=-1),
     _with(None, unlisted="many"), _with(None, unlisted=True), _with(None, list={}),
     _with(None, list=[_cost(f"c{i}") for i in range(1001)]), _with(None, list=[_cost(), _cost()]),
+    _with("list", shares=[{"person": REF["ana"], "amount": "1"}] * 2),
+    lambda costs: costs["balances"].append(costs["balances"][0]),
     _with(None, balances=None), _with(None, currency="eur"), _with(None, currency=None),
     _with(None, currency=None, list=[], unlisted=2)])
 def test_costs_that_do_not_fit_are_left_out_whole(change):

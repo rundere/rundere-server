@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 from functools import lru_cache
 from pathlib import Path
 
@@ -35,6 +36,8 @@ from app.trip_links import MAX_ITEMS, MAX_TAGS, NAME_MAX
 from app.trip_outgoing import (FIELDS, TEXT_MAX, TIMES, Pins, day, moment, values_for,
                                year_ok)
 from app.trips import proposals, who
+
+log = logging.getLogger("rundere.links")
 
 VERSION = 1
 MAX_BYTES = 5 * 1024 * 1024              # what a guest's server accepts (§7)
@@ -159,8 +162,11 @@ def document(session: Session, link, trip, *, server_id: str, editing: bool = Fa
             item["version"] = version(item)
         if costs:
             block = link_costs.block(session, link, trip, refs, MAX_BYTES - len(_bytes(doc)))
-            if block is not None:
+            # Row by row it fits; so must the whole, or the trip would be refused with it.
+            if block is not None and costs_fit(block):
                 doc["costs"] = block
+            elif block is not None:
+                log.error("trip %s: its costs don't fit what another server reads", trip.id)
     return doc
 
 

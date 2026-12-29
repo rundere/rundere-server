@@ -2088,6 +2088,9 @@ class TripLinkIn(BaseModel):
                                              "stops and distance are sent either way, even if "
                                              "filled in from a source link.")
     email: str | None = Field(None, description="Also email them the link. Not stored.")
+    same_person: bool = Field(False, description="Yes, this is the person of that name who was "
+                                                 "on the trip before and is on its costs or "
+                                                 "changes. Without it that is a 422: ask first.")
 
 
 class TripLinkMadeOut(BaseModel):
@@ -2138,7 +2141,8 @@ def api_invite_link(trip_id: str, body: TripLinkIn, response: Response,
     try:
         to = trip_links.check_email(user, body.email or "")
         link, code = trip_links.invite(session, user, trip, role=body.role, name=body.name,
-                                       traveler_id=body.traveler_id, details=body.details)
+                                       traveler_id=body.traveler_id, details=body.details,
+                                       same=body.same_person)
     except trip_links.Refused as e:
         raise HTTPException(status_code=422, detail=str(e)) from None
     response.headers["Cache-Control"] = "no-store"
@@ -4933,7 +4937,7 @@ def expenses_overview(session: Session, trip: Trip, user=None) -> ExpensesOut:
     if (sent := linked_trips.costs(session, user, trip)) is not None:
         return _hosted_expenses(session, trip, sent)
     rows, smap = expenses_svc.visible_expenses(session, trip, user)
-    summ = expenses_svc.summarize(session, trip, user)
+    summ = expenses_svc.summarize(session, trip, user, (rows, smap))
     cmap = expenses_svc.comments_of(session, [e.id for e in rows])
     users = _user_names(session, [c.author_id for cs in cmap.values() for c in cs])
     ids = {*summ.net, *[e.payer_id for e in rows],
