@@ -57,6 +57,7 @@ def _wipe():
         s.query(TripTraveler).filter(TripTraveler.trip_id.in_(trips)).delete(
             synchronize_session=False)
         s.query(Trip).filter(Trip.id.in_(trips)).delete(synchronize_session=False)
+        s.query(TravelerIdentity).filter(TravelerIdentity.display_name == "Cy st").delete()
         s.query(User).filter(User.id.in_(ids)).delete(synchronize_session=False)
         s.query(ServerSetting).filter(ServerSetting.key.in_(_SETTINGS)).delete(
             synchronize_session=False)
