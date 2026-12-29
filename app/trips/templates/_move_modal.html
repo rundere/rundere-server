@@ -7,6 +7,7 @@
     <div class="dialog-title">Move “{{ act.title }}”</div>
     <form class="dialog-body yn-move-form" hx-post="/trips/{{ trip_id }}/activity/{{ act.id }}/move"
           hx-target="#timeline-body" hx-swap="outerHTML">
+      {% if version %}<input type="hidden" name="version" value="{{ version }}">{% endif %}
       <div class="field">
         <label for="move-day">Day</label>
         <select class="input" id="move-day" name="day" data-action-change="tl-move-day">

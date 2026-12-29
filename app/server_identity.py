@@ -27,11 +27,20 @@ LINK_VERSIONS: tuple[int, ...] = (1,)
 router = APIRouter()
 
 
-def server_id() -> str:
-    """This server's id, made the first time it is asked for. It has its own
+def server_id(session: Session | None = None) -> str:
+    """This server's id, made the first time it is asked for. That has its own
     session: the id is committed before anyone hears it, whatever the caller
-    then does with its own work."""
+    then does with its own work.
+
+    Whoever has a `session` open passes it, and it is read there. Requests that
+    each hold a connection while they wait for a second one can take the whole
+    pool and then wait for each other. The app makes the id when it starts, so
+    this finds it; still, ask before taking a lock."""
     from app.models import ServerSetting
+    if session is not None:
+        known = session.query(ServerSetting.value).filter(ServerSetting.key == KEY).scalar()
+        if known is not None:
+            return known
     with SessionLocal() as session:
         row = session.get(ServerSetting, KEY)
         if row is not None:

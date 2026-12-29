@@ -41,7 +41,7 @@
           <div class="yn-dv-block{% if tentative %} is-proposed{% endif %}{% if b.row.cancelled %} is-cancelled{% endif %}{% if b.can_move %} is-movable{% endif %}"
                style="--top:{{ b.top }};--len:{{ b.bottom - b.top }};--lane:{{ b.lane }};--lanes:{{ b.lanes }}"
                data-id="{{ b.row.id }}" data-top="{{ b.top }}" data-len="{{ b.bottom - b.top }}"
-               data-title="{{ b.row.title }}"{% if b.can_move %} data-movable="1"{% endif %}>
+               data-title="{{ b.row.title }}"{% if b.row.version %} hx-vals='{"version": "{{ b.row.version }}"}' data-version="{{ b.row.version }}"{% endif %}{% if b.can_move %} data-movable="1"{% endif %}>
             <div class="yn-dv-time">{% if b.row.was_label %}<s class="yn-was">{{ b.row.was_label }}</s> {% endif %}{{ b.row.time_label }}</div>
             <div class="yn-dv-title">{{ b.row.title }}{% if b.row.cancelled %} <span class="tag yn-cancelled-badge">Cancelled</span>{% endif %}{% if b.row.is_pure %} <span class="tag yn-proposed-badge">Proposed</span>{% endif %}</div>
             {% if b.row.can_lock and not read_only %}
@@ -61,7 +61,7 @@
     {% if listed %}
     <ul class="yn-dv-list" aria-label="Items on this day">
       {% for b in listed %}
-      <li class="yn-dv-item{% if b.row.plan in ('proposed', 'change') %} is-proposed{% endif %}{% if b.row.cancelled %} is-cancelled{% endif %}">
+      <li class="yn-dv-item{% if b.row.plan in ('proposed', 'change') %} is-proposed{% endif %}{% if b.row.cancelled %} is-cancelled{% endif %}"{% if b.row.version %} hx-vals='{"version": "{{ b.row.version }}"}'{% endif %}>
         <span class="yn-dv-item-title">{{ b.row.title }}{% if b.row.cancelled %} <span class="tag yn-cancelled-badge">Cancelled</span>{% endif %}{% if b.row.proposer %} <span class="yn-proposer">· {{ 'suggested' if b.row.proposer == 'Run·dere' else 'proposed' }} by {{ b.row.proposer }}</span>{% endif %}</span>
         {% if b.can_move %}
         <form class="yn-dv-timeform" hx-post="/trips/{{ trip.id }}/activity/{{ b.row.id }}/move"

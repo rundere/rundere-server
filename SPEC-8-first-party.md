@@ -226,7 +226,8 @@ request forgery (SSRF) risk.
     items and the review record. A file filed to no trip is deleted 12 months
     after it was uploaded. Deleting a trip or an account deletes its files at
     once, as in D-153. A daily job does the purge and logs counts only. Each
-    file shows the date it will be removed.
+    file shows the date it will be removed. A file that an imported archive holds
+    stays at least 30 days from the import (SPEC-13 §7.4).
   - **Safety:** every file goes through YONDER-243's scanner before it is
     stored or parsed:
     - ClamAV (`TX_CLAMAV_URL`) must be configured, or file capture stays off.

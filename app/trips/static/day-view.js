@@ -64,7 +64,11 @@
     htmx.ajax("GET", "/trips/" + v.getAttribute("data-trip") + "/day/" + v.getAttribute("data-day"),
               { target: "#modal-root", swap: "innerHTML" });
   }
-  document.addEventListener("rundere:timeline", redraw);
+  // `failed`: another server didn't make the change, and the timeline says why behind this.
+  document.addEventListener("rundere:timeline", function (e) {
+    if (e.detail && e.detail.failed) failed = e.detail.failed;
+    redraw();
+  });
 
   // A step the server refused (409: someone moved the item to another day
   // since the grid was drawn; 403; 404) sends no rundere:timeline, so the
@@ -156,10 +160,12 @@
       if (d.time) d.time.replaceChildren.apply(d.time, d.was);
       return;
     }
+    var values = { day: v.getAttribute("data-day"), time: hhmm(d.at), same_day: "1" };
+    // Another server's trip (SPEC-14 §9): which version of the item was dragged.
+    if (d.block.hasAttribute("data-version")) values.version = d.block.getAttribute("data-version");
     htmx.ajax("POST", "/trips/" + v.getAttribute("data-trip") + "/activity/" +
               d.block.getAttribute("data-id") + "/move",
-              { target: "#timeline-body", swap: "outerHTML",
-                values: { day: v.getAttribute("data-day"), time: hhmm(d.at), same_day: "1" } });
+              { target: "#timeline-body", swap: "outerHTML", values: values });
   }
 
   function cancelPending() {

@@ -6,7 +6,7 @@
 <div class="card blueprint bp-trip-header">
   <div class="bp-trip-head-row">
     <div>
-      <h1 class="bp-h1">{{ trip.name }}{% if trip.cancelled %} <span class="tag yn-cancelled-badge">Cancelled</span>{% endif %}{% if view_only %} <span class="tag tag-neutral yn-view-only-badge" title="{% if linked %}This trip is on another server. You can't change it here.{% else %}Shared with you to view. You can't change this trip.{% endif %}">{{ icon('lock', 14) }}View only</span>{% endif %}</h1>
+      <h1 class="bp-h1">{{ trip.name }}{% if trip.cancelled %} <span class="tag yn-cancelled-badge">Cancelled</span>{% endif %}{% if view_only and timeline_read_only %} <span class="tag tag-neutral yn-view-only-badge" title="{% if linked %}This trip is on another server. You can't change it here.{% else %}Shared with you to view. You can't change this trip.{% endif %}">{{ icon('lock', 14) }}View only</span>{% endif %}</h1>
       <div class="bp-daterange">{{ trip.start_display }} – {{ trip.end_display }}{% if inbox_waiting %}
         · <a class="yn-inbox-waiting" href="/inbox?bucket=all&amp;trip={{ trip.id }}">{{ inbox_waiting }} waiting in Inbox</a>{% endif %}</div>
       {% if trip.cancelled %}<p class="bp-trip-notes yn-cancel-note">Cancelled{% if trip.cancelled_on %} on {{ trip.cancelled_on }}{% endif %}{% if trip.cancel_reason %}: {{ trip.cancel_reason }}{% endif %}. Everything is kept, and it's left out of what's coming up.</p>{% endif %}
@@ -167,13 +167,13 @@
       </form>
     </details>
     {% endif %}
-    {% if not read_only %}
+    {% if not timeline_read_only %}
     <button class="btn btn-primary"
             hx-get="/trips/{{ trip.id }}/activity/new" hx-target="#modal-root">+ Add activity</button>
     {% endif %}
   </div>
 </div>
-{% include "_timeline.html" %}
+{% with read_only = timeline_read_only %}{% include "_timeline.html" %}{% endwith %}
 </section>
 </div>
 

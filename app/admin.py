@@ -193,9 +193,11 @@ def mount_admin(app, engine) -> None:
 
         async def after_model_delete(self, model, request):
             # Their homes and profiles too, or the next traveller made would get
-            # them, with no mark left to say whose they are (D-294).
+            # them, with no mark left to say whose they are (D-294). And the credit for
+            # what they changed from another server (SPEC-14 §9).
             from starlette.concurrency import run_in_threadpool
 
+            from app import link_edits
             from app.db import SessionLocal
             gone = model.id
 
@@ -205,6 +207,7 @@ def mount_admin(app, engine) -> None:
                               models.DiscoveryProfile):
                         s.query(M).filter(M.traveler_id == gone).delete(
                             synchronize_session=False)
+                    link_edits.uncredit(s, gone)
                     s.commit()
             await run_in_threadpool(work)
 

@@ -93,7 +93,8 @@ async def upload(request: Request, user: User = Depends(confirm.web_user)):
         return _ask_who()
     try:
         with import_store.uploading(user.id):        # from the first byte to the last check
-            return await _take_upload(request, user)
+            return await take_upload(request, user, _page, kind=KIND, url=IMPORT,
+                                     check=trip_file.read, choose="Choose a trip file first.")
     except import_store.Busy:
         return await run_in_threadpool(
             _page, request, user, "Another file of yours is still being sent. Wait for it "
@@ -107,7 +108,9 @@ class _Stalled(Exception):
 def _in_time(request: Request) -> Request:
     """The request, whose body must keep coming. What was received of it is
     closed, and so deleted, when reading it fails (starlette's form parser)."""
-    deadline = time.monotonic() + UPLOAD_SECONDS
+    # Longer where the admin lets people send more.
+    size = max(1.0, import_store.settings.import_max_mb / 100)
+    deadline = time.monotonic() + UPLOAD_SECONDS * size
 
     async def receive():
         try:
@@ -118,33 +121,36 @@ def _in_time(request: Request) -> Request:
     return Request(request.scope, receive)
 
 
-async def _take_upload(request: Request, user: User) -> Response:
+async def take_upload(request: Request, user: User, page, *, kind: str, url: str, check,
+                      choose: str) -> Response:
+    """The upload both imports share (app/import_routes.py has the other). What
+    passes `check` waits as `kind` under `url`; else `page(request, user, error,
+    status)` says why not."""
     too_large = f"That file is larger than {import_store.settings.import_max_mb} MB."
     try:
         form = await _in_time(request).form(max_files=1, max_fields=1)
     except _Stalled:
         resp = await run_in_threadpool(
-            _page, request, user, "The file stopped arriving, or took too long. "
+            page, request, user, "The file stopped arriving, or took too long. "
             "Check your connection, then send it again.", 408)
         resp.headers["Connection"] = "close"         # the rest of it isn't wanted
         return resp
     except ClientDisconnect:                         # the size cap cut it off (app/main.py)
-        return await run_in_threadpool(_page, request, user, too_large, 413)
+        return await run_in_threadpool(page, request, user, too_large, 413)
     try:
         sent = form.get("file")
         if not isinstance(sent, UploadFile) or not sent.filename:
-            return await run_in_threadpool(_page, request, user, "Choose a trip file first.", 400)
+            return await run_in_threadpool(page, request, user, choose, 400)
         try:
-            # Kept only if it is a trip file we could import.
-            token = await run_in_threadpool(import_store.save, user.id, KIND, sent.file,
-                                            trip_file.read)
+            # Kept only if it is a file we could import.
+            token = await run_in_threadpool(import_store.save, user.id, kind, sent.file, check)
         except import_store.TooLarge:
-            return await run_in_threadpool(_page, request, user, too_large, 413)
+            return await run_in_threadpool(page, request, user, too_large, 413)
         except BadArchive as why:
-            return await run_in_threadpool(_page, request, user, str(why), 400)
+            return await run_in_threadpool(page, request, user, str(why), 400)
     finally:
         await form.close()
-    return RedirectResponse(f"{IMPORT}/{token}", status_code=303)
+    return RedirectResponse(f"{url}/{token}", status_code=303)
 
 
 def _gone(request: Request, user: User) -> HTMLResponse:

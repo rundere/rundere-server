@@ -1650,7 +1650,8 @@
               "missing_capture_context",
               "missing_travel_date",
               "collection_not_selected",
-              "ai_off"
+              "ai_off",
+              "from_archive"
             ]
           },
           "default": []

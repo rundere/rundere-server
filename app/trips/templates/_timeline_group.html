@@ -16,7 +16,7 @@
     {% for act in day.activities %}
     {% set tentative = act.plan in ('proposed', 'change', 'unscheduled') %}
     <details class="bp-act{% if act.id == next_activity_id %} is-next{% endif %}{% if tentative %} is-proposed{% endif %}{% if act.cancelled %} is-cancelled{% endif %}"
-             id="act-{{ act.id }}" data-id="{{ act.id }}"
+             id="act-{{ act.id }}" data-id="{{ act.id }}"{% if act.version %} hx-vals='{"version": "{{ act.version }}"}' data-version="{{ act.version }}"{% endif %}
              {% if act.can_move and can_drag and not read_only %}data-movable="1" data-start="{{ act.shown_start }}"
              data-title="{{ act.title }}"{% if act.can_unlock %} data-firm="1"{% endif %}{% endif %}>
       <summary class="yn-actrow">
@@ -40,6 +40,7 @@
       <div class="bp-act-body">
         {% if act.cancelled %}<p class="yn-proposer yn-cancel-note">Cancelled{% if act.cancelled_on %} on {{ act.cancelled_on }}{% endif %}{% if act.cancel_reason %}: {{ act.cancel_reason }}{% endif %}. It no longer counts towards the plan.</p>{% endif %}
         {% if act.proposer %}<p class="yn-proposer">{{ 'Suggested' if act.proposer == 'Run·dere' else 'Proposed' }} by {{ act.proposer }}{% if act.was_label %} · firm until it's locked in: {{ act.was_label }}{% endif %}</p>{% endif %}
+        {% if act.link_edit %}<p class="yn-proposer">{{ act.link_edit }}</p>{% endif %}
         {% if act.fields %}
         <div class="bp-field-grid">
           {% for fl in act.fields %}
@@ -93,9 +94,11 @@
           {% endif %}
           <button class="btn btn-secondary bp-sm"
                   hx-get="/trips/{{ trip.id }}/activity/{{ act.id }}/edit" hx-target="#modal-root">Edit</button>
+          {% if not through_host %}
           <button class="btn btn-danger bp-sm"
                   hx-post="/trips/{{ trip.id }}/activity/{{ act.id }}/delete"
                   hx-confirm="{{ 'Dismiss this proposal? It is deleted.' if act.is_pure else 'Delete this activity?' }}">{{ 'Dismiss' if act.is_pure else 'Delete' }}</button>
+          {% endif %}
           {% endif %}
         </div>
       </div>

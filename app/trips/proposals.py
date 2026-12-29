@@ -135,7 +135,7 @@ _HOUR = timedelta(hours=1)
 
 def parse_local(value: str | None) -> datetime | None:
     """A full `YYYY-MM-DDTHH:MM` local time, else None (date-only and junk)."""
-    if not value or len(value) != 16:
+    if not value or len(value) != 16 or not value.isascii():     # strptime reads any digits
         return None
     try:
         return datetime.strptime(value, "%Y-%m-%dT%H:%M")
@@ -149,7 +149,8 @@ def _fmt(dt: datetime) -> str:
 
 def is_day(value: str | None) -> bool:
     try:
-        return bool(value) and len(value) == 10 and bool(datetime.strptime(value, "%Y-%m-%d"))
+        return bool(value) and len(value) == 10 and value.isascii() and bool(
+            datetime.strptime(value, "%Y-%m-%d"))
     except ValueError:
         return False
 

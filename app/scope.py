@@ -24,8 +24,10 @@ encryption; the server operator can always read the database.
 
 **A linked trip** (SPEC-14 §6.2, D-272) is the copy of a trip on another server.
 Only the person whose copy it is sees it: no roster place, share, household,
-ownerless rule or support access opens one. Everyone's role on it is `viewer`, theirs
-too, with sign-in off as well, so every edit, delete, share and filing check refuses.
+ownerless rule or support access opens one. Nobody edits, deletes or shares it here,
+them included, and nothing is filed to it. Their role is `viewer`, or `traveller` when
+the host takes their changes (§9): then the timeline's own routes send a change there
+(`edits_through_host`), and every other check still refuses.
 What they may do with it (leave, refresh, attach a journal entry) has checks of its
 own. The test is the trip's `source`, asked before anything else, so a copy whose link
 row is missing is still nobody's to change.
@@ -179,6 +181,26 @@ def linked_trip_or_none(session, user, trip_id):
     return trip if is_linked(trip) and _holds(user, trip) else None
 
 
+def edits_through_host(session, user, trip, loaded=None) -> bool:
+    """May this person change the timeline of a linked trip by asking its host (SPEC-14
+    §9)? Its own rule, beside `can_edit_trip`, which stays False for every linked trip: a
+    yes here is for app/linked_edits.py alone, and lets nobody write to the copy. For the
+    person whose copy it is, as a traveller, once the host said it takes changes."""
+    if not is_linked(trip) or not _holds(user, trip):
+        return False
+    if loaded is not None:
+        return trip.id in loaded.through_host
+    from app.models import LinkedTrip
+    return session.query(LinkedTrip.id).filter(
+        LinkedTrip.trip_id == trip.id, *_takes_changes(user)).first() is not None
+
+
+def _takes_changes(user):
+    from app.models import LinkedTrip
+    return (LinkedTrip.user_id == user.id, LinkedTrip.role == "traveller",
+            LinkedTrip.editing.is_(True))
+
+
 def is_own_trip(user, trip) -> bool:
     """Does this trip belong to them on this server? Never a linked copy: that is
     somebody else's trip."""
@@ -239,6 +261,11 @@ class Loaded:
     def __init__(self, session, user, trips):
         self.roster = _roster_trip_ids(session, user)
         self.member = _member_trip_ids(session, user)
+        self.through_host = set()
+        if user is not None and any(is_linked(t) for t in trips):
+            from app.models import LinkedTrip
+            self.through_host = {row[0] for row in session.query(LinkedTrip.trip_id).filter(
+                *_takes_changes(user))}
         # The owners, for support access: only an admin's role depends on them.
         ids = {t.owner_id for t in trips if t.owner_id} if is_admin(user) else set()
         self.owners = dict.fromkeys(ids)            # None: no account behind the id
@@ -594,11 +621,13 @@ def trip_role(session, user, trip, loaded=None) -> str | None:
     (`can_edit_trip`; admin = an ownerless trip); viewer is an explicit share for
     a non-traveller or an admin under support access, both view-only (D-122,
     D-211). Auth off: owner (the single user owns everything). A linked trip:
-    viewer for the person whose copy it is, whatever the host calls them, and
-    nothing for anyone else (SPEC-14 §6.2)."""
+    viewer for the person whose copy it is, or traveller when its host takes their
+    changes, and nothing for anyone else (SPEC-14 §6.2, §9)."""
     if trip is None:
         return None
     if is_linked(trip):
+        if edits_through_host(session, user, trip, loaded):
+            return "traveller"
         return "viewer" if can_view_trip(session, user, trip) else None
     if unrestricted(user):
         return "owner"
@@ -670,17 +699,26 @@ def has_manager(session, trip) -> bool:
     return owner is not None and bool(owner.is_active) and owner.deletion_due_at is None
 
 
-def linked_activities(session, trip) -> list:
-    """What someone on another server may see. Both roles only read for now and see
-    what a viewer here sees, so no pure proposal (D-252)."""
+def linked_activities(session, trip, *, proposals_too: bool = False) -> list:
+    """What someone on another server may see: what a viewer here sees, so no pure
+    proposal (D-252). `proposals_too`: a traveller who edits the trip from there sees
+    what a traveller here sees (SPEC-14 §9)."""
     from app.models import TripActivity
     from app.trips import proposals
     acts = session.query(TripActivity).filter(TripActivity.trip_id == trip.id).all()
-    return [a for a in acts if not proposals.is_pure_proposal(a)]
+    return [a for a in acts if proposals_too or not proposals.is_pure_proposal(a)]
 
 
 # Back-compat alias — "access" means view.
 can_access_trip = can_view_trip
+
+
+def _refusal(session, user, trip, usual: str) -> str:
+    """Why a write is refused, for a trip that looks editable on another screen."""
+    if edits_through_host(session, user, trip):
+        return ("this trip is on another server; from here you can add, change and cancel "
+                "timeline items, and nothing else")
+    return usual
 
 
 def trip_or_none(session, request, trip_id):
@@ -697,8 +735,8 @@ def trip_or_none(session, request, trip_id):
     method = getattr(request, "method", "GET").upper()
     if method not in _READ_METHODS and not can_edit_trip(session, user, trip):
         from fastapi import HTTPException
-        raise HTTPException(status_code=403,
-                            detail="you have view-only access to this trip")
+        raise HTTPException(status_code=403, detail=_refusal(
+            session, user, trip, "you have view-only access to this trip"))
     if _trip_by_support(session, user, trip):
         note_support_view(user, trip.owner_id)
     return trip
@@ -713,7 +751,8 @@ def require_trip(session, user, trip_id, *, edit: bool = False):
     if trip is None or not can_view_trip(session, user, trip):
         raise HTTPException(status_code=404, detail="trip not found")
     if edit and not can_edit_trip(session, user, trip):
-        raise HTTPException(status_code=403, detail="view-only access")
+        raise HTTPException(status_code=403,
+                            detail=_refusal(session, user, trip, "view-only access"))
     if _trip_by_support(session, user, trip):
         note_support_view(user, trip.owner_id)
     return trip

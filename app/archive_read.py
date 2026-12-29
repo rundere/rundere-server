@@ -227,14 +227,18 @@ def _unsafe(name: str) -> bool:
 class Reader:
     """An uploaded zip, open for reading. Use as a context manager.
 
+    `upgrade(schema name, document)` may fill in what an older file lacks, before
+    the schema is held to it (§7.4); it sees anything at all.
     `known(path)` says which paths the format names. `scope` is what the
     manifest must say it is (`"trip"`, or None for a whole account), and
     `manifest_schema` its schema."""
 
     def __init__(self, path: Path, *, known: Callable[[str], bool], scope: str | None,
-                 manifest_schema: str, limits: Limits = Limits()):
+                 manifest_schema: str, limits: Limits = Limits(),
+                 upgrade: Callable[[str, object], None] = lambda name, doc: None):
         self._path, self._known, self._limits = path, known, limits
         self._scope, self._manifest_schema = scope, manifest_schema
+        self._upgrade = upgrade
         self._unpacked: dict[str, int] = {}
         self.unknown = 0                 # files and fields this server doesn't know
         self.manifest: dict = {}
@@ -333,6 +337,7 @@ class Reader:
             # Before the schema: a newer server may list a kind of file we don't know.
             doc["files"] = [f for f in files if not isinstance(f, dict)
                             or not isinstance(f.get("path"), str) or self._known(f["path"])]
+        self._upgrade(self._manifest_schema, doc)
         self.unknown += check(doc, self._manifest_schema)
         self.manifest = doc
         self.files = {f["path"]: f for f in doc["files"]}
@@ -362,5 +367,6 @@ class Reader:
         if self.files[path]["bytes"] > self._limits.max_json:
             raise BadArchive(TOO_BIG)
         doc = parse_json(b"".join(self.chunks(path)), self._limits)
+        self._upgrade(schema_name, doc)
         self.unknown += check(doc, schema_name)
         return doc

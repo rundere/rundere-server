@@ -24,7 +24,8 @@
           "uploaded_at",
           "remove_on",
           "removed_at",
-          "path"
+          "path",
+          "origins"
         ],
         "properties": {
           "id": {
@@ -82,6 +83,26 @@
               "null"
             ],
             "pattern": "^documents/[0-9a-f]{64}\\.(pdf|ics|eml|bin)$"
+          },
+          "origins": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "server_id",
+                "id"
+              ],
+              "properties": {
+                "server_id": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }

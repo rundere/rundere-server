@@ -14,7 +14,7 @@
   <button type="button" class="yn-propbar-count" data-action="tl-next-proposal"
           data-ids='{{ proposal_ids | tojson }}'
           title="Go to the next proposal">{{ proposal_ids | length }} proposed change{{ '' if proposal_ids | length == 1 else 's' }} ↓</button>
-  {% if not read_only %}
+  {% if not read_only and not through_host %}
   <button type="button" class="btn btn-primary bp-sm" hx-post="/trips/{{ trip.id }}/lock"
           hx-target="#timeline-body" hx-swap="outerHTML">{{ icon('lock', 14) }} Lock all</button>
   {% endif %}

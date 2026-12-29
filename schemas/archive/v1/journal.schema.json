@@ -25,7 +25,8 @@
           "source",
           "duplicated_from",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "origins"
         ],
         "properties": {
           "id": {
@@ -120,6 +121,26 @@
               "null"
             ],
             "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+          },
+          "origins": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "server_id",
+                "id"
+              ],
+              "properties": {
+                "server_id": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }

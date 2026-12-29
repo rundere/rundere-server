@@ -125,7 +125,7 @@ def _claims(request, user, kind: str) -> dict | None:
 
 # The only pages a confirmation leads back to.
 _DESTINATIONS = ("/account", "/account/export", "/account/delete",
-                 "/account/second-step", "/users", "/trips/import")
+                 "/account/second-step", "/users", "/trips/import", "/account/import")
 
 
 def safe_next(nxt: str | None) -> str:

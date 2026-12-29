@@ -68,7 +68,10 @@ FIELDS: dict[str, Fields] = {
 }
 
 TIMES = {"when", "endWhen"}
-_WHEN = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})?)?")
+# Not \d, here or in schemas/link: that takes every script's digits, and a page that can't
+# read a date is a page that doesn't open.
+_WHEN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+                   r"(T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(Z|[+-][0-9]{2}:[0-9]{2})?)?")
 _HTTP = re.compile(r"https?://", re.I)
 # The countries Google has a site in. A name like google.<something> outside this
 # list can be anyone's.

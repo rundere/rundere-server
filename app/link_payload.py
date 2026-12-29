@@ -5,7 +5,10 @@ and nothing serialises a row. `app/trip_outgoing.py` decides what an item's own
 fields and pins may say, by the rules a trip file follows (SPEC-13 §7.6).
 
 - **`details`** adds item notes, booking references, whole Note items and an item's
-  cancellation reason. The trip's own notes and reason don't cross at all yet.
+  cancellation reason.
+- **`editing`** (§9), only for a traveller's link whose server asked for it: proposed times
+  and items that are only proposed, the trip's own notes and cancellation reason, and each
+  item's `version`. An older guest server never asks, and gets what it always got.
 - **References.** A trip's and an item's are their row ids, random and useless
   without a credential or an account. A traveller's id is a small number that means
   the same person on every trip here, so theirs is a keyed digest: steady for this
@@ -23,16 +26,20 @@ from pathlib import Path
 import jsonschema
 from sqlalchemy.orm import Session
 
-from app import scope, server_identity
+from app import scope
 from app.archive import _s
-from app.models import TravelerIdentity, TripTraveler
+from app.models import TravelerIdentity, TripTraveler, User
 from app.trip_links import MAX_ITEMS, MAX_TAGS, NAME_MAX
-from app.trip_outgoing import FIELDS, TIMES, Pins, day, values_for, year_ok
+from app.trip_outgoing import (FIELDS, TEXT_MAX, TIMES, Pins, day, moment, values_for,
+                               year_ok)
 from app.trips import proposals, who
 
 VERSION = 1
 MAX_BYTES = 5 * 1024 * 1024              # what a guest's server accepts (§7)
 MAX_PEOPLE = 200
+# What a guest's server adds to its request when it can edit (§9). A host that doesn't know
+# it answers as before, and one that does ignores it for a viewer.
+ACCEPTS, EDITING = "Rundere-Accepts", "editing"
 _SCHEMA = Path(__file__).resolve().parent.parent / "schemas" / "link" / "v1" / "trip.schema.json"
 
 
@@ -68,9 +75,28 @@ def header(trip) -> dict:
             "end_date": end if year_ok(end) else None}
 
 
-def document(session: Session, link, trip) -> dict:
+def version(item: dict) -> str:
+    """The name of an item's present state, for a change to give back (§9). Of what this
+    link is sent of it and nothing else, so it can't tell that something hidden changed.
+    Without `geo`: a pin the host finds later is no reason to refuse someone's change."""
+    said = {k: v for k, v in item.items() if k not in ("ref", "geo", "version")}
+    return hashlib.sha256(json.dumps(said, sort_keys=True).encode()).hexdigest()[:32]
+
+
+def _proposed(a, people: dict[str, str]) -> dict | None:
+    """A proposed time, and who proposed it: one of `people`, the server itself, or
+    someone who isn't on the trip, about whom nothing is said."""
+    start, end = moment(a.proposed_start), moment(a.proposed_end)
+    if not start or not year_ok(start):
+        return None
+    return {"start": start, "end": end if year_ok(end) else None,
+            "by": people.get(a.proposed_by or ""), "suggested": a.proposed_by is None}
+
+
+def document(session: Session, link, trip, *, server_id: str, editing: bool = False) -> dict:
+    """`server_id` is the caller's to read, before it takes a lock (app/server_identity.py)."""
     notes = booking = bool(link.details)
-    items = [a for a in scope.linked_activities(session, trip)
+    items = [a for a in scope.linked_activities(session, trip, proposals_too=editing)
              if a.type in FIELDS and (notes or a.type != proposals.NOTE)]
     items.sort(key=lambda a: (a.starts_at or "", a.id))
     people = (session.query(TravelerIdentity.id, TravelerIdentity.display_name)
@@ -92,8 +118,8 @@ def document(session: Session, link, trip) -> dict:
             if not year_ok(said[key]):
                 del said[key]
     pins = Pins(items, values)
-    return {
-        "version": VERSION, "server_id": server_identity.server_id(),
+    doc = {
+        "version": VERSION, "server_id": server_id,
         "role": link.role, "details": bool(link.details),
         "trip": {"ref": trip.id, **header(trip), "cancelled": trip.cancelled_at is not None},
         "people": [{"ref": refs[tid], "name": (name or "").strip()[:NAME_MAX] or "Traveller",
@@ -106,6 +132,18 @@ def document(session: Session, link, trip) -> dict:
             "for": tagged.get(a.id, []),
         } for a in items],
     }
+    if editing:
+        people = {who.author(tid): ref for tid, ref in refs.items()}
+        people |= {uid: refs[tid] for uid, tid in session.query(User.id, User.traveler_id)
+                   .filter(User.traveler_id.in_(refs))}
+        doc["editing"] = True
+        doc["trip"]["notes"] = (_s(trip.notes) or "").strip()[:TEXT_MAX] or None
+        doc["trip"]["cancel_reason"] = ((_s(trip.cancel_reason) or "")[:300] or None
+                                        if doc["trip"]["cancelled"] else None)
+        for a, item in zip(items, doc["timeline"], strict=True):
+            item["proposed"] = _proposed(a, people)
+            item["version"] = version(item)
+    return doc
 
 
 def encode(doc: dict) -> tuple[bytes, str]:
