@@ -254,7 +254,6 @@ def create(session: Session, user, request, *, username: str, name: str = "", em
     session.commit()
     _tell_managers(session, home_id, "An account was created in your household, which its managers "
                    "look after.", by=user.id)
-    households.tell_sharers(session, home_id, but=account_id)
     return account_id, code
 
 

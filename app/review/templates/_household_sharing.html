@@ -1,12 +1,12 @@
-{# SPEC-16 §4 (D-300): this person's own choice to share the trips they make. Nobody
-   else is told whether it's on, a manager included (§11). #}
+{# SPEC-16 §4 (D-300): this person's own choice to share the trips they make. Nobody is
+   told that it's on (§11), though whoever sees such a trip can tell. #}
 <h3 style="margin-top:28px" id="sharing">Share my new trips</h3>
 <p class="why">{% if sharing.on %}<b>On since {{ sharing.on.strftime("%-d %b %Y") }}.</b> Everyone in the household can view the
   trips you make{% else %}<b>Off.</b> When it's on, everyone in the household can view the trips you make from then
-  on{% endif %}, or that a booking of yours makes. They can't change them, and see no costs, packing or journal.
+  on{% endif %}, or that a booking of yours makes. They see the timeline with its notes and booking references, and the trip's own notes. They can't change anything, and see no costs, packing or journal.
   Someone who joins later sees the ones you make after that. Trips you have now, ones that are over
   when you add them, and ones you import aren't shared. Each trip's Sharing tab says who sees it, and turns it off for that trip.
-  It all ends when you leave. Managers can't see whether it's on.</p>
+  It all ends when you leave. Nobody is told that it's on, managers included. But whoever sees a trip you share this way can tell.</p>
 {% if sharing.stopped %}
 <p class="why"><b>It was turned off when you set up your second step,</b> because only your password had
   turned it on. Turn it on again if that was you.</p>

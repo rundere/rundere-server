@@ -286,11 +286,22 @@ def _by_hand():
 
 def open_shares(session):
     """The shares that open their trip, for query(TripMember): all of them, except that
-    a household's automatic ones (D-300) wait while it isn't sure who let the person
-    in (`unsure_members`)."""
+    a household's automatic ones (D-300) wait while it isn't sure who let one of the two
+    in (`unsure_members`): whoever would see the trip, or whoever owns it."""
     from app.models import HouseholdMember
-    return or_(_by_hand(), TripMember.user_id.notin_(
-        select(HouseholdMember.user_id).where(unsure_members(session))))
+    unsure = select(HouseholdMember.user_id).where(unsure_members(session))
+    return or_(_by_hand(), and_(TripMember.user_id.notin_(unsure), TripMember.trip_id.notin_(
+        select(Trip.id).where(Trip.owner_id.in_(unsure)))))
+
+
+def household_trip_ids(session, user) -> set[str]:
+    """Trips this person sees only because somebody in their household shares new ones
+    (D-300). They are in the Trips list, and never the person's own next trip."""
+    if user is None:
+        return set()
+    return {row[0] for row in session.query(TripMember.trip_id).filter(
+        TripMember.user_id == user.id, not_(_by_hand()), open_shares(session))
+        } - _roster_trip_ids(session, user)
 
 
 def open_roster():
@@ -318,6 +329,7 @@ class Loaded:
         self.roster = _roster_trip_ids(session, user)
         self.member = _member_trip_ids(session, user)
         self.managed = managed_owner_ids(session, user)
+        self.household = household_trip_ids(session, user)
         self.through_host = set()
         if user is not None and any(is_linked(t) for t in trips):
             from app.models import LinkedTrip
@@ -489,7 +501,7 @@ def unsure_members(session):
     """Members let in with only somebody's password, when a second step stands in
     between now (as `acting_managers`), or by a manager who came to be that way: for
     query(HouseholdMember). They are members like any other, except that they get no
-    automatic shares (D-300) until a manager says who they are
+    automatic shares, and theirs open for nobody (D-300), until a manager says who they are
     (`households.confirm_member`). Never whoever started the household, or manages it
     for sure."""
     from app import second_step

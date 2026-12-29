@@ -224,7 +224,8 @@ their Account page who manages it, what was done and who looked, and everyone on
 
 Under **Settings › Household**, **Share my new trips** lets everyone in your household view the trips
 you make from then on, or that your bookings make. It is off until you turn it on, and only you can.
-They can't change your trips, and don't see costs, packing or your journal. Trips you already have,
+They see the timeline with notes and booking references. They can't change your trips, and don't see
+costs, packing or your journal. Trips you already have,
 ones that are over when you add them and ones you import aren't shared.
 
 A trip's **Sharing** tab says who sees it through the household. **Stop sharing this trip with the

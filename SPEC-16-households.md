@@ -99,10 +99,18 @@ Families already plan together by being on the same trips. Two things are missin
   - **Who is told.** That somebody sees a trip through a household is shown to its owner and
     to that household only; to anyone else on the trip they are a viewer like the others (§5).
     Nobody is told who has the setting on. Whoever has it on is mailed when somebody joins, because one more
-    person will see their new trips.
+    person will see their new trips. Those mails go after the answer, or its time would tell how many
+    share. Whoever sees such a trip can tell that its owner shares, and the page says so.
+  - **It is never the viewer's own next trip.** A trip somebody sees only this way is in their
+    Trips list, last and under "Shared by your household" (`via_household` in the API). It is
+    not on Home, and never their next trip, countdown, next moment or matched theme (D-259). One shared
+    by hand, or joined on another server, is as before.
+  - **What a viewer sees** is said before the choice, and before a yes to an invitation: the
+    timeline with notes and booking references, as for any share, and no costs, packing or journal.
   - **Not to somebody whose place isn't sure** (SPEC-17 §3.2): let in with only a password, or by a manager made
     with one. Shares they had wait too, and open again when a manager says they belong
-    there. A login the owner hasn't agreed to (§6) isn't let in this way either.
+    there. It goes both ways: until then the trips they share open for nobody. The owner and the
+    household see on the Sharing tab who waits; anyone else on the trip doesn't see them listed. A login the owner hasn't agreed to (§6) isn't let in this way either.
   - **The person's own hand:** the setting, and everything about membership, takes the web or
     Run·dere's own app. No API token, connected app or MCP tool.
 
@@ -503,6 +511,7 @@ member is right (SPEC-17 §3.2) is on the web only.
 
 ## 11. Settled
 
-1. A manager can't see which members have the sharing setting on.
+1. A manager isn't told which members have the sharing setting on. Like any member, they can
+   tell from a trip that is shared with them.
 2. When parents separate, both may keep the children's profiles, by the copy in §6. A
    managed account stays in the household, with whoever still manages it.

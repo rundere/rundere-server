@@ -332,7 +332,7 @@
   <ul class="yn-share-list" style="list-style:none;padding:0;margin:6px 0;display:flex;flex-direction:column;gap:6px">
     {% for m in sharing.members %}
     <li style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-      <span>{{ icon('lock', 14) }} {{ m.username }} · can view{% if m.via_household %}, through the household{% endif %}</span>
+      <span>{{ icon('lock', 14) }} {{ m.username }} · {% if m.waiting %}waits for a manager of the household, can't view it yet{% else %}can view{% if m.via_household %}, through the household{% endif %}{% endif %}</span>
       {% if sharing.can_share and m.via_household %}
       <form method="post" action="/trips/{{ trip.id }}/share" style="margin:0">
         <input type="hidden" name="user_id" value="{{ m.id }}">

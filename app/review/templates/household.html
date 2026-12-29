@@ -70,7 +70,7 @@
       <li style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 0;border-bottom:1px solid var(--line)">
         <span style="flex:1 1 200px;overflow-wrap:anywhere"><strong>{{ p.name or p.username }}</strong>{% if p.name %}
           <span class="why">{{ p.username }}</span>{% endif %}{% if p.user_id == me_id %} (you){% endif %}
-          <span class="why">· {{ ("manager, waiting to be confirmed" if p.waits else "manager") if p.manager else "managed account" if p.managed and (manager or p.user_id == me_id) else "member" }}{% if p.unsure and not p.waits and not p.managed %}. Sees no trips shared with the household until a manager confirms them{% endif %}</span></span>
+          <span class="why">· {{ ("manager, waiting to be confirmed" if p.waits else "manager") if p.manager else "managed account" if p.managed and (manager or p.user_id == me_id) else "member" }}{% if p.unsure and not p.waits and not p.managed %}. No trips are shared with them, or by them, until a manager confirms them{% endif %}</span></span>
         {% if p.user_id in to_answer_members and not read_only %}
         <form method="post" action="/settings/household/members/{{ p.user_id }}/belongs" style="margin:0">
           <button class="act tiny" type="submit" aria-label="{{ p.username }} belongs here">They belong here</button></form>

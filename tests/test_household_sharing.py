@@ -585,7 +585,8 @@ def _let_in(ids, by, *, mfa=False, name="st-xan"):
     _signed_in(ids[by], mfa=mfa).post(f"{PAGE}/invite", data={"who": name})
     with SessionLocal() as s_:
         user = s_.get(m.User, xan)
-        households.accept(s_, user, households.incoming(s_, user)[0]["id"])
+        joined = households.accept(s_, user, households.incoming(s_, user)[0]["id"])
+    households.tell_joined(xan, joined)
     return xan
 
 
@@ -651,6 +652,9 @@ def test_let_in_with_a_proven_step_is_no_question(home):  # noqa: F811
     _enrol(home["ana"])
     _chooses(home["ben"])
     xan = _let_in(home, "ana", mfa=True)
+    with SessionLocal() as s_:                    # the fixture doesn't say who let Ben in
+        s_.get(m.HouseholdMember, home["ben"]).joined_with = "step"
+        s_.commit()
     _require()
     assert _sees(xan, _trip_of(home["ben"]))
 
@@ -679,6 +683,164 @@ def test_those_who_share_are_mailed_when_somebody_joins(home, mail):  # noqa: F8
     assert [to for to, _, body in mail if "You share new trips" in body] == ["st-ben@example.test"]
 
 
+@pytest.mark.parametrize("how", ["web", "api"])
+def test_the_answer_goes_out_before_any_of_those_mails(home, how, monkeypatch):  # noqa: F811
+    """Else the time it takes tells whoever joins how many there share."""
+    import asyncio
+    from app import email as email_mod
+    from app.main import app
+    for who in ("ana", "ben", "eve"):
+        _chooses(home[who])
+    xan = _user("st-xan")
+    _signed_in(home["ana"], mfa=False).post(f"{PAGE}/invite", data={"who": "st-xan"})
+    with SessionLocal() as s_:
+        invite = households.incoming(s_, s_.get(m.User, xan))[0]["id"]
+    happened = []
+    monkeypatch.setattr(email_mod, "send_email", lambda to, *a: happened.append(to) or True)
+    path = (f"{PAGE}/invitations/{invite}/accept" if how == "web"
+            else f"/api/v1/me/household/incoming/{invite}/accept")
+    cookie = "; ".join(f"{c.name}={c.value}" for c in _signed_in(xan, mfa=False).cookies.jar)
+    asked = []
+
+    async def receive():
+        if asked:
+            await asyncio.sleep(30)
+        asked.append(1)
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            assert message["status"] in (200, 303)
+        elif not message.get("more_body"):
+            happened.append("answered")
+    asyncio.run(app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                     "method": "POST", "path": path, "raw_path": path.encode(), "root_path": "",
+                     "scheme": "http", "query_string": b"", "client": ("127.0.0.1", 5000),
+                     "server": ("testserver", 80),
+                     "headers": [(b"host", b"testserver"), (b"origin", b"http://testserver"),
+                                 (b"content-length", b"0"), (b"cookie", cookie.encode())]},
+                    receive, send))
+    assert happened[0] == "answered"
+    assert sorted(happened[1:]) == [f"st-{n}@example.test" for n in ("ana", "ben", "eve", "xan")]
+
+
+def test_a_founder_who_steps_down_still_belongs(home):  # noqa: F811
+    _chooses(home["ben"])
+    ana = _signed_in(home["ana"], mfa=False)
+    ana.post(f"{PAGE}/members/{home['ben']}/manager")
+    ana.post(f"{PAGE}/step-down")
+    with SessionLocal() as s_:              # known for longer, so that only Ana is in question
+        s_.get(m.HouseholdMember, home["ben"]).joined_with = "step"
+        s_.commit()
+    _require()
+    assert _sees(home["ana"], _trip_of(home["ben"]))
+
+
+def test_what_somebody_unsure_shares_opens_for_nobody_until_they_are_confirmed(home):  # noqa: F811
+    xan = _let_in(home, "ana")
+    _chooses(xan)
+    before = _trip_of(xan)
+    assert _sees(home["ben"], before)
+    _enrol(home["ana"])
+    after = _trip_of(xan)
+    for trip in (before, after):
+        assert not _sees(home["ben"], trip)
+        with SessionLocal() as s_:
+            ben = s_.get(m.User, home["ben"])
+            assert trip not in scope.visible_trip_ids(s_, ben)
+            assert scope.household_trip_ids(s_, ben) == set()
+    page = _signed_in(xan, mfa=False).get(f"/trips/{after}").text
+    assert "waits for a manager of the household" in page and "can view, through" not in page
+    _signed_in(home["ana"], mfa=True).post(f"{PAGE}/members/{xan}/belongs")
+    assert _sees(home["ben"], before) and _sees(home["ben"], after)
+
+
+def test_the_sharing_tab_says_who_waits_and_only_to_the_household(home):  # noqa: F811
+    _chooses(home["ben"])
+    xan, friend = _let_in(home, "ana"), _user("st-fay")
+    trip = _trip_of(home["ben"])
+    with SessionLocal() as s_:
+        s_.add(m.TripMember(trip_id=trip, user_id=friend))
+        s_.commit()
+    _enrol(home["ana"])
+
+    def told(uid):
+        c = _signed_in(uid, mfa=False)
+        tab = re.search(r'id="sec-sharing".*?</section>', c.get(f"/trips/{trip}").text, re.S)
+        api = {x["user_id"]: x["waiting"]
+               for x in c.get(f"/api/v1/trips/{trip}/shares").json()["shares"]}
+        return tab.group(0), api
+    tab, api = told(home["ben"])
+    assert "st-xan · waits for a manager" in tab and api[xan] is True and api[friend] is False
+    tab, api = told(friend)
+    assert "st-xan" not in tab and "waits" not in tab and xan not in api
+
+
+# ------------------------------------------------------------------ a relative's trip isn't yours
+def test_a_relatives_trip_is_never_your_next_one(w):  # noqa: F811
+    """It is sooner than Ben's own, and stays in his Trips list, last and marked."""
+    from app import trip_themes
+    from app.trips import nextup
+    _family(w, "ben")
+    hers = _new(w, "ana", "Hs hers")
+    late = (datetime.now(timezone.utc) + timedelta(days=60)).date().isoformat()
+    with SessionLocal() as s_:
+        s_.add(m.TripActivity(trip_id=hers, type="note", starts_at=f"{SOON}T09:00",
+                              values={"title": "Hs her walk", "when": f"{SOON}T09:00"}))
+        s_.commit()
+
+    def dash():
+        return w.client.get("/api/v1/dashboard?window_h=168", headers=w.heads["ben"]).json()
+    try:
+        assert dash()["next_trip"] is None and dash()["next_activity"] is None
+        his = _new(w, "ben", "Hs his", late)
+        out = dash()
+        assert out["next_trip"]["id"] == his and out["next_activity"] is None
+        assert (out["upcoming_count"], out["trip_count"]) == (1, 2)
+        front = w.client.get("/", headers=w.heads["ben"]).text
+        assert "Hs his" in front and "Hs hers" not in front and "Hs her walk" not in front
+        with SessionLocal() as s_:
+            ben = s_.get(m.User, w.ids["ben"])
+            assert trip_themes.next_trip(s_, ben, nextup.now_key()).id == his
+        page = w.client.get("/trips", headers=w.heads["ben"]).text
+        assert page.index("Hs his") < page.index("Shared by your household") < page.index("Hs hers")
+        api = {t["id"]: t["via_household"] for t in
+               w.client.get("/api/v1/trips", headers=w.heads["ben"]).json()}
+        assert api == {hers: True, his: False}
+        _by_hand(w, "ana", hers, "ben")                     # one shared by hand is as before
+        assert dash()["next_trip"]["id"] == hers
+        assert "Shared by your household" not in w.client.get(
+            "/trips", headers=w.heads["ben"]).text
+    finally:
+        with SessionLocal() as s_:
+            s_.query(m.TripActivity).filter_by(trip_id=hers).delete()
+            s_.commit()
+
+
+def test_seeing_someone_on_a_relatives_trip_is_not_agreeing_to_them(w):  # noqa: F811
+    """Sam's trip has Cam waiting, and Ben is on it. Ana's, shared by her, has Cam let in."""
+    _family(w, "ben")
+    hers = _new(w, "ana")
+    with SessionLocal() as s_:
+        his = m.Trip(name="Hs sams", owner_id=w.ids["sam"], start_date=SOON)
+        s_.add(his)
+        s_.flush()
+        s_.add_all([m.TripTraveler(trip_id=his.id, traveler_id=w.travellers["ben"]),
+                    m.TripTraveler(trip_id=his.id, traveler_id=w.travellers["cam"],
+                                   awaiting_owner=True),
+                    m.TripTraveler(trip_id=hers, traveler_id=w.travellers["cam"])])
+        s_.commit()
+        assert roster.waits_for(s_, w.ids["ben"], [w.travellers["cam"]]) == {w.travellers["cam"]}
+
+
+def test_what_viewers_see_is_said_before_the_choice(w):  # noqa: F811
+    w.create()
+    w.post("ana", "invite", who=w.name("ben"))
+    own, asked = (" ".join(w.page(x).split()) for x in ("ana", "ben"))
+    assert "with its notes and booking references" in own and "can tell" in own
+    assert "with their notes and booking references" in asked
+
+
 # ------------------------------------------------------------------ the migration's way back
 def test_going_back_leaves_no_share_behind():
     from alembic.migration import MigrationContext
@@ -696,10 +858,15 @@ def test_going_back_leaves_no_share_behind():
         for i, via in (("a", True), ("b", False)):
             c.execute(m.TripMember.__table__.insert().values(id=i, trip_id="t", user_id=i,
                                                              via_household=via))
-        c.execute(m.HouseholdMember.__table__.insert().values(user_id="a", household_id="h"))
+        for i, by in (("a", "a"), ("b", "a")):                    # who started it, and one named
+            c.execute(m.HouseholdMember.__table__.insert().values(
+                user_id=i, household_id="h", role="manager", manager_by=by))
         with Operations.context(MigrationContext.configure(c)):
             mod.downgrade()
             mod.upgrade()
             mod.upgrade()
         assert c.execute(sa.text("SELECT id, via_household FROM trip_members")).all() == [("b", 0)]
-        assert c.execute(sa.text("SELECT shares_since FROM household_members")).all() == [(None,)]
+        assert c.execute(sa.text("SELECT shares_since FROM household_members")
+                         ).all() == [(None,)] * 2
+        assert c.execute(sa.text("SELECT user_id, joined_with FROM household_members "
+                                 "ORDER BY user_id")).all() == [("a", "step"), ("b", None)]

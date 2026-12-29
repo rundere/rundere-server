@@ -24,8 +24,9 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
-from app import authn, confirm, managed_accounts as managed, oidc, second_step
+from app import authn, confirm, households, managed_accounts as managed, oidc, scope, second_step
 from app import account_deletion as deletion
 from app.config import settings
 from app.confirm import web_user
@@ -58,7 +59,8 @@ def _link_url(request: Request, code: str) -> str:
     return f"{base.rstrip('/')}{LINK}#{code}"
 
 
-def _show_link(request: Request, session: Session, user: User, make) -> HTMLResponse:
+def _show_link(request: Request, session: Session, user: User, make, *,
+               created: bool = False) -> HTMLResponse:
     """The link is shown once, in this answer: never in a redirect's address, never
     stored in the clear."""
     if (first := _unconfirmed(request, user)) is not None:
@@ -70,8 +72,12 @@ def _show_link(request: Request, session: Session, user: User, make) -> HTMLResp
         session.rollback()
         return RedirectResponse(f"{PAGE}?err={quote_plus(str(why))}#accounts", status_code=303)
     account = session.get(User, made[0][0])
-    return _page(request, session, user, sign_in_link=_link_url(request, made[0][1]),
+    resp = _page(request, session, user, sign_in_link=_link_url(request, made[0][1]),
                  link_for=account.username, link_hours=managed.LINK_HOURS)
+    if created:
+        home = scope.household_of(session, user)
+        resp.background = BackgroundTask(households.tell_sharers, account.id, home.household_id)
+    return resp
 
 
 @router.post(ACCOUNTS, response_class=HTMLResponse)
@@ -82,7 +88,7 @@ def account_create(request: Request, username: str = Form(""), name: str = Form(
         raise HTTPException(status_code=404, detail="not found")
     return _show_link(request, session, user, lambda: managed.create(
         session, user, request, username=username, name=name, email=email,
-        person_id=int(person) if person else None))
+        person_id=int(person) if person else None), created=True)
 
 
 @router.post(ACCOUNTS + "/{account_id}/link", response_class=HTMLResponse)

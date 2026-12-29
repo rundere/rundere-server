@@ -205,7 +205,7 @@ What was given away with only a password doesn't outlive the person's second ste
   (`household_members.invited_by`, `joined_with`; `household_invites.made_with`). One let in with
   only a password, or by a manager who was made with one, waits under the same conditions and the same 30
   days. They stay a member; what waits is only what the household shares by itself (D-300): they
-  get no new trips, and don't see the ones they had, until a manager says that they belong there, on
+  get no new trips, don't see the ones they had, and those they share open for nobody, until a manager says that they belong there, on
   this page or the household's. A manager who is sure can, or the one who invited them. **Remove** takes
   them out. The trips made meanwhile stay unshared. `scope.unsure_members` decides.
 - *(build)* **Sharing new trips with the household** (D-300), when only a password had turned it on in those 30 days, is

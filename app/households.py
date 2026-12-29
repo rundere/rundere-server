@@ -542,7 +542,8 @@ def create(session: Session, user, name: str) -> str:
     home = Household(name=name)
     session.add(home)
     session.flush()
-    _join(session, user.id, home.id, MANAGER)
+    # Nobody let them in, so there is nothing to be unsure of, also once they step down.
+    _join(session, user.id, home.id, MANAGER, joined_with=STEP)
     _log(session, user.id, user.id, "household_created")
     session.commit()
     return home.id
@@ -1348,14 +1349,15 @@ def _for_me(session: Session, user, invite_id: str) -> HouseholdInvite:
     return row
 
 
-def accept(session: Session, user, invite_id: str) -> None:
-    """Join. Saying yes twice is safe."""
+def accept(session: Session, user, invite_id: str) -> str | None:
+    """Join. Saying yes twice is safe. Returns the household when they joined it just
+    now: the caller hands it to `tell_joined` once the answer has been sent."""
     _hold_account(session, user.id)
     row = _for_me(session, user, invite_id)
     current = _member(session, user.id)
     if (current is not None and row.answer == ACCEPTED
             and current.household_id == row.household_id):
-        return
+        return None
     if _open(session, HouseholdInvite.id == row.id).first() is None:
         raise Refused("That invitation has ended. Ask for a new one.")
     if current is not None:
@@ -1367,18 +1369,28 @@ def accept(session: Session, user, invite_id: str) -> None:
     _log(session, user.id, user.id, "household_joined")
     home_id = row.household_id
     session.commit()
-    _tell(session, user.id, "You joined a household.")
-    tell_sharers(session, home_id, but=user.id)
+    return home_id
 
 
-def tell_sharers(session: Session, household_id: str, *, but: str) -> None:
-    """Whoever shares their new trips with the household now shares them with one more,
-    `but`. Told to them alone: nobody else learns that they do (§11)."""
-    for (user_id,) in session.query(HouseholdMember.user_id).filter(
-            HouseholdMember.household_id == household_id, HouseholdMember.user_id != but,
-            HouseholdMember.shares_since.isnot(None)).order_by(HouseholdMember.user_id).all():
-        _tell(session, user_id, "Someone joined it. You share new trips with your household, so "
-              "they can view the ones you make from now on. You can turn that off.")
+def tell_joined(user_id: str, household_id: str) -> None:
+    """The mails about somebody who joined. After the answer and in a session of its own:
+    each takes time, and how long the answer took would tell how many there share (§11)."""
+    from app.db import SessionLocal
+    with SessionLocal() as session:
+        _tell(session, user_id, "You joined a household.")
+    tell_sharers(user_id, household_id)
+
+
+def tell_sharers(user_id: str, household_id: str) -> None:
+    """Whoever shares their new trips now shares them with one more, and only they hear
+    it. After the answer, as `tell_joined`: also of an account a manager made."""
+    from app.db import SessionLocal
+    with SessionLocal() as session:
+        for (sharer,) in session.query(HouseholdMember.user_id).filter(
+                HouseholdMember.household_id == household_id, HouseholdMember.user_id != user_id,
+                HouseholdMember.shares_since.isnot(None)).order_by(HouseholdMember.user_id).all():
+            _tell(session, sharer, "Someone joined it. You share new trips with your household, "
+                  "so they can view the ones you make from now on. You can turn that off.")
 
 
 def _let_in_by(session: Session, row: HouseholdInvite) -> str | None:
@@ -1550,7 +1562,7 @@ def by_operator(session: Session, user, beside: str | None = None) -> str:
         if other is None:
             return f"{user.username} isn't in a household"
         _lock(session, other.household_id)
-        _join(session, user.id, other.household_id, MANAGER)
+        _join(session, user.id, other.household_id, MANAGER, joined_with=STEP)
         me = _member(session, user.id)
     else:
         _lock(session, me.household_id)
@@ -1559,7 +1571,7 @@ def by_operator(session: Session, user, beside: str | None = None) -> str:
             return f"{user.username} can't manage the household"
         me.role = MANAGER
         me.manager_by, me.manager_at = me.manager_by or user.id, me.manager_at or _now()
-    me.made_with = STEP
+    me.made_with = me.joined_with = STEP
     session.flush()
     _mark(session, STEP, TravelerIdentity.household_id == me.household_id)
     from app import managed_accounts

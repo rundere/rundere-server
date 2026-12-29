@@ -266,26 +266,34 @@ def _list_context(session: Session, q: str, status: str, user=None,
         d["by_support"] = support and scope._trip_by_support(session, user, t, loaded)
         return d
 
+    # Last, under a heading of their own: a relative's trips don't bury the person's (D-300).
+    household = [t for (t, _) in in_tab[tab] if t.id in loaded.household]
+    in_order = {**in_tab, tab: [(t, st) for (t, st) in in_tab[tab]
+                                if t.id not in loaded.household]}
     groups = []
     if tab == "upcoming":
         for key, label in STATUS_LABELS:
             if key == "past":
                 continue
             # In progress first, then upcoming — both ascending by start.
-            members = sorted((t for (t, st) in in_tab[tab] if st == key),
+            members = sorted((t for (t, st) in in_order[tab] if st == key),
                              key=lambda t: t.start_date or "")
             if members:
                 groups.append({"label": label,
                                "trips": [disp(t) for t in members]})
     else:
         # Most recent first, one group per year.
-        members = sorted((t for (t, _) in in_tab[tab]),
+        members = sorted((t for (t, _) in in_order[tab]),
                          key=lambda t: t.start_date or t.end_date or "", reverse=True)
         for t in members:
             year = (t.start_date or t.end_date or "")[:4] or "Undated"
             if not groups or groups[-1]["label"] != year:
                 groups.append({"label": year, "trips": []})
             groups[-1]["trips"].append(disp(t))
+    if household:
+        household.sort(key=lambda t: t.start_date or t.end_date or "", reverse=tab != "upcoming")
+        groups.append({"label": "Shared by your household",
+                       "trips": [disp(t) for t in household]})
 
     other = "past" if tab == "upcoming" else "upcoming"
     return {
@@ -447,10 +455,13 @@ def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
     can_share = scope.can_share_trip(user, trip) and not demo.read_only()
 
     through = household_sharing.marked(session, user, trip)
+    waiting = household_sharing.waiting(session, trip)
+    members = [u for u in members if u.id in through or u.id not in waiting]
     home = {uid for uid, _ in scope.household_people(session, user)}
 
     def people(users):
         return [{"id": u.id, "username": u.username, "via_household": u.id in through,
+                 "waiting": u.id in waiting,
                  "household": u.id in home} for u in users]
 
     return {"sharing": {
