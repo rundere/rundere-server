@@ -20,7 +20,9 @@
     {% if link.details %}<li>Notes on timeline items, and booking references</li>
     {% else %}<li>No notes or booking references. Names, addresses, and a drive's stops and distance are sent,
       even if Run·dere filled them in from a link in Source</li>{% endif %}
-    <li>Never costs, documents, Discover, packing, journals or anyone's preferences</li>
+    {% if link.role == "traveller" %}<li>The costs they are part of: what was spent, who paid, everyone's share and who owes whom. No
+      notes or comments on a cost, no planned costs, and no cost they aren't part of</li>{% endif %}
+    <li>Never {% if link.role != "traveller" %}costs, {% endif %}documents, Discover, packing, journals or anyone's preferences</li>
   </ul>
   <p class="bp-trip-notes">The copy lives on their server. You can remove them at any time, but what already reached
     their server can't be called back.</p>

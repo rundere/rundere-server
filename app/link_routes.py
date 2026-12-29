@@ -257,6 +257,10 @@ def _in_hand(link_id: str):
                 del _editing[link_id]
 
 
+def _asked(request: Request) -> set[str]:
+    return link_payload.accepts(request.headers.get(link_payload.ACCEPTS))
+
+
 def _same(header: str, etag: str) -> bool:
     """If-None-Match. A proxy that compresses marks the tag as weak."""
     return any(t.strip().removeprefix("W/") == etag for t in header.split(","))
@@ -272,12 +276,15 @@ def trip(request: Request, link=Depends(_link), session: Session = Depends(get_s
         # The owner is away (deactivated, or waiting to be deleted). It may come
         # back, so not a 410, which would delete the copy (§5.4).
         raise HTTPException(404)
-    # Said by a guest's server that can edit (§9). One that can't gets what it always got.
-    asked = link_payload.EDITING in request.headers.get(link_payload.ACCEPTS, "").split(",")
+    # Said by a guest's server that can edit (§9), and one that reads costs (D-298). One
+    # that can't gets what it always got.
+    asked = _asked(request)
     try:
         doc = link_payload.document(session, link, found,
                                     server_id=server_identity.server_id(session),
-                                    editing=asked and link_edits.may_edit(session, link, found))
+                                    editing=link_payload.EDITING in asked
+                                    and link_edits.may_edit(session, link, found),
+                                    costs=link_payload.COSTS in asked)
         data, etag = link_payload.encode(doc)
         fresh = _same(request.headers.get("if-none-match", ""), etag)
         if not fresh:
@@ -306,12 +313,13 @@ def _answer(status: int, data: bytes | None = None, etag: str | None = None,
 
 # The credential is looked up before the body is read: `link_id` stays in front.
 @router.post("/link/v1/trip/edits")
-def edit(link_id: str = Depends(_editor), raw: bytes = Depends(_change),
+def edit(request: Request, link_id: str = Depends(_editor), raw: bytes = Depends(_change),
          session: Session = Depends(get_session)):
     try:
         change = link_edits.read(raw)
         with _in_hand(link_id):
-            ref, data, etag = link_edits.apply(session, link_id, change)
+            ref, data, etag = link_edits.apply(session, link_id, change,
+                                               costs=link_payload.COSTS in _asked(request))
     except link_edits.Refused as why:
         session.rollback()
         return _answer(link_edits.STATUS[why.code], why.current, why.etag, code=why.code)

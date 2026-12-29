@@ -76,7 +76,8 @@
     <div class="field"><label for="link-new">{{ "Name, if they're new" if links.travellers else "Their name" }}</label>
       <input class="input" id="link-new" name="name" maxlength="128" autocomplete="off" {% if not links.travellers %}required{% endif %}>
       <p class="yn-help">Someone new is added to the trip's travellers.</p></div>
-    <p class="yn-help">A traveller's copy always includes notes and booking references.
+    <p class="yn-help">A traveller's copy always includes notes and booking references, and the
+      costs they are part of, to read.
       Someone with an account here isn't listed: they open the trip by signing in.</p>
     {% if links.can_email %}
     <div class="field"><label for="link-traveller-email">Email the link to (optional)</label>

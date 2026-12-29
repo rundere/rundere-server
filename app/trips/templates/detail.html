@@ -107,6 +107,8 @@
     <button type="button" role="tab" class="yn-tab" data-tab="journal" data-action="tab">Journal</button>
     {% if linked_captures %}<button type="button" role="tab" class="yn-tab" data-tab="captures" data-action="tab">Captures</button>{% endif %}
     {% elif linked %}
+    {# D-298: only where the host sends the costs this person is part of. #}
+    {% if costs.hosted %}<button type="button" role="tab" class="yn-tab" data-tab="costs" data-action="tab">Costs</button>{% endif %}
     {# SPEC-14 §6.2: their own journal, kept here, about a trip kept elsewhere. #}
     <button type="button" role="tab" class="yn-tab" data-tab="journal" data-action="tab">Journal</button>
     {% endif %}
@@ -230,6 +232,11 @@
 {% include "_journal_section.html" %}
 </div>
 {% elif linked %}
+{% if costs.hosted %}
+<div class="yn-tabpanel" role="tabpanel" data-tab="costs">
+{% include "_costs_section.html" %}
+</div>
+{% endif %}
 <div class="yn-tabpanel" role="tabpanel" data-tab="journal">
 {% include "_journal_section.html" %}
 </div>

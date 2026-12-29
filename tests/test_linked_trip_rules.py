@@ -61,6 +61,9 @@ def linked(world, request, monkeypatch):   # noqa: F811
             {"role": "manager"})
         if request.param == "traveller":
             _takes_changes(s, ana, monkeypatch)
+        else:                                         # the walk before may have been the other
+            s.query(m.LinkedTrip).filter_by(trip_id=ana.joined["trip_id"]).update(
+                {"role": "viewer", "editing": False})
         # A walk before this one may have closed her household or taken her out of it.
         if s.get(m.HouseholdMember, ana.user.id) is None:
             home = m.Household(name="again")
@@ -237,7 +240,7 @@ def test_every_answer_to_an_agent_says_whose_words_they_are(linked):
     """SPEC-14 §7. Every tool that reads is asked; the ones whose answer holds a word of
     the copy have to say that another server wrote it."""
     rpc, bad, held = _tools(linked.client, linked.ana.user), [], set()
-    words = [f"{linked.ana.mark} {w}" for w in ("joined trip", "bistro", "host")]
+    words = [f"{linked.ana.mark} {w}" for w in ("joined trip", "bistro", "host", "hosted cost")]
     for tool in rpc("tools/list", {})["tools"]:
         name, takes = tool["name"], tool["inputSchema"]
         if not name.startswith(("get_", "list_", "dashboard")):
@@ -249,6 +252,7 @@ def test_every_answer_to_an_agent_says_whose_words_they_are(linked):
             if "from_another_server" not in out:
                 bad.append(name)
     assert held >= {"list_trips", "get_trip", "list_trip_travelers"}
+    assert ("list_expenses" in held) == linked.editable              # D-298
     assert not bad, bad
     # On their own trip, what somebody changed from another server is; without that, nothing.
     own = rpc("tools/call", {"name": "get_trip", "arguments": {"trip_id": linked.ana.trip_id}})

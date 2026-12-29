@@ -257,7 +257,7 @@ def _ended(session: Session, link: LinkedTrip) -> None:
     trip = session.get(Trip, link.trip_id) if link.trip_id else None
     link.trip_id = None                  # first, or purge_trip takes the link too
     link.credential_ct = link.invite_hash = link.etag = link.next_at = link.last_error = None
-    link.state, link.tried_at = ENDED, _now()
+    link.costs, link.state, link.tried_at = None, ENDED, _now()
     session.flush()
     if trip is not None and scope.is_linked(trip):
         purge_trip(session, trip, link_id=link.id)
@@ -462,6 +462,33 @@ def _timeline(session: Session, link: LinkedTrip, trip: Trip, sent: list[dict],
     return not elsewhere
 
 
+def _costs(link: LinkedTrip, sent: dict | None, people: dict[str, int]) -> dict | None:
+    """The host's costs with this copy's people in them (D-298). They stay one document, on
+    the link: as rows of their own they would be added up here, from a list that isn't
+    everybody's, and counted wherever costs are."""
+    if sent is None:
+        return None
+
+    def here(row: dict) -> dict:
+        return row | {k: people.get(row[k]) for k in ("person", "paid_by", "from", "to")
+                      if k in row}
+    space = uuid.UUID(link.id)
+    return sent | {
+        "list": [{**here(c), "id": str(uuid.uuid5(space, c["ref"])),
+                  "shares": [here(s) for s in c["shares"]]} for c in sent["list"]],
+        "balances": [here(b) for b in sent["balances"]],
+        "transfers": [here(t) for t in sent["transfers"]]}
+
+
+def costs(session: Session, user, trip) -> dict | None:
+    """What the host sent of this person's costs. None for a trip of this server's own, and
+    where the host sends none."""
+    if not scope.edits_through_host(session, user, trip):
+        return None
+    link = of(session, trip)
+    return link.costs if link is not None else None
+
+
 def _write(session: Session, link: LinkedTrip, doc: dict | None, etag: str | None) -> None:
     """Make the copy what the host sent, or note that nothing changed. The caller holds
     the link (`_hold`) and commits."""
@@ -474,8 +501,9 @@ def _write(session: Session, link: LinkedTrip, doc: dict | None, etag: str | Non
         _set(trip, name=sent["name"], start_date=sent["start_date"], end_date=sent["end_date"],
              cancelled_at=(trip.cancelled_at or now) if sent["cancelled"] else None,
              notes=sent.get("notes"), cancel_reason=sent.get("cancel_reason"))
-        whole = _timeline(session, link, trip, doc["timeline"],
-                          _people(session, link, trip, doc["people"]))
+        people = _people(session, link, trip, doc["people"])
+        whole = _timeline(session, link, trip, doc["timeline"], people)
+        link.costs = _costs(link, doc.get("costs"), people)
         trip.updated_at = now
         link.role, link.name, link.etag = doc["role"], sent["name"], etag if whole else None
         link.editing = doc.get("editing", False)

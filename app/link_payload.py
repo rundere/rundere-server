@@ -9,6 +9,8 @@ fields and pins may say, by the rules a trip file follows (SPEC-13 §7.6).
 - **`editing`** (§9), only for a traveller's link whose server asked for it: proposed times
   and items that are only proposed, the trip's own notes and cancellation reason, and each
   item's `version`. An older guest server never asks, and gets what it always got.
+- **`costs`** (D-298), only with `editing` and only for a server that asked for them too:
+  the costs this person is part of (app/link_costs.py).
 - **References.** A trip's and an item's are their row ids, random and useless
   without a credential or an account. A traveller's id is a small number that means
   the same person on every trip here, so theirs is a keyed digest: steady for this
@@ -26,7 +28,7 @@ from pathlib import Path
 import jsonschema
 from sqlalchemy.orm import Session
 
-from app import scope
+from app import link_costs, scope
 from app.archive import _s
 from app.models import TravelerIdentity, TripTraveler, User
 from app.trip_links import MAX_ITEMS, MAX_TAGS, NAME_MAX
@@ -38,8 +40,9 @@ VERSION = 1
 MAX_BYTES = 5 * 1024 * 1024              # what a guest's server accepts (§7)
 MAX_PEOPLE = 200
 # What a guest's server adds to its request when it can edit (§9). A host that doesn't know
-# it answers as before, and one that does ignores it for a viewer.
-ACCEPTS, EDITING = "Rundere-Accepts", "editing"
+# it answers as before, and one that does ignores it for a viewer. Words with commas and no
+# spaces: the first hosts that took changes compare each one as it stands.
+ACCEPTS, EDITING, COSTS = "Rundere-Accepts", "editing", "costs"
 _SCHEMA = Path(__file__).resolve().parent.parent / "schemas" / "link" / "v1" / "trip.schema.json"
 
 
@@ -60,6 +63,16 @@ def _validator() -> jsonschema.Draft202012Validator:
 def check(doc: dict) -> None:
     if next(_validator().iter_errors(doc), None) is not None:
         raise Refused
+
+
+def accepts(header: str | None) -> set[str]:
+    return {word.strip() for word in (header or "").split(",")}
+
+
+def costs_fit(block: dict) -> bool:
+    """For the guest's server, which goes without costs that don't fit and keeps the trip."""
+    schema = _validator().schema["properties"]["costs"]
+    return next(jsonschema.Draft202012Validator(schema).iter_errors(block), None) is None
 
 
 def person_ref(link, traveler_id: int) -> str:
@@ -93,7 +106,8 @@ def _proposed(a, people: dict[str, str]) -> dict | None:
             "by": people.get(a.proposed_by or ""), "suggested": a.proposed_by is None}
 
 
-def document(session: Session, link, trip, *, server_id: str, editing: bool = False) -> dict:
+def document(session: Session, link, trip, *, server_id: str, editing: bool = False,
+             costs: bool = False) -> dict:
     """`server_id` is the caller's to read, before it takes a lock (app/server_identity.py)."""
     notes = booking = bool(link.details)
     items = [a for a in scope.linked_activities(session, trip, proposals_too=editing)
@@ -143,13 +157,21 @@ def document(session: Session, link, trip, *, server_id: str, editing: bool = Fa
         for a, item in zip(items, doc["timeline"], strict=True):
             item["proposed"] = _proposed(a, people)
             item["version"] = version(item)
+        if costs:
+            block = link_costs.block(session, link, trip, refs, MAX_BYTES - len(_bytes(doc)))
+            if block is not None:
+                doc["costs"] = block
     return doc
+
+
+def _bytes(doc: dict) -> bytes:
+    return json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def encode(doc: dict) -> tuple[bytes, str]:
     """(the bytes to send, their ETag). The tag is of what is sent and nothing
     else, so a change the guest may not see doesn't show in it either."""
-    data = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    data = _bytes(doc)
     if len(data) > MAX_BYTES:
         raise TooLarge
     return data, f'"{hashlib.sha256(data).hexdigest()[:32]}"'

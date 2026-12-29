@@ -116,6 +116,14 @@ def _fmt(d: Decimal | None) -> str | None:
     return None if d is None else format(d.normalize(), "f")
 
 
+def converted(e, trip_currency: str | None) -> str | None:
+    """An expense's amount in the trip's currency, as it is shown; None without a rate."""
+    if e.rate is None:
+        return None
+    return _fmt((Decimal(e.amount) * Decimal(e.rate)).quantize(
+        quantum(trip_currency or e.currency), rounding=ROUND_HALF_UP))
+
+
 # --------------------------------------------------------------------------- rates
 def discover_rate(session: Session, trip_id: str, user_id: str | None,
                   frm: str, to: str) -> Decimal | None:

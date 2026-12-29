@@ -393,10 +393,10 @@ def test_a_link_has_two_changes_in_hand_at_most(w, ed, monkeypatch):   # noqa: F
         threading.Event()
     was = link_edits.apply
 
-    def slow(*a):
+    def slow(*a, **kw):
         inside.release()
         assert go.wait(20)
-        return was(*a)
+        return was(*a, **kw)
     monkeypatch.setattr(link_edits, "apply", slow)
     got = []
     first = [threading.Thread(target=lambda: got.append(ed.add().status_code)) for _ in range(2)]

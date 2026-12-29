@@ -119,7 +119,8 @@ _ENTRIES: tuple[Entry, ...] = (
           export_note="where the person's own imports came from, on the rows they made, so "
                       "the server they left knows them again (D-295); never a linked copy's"),
     Entry("linked_trips", ACCOUNT, EXPORT_NEVER, DELETE, _u("user_id"),
-          export_note="a credential for a trip on another server (SPEC-14 §6.1)",
+          export_note="a credential for a trip on another server (SPEC-14 §6.1), and what "
+                      "that server sent of the person's costs there (D-298)",
           deletion_note="ciphertext and copy included; the host is told after the commit, "
                         "and one that can't be reached doesn't hold it up"),
     Entry("households", ACCOUNT, EXPORT_OWN, CONDITIONAL,

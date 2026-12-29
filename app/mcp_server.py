@@ -455,7 +455,9 @@ def list_expenses(trip_id: TripId) -> dict[str, Any]:
     currency, and the suggested payments that settle everyone up — only actuals
     count towards these. PLANNED (`plan`): the budget — planned items (one amount
     each for the travellers tagged on it), drafts from research not yet kept, and planned vs
-    actual by category. Anything with no exchange rate is in `unconverted`."""
+    actual by category. Anything with no exchange rate is in `unconverted`. On a trip with
+    `hosted_on` it is what that server sent of the user's own costs: read-only, no plan,
+    and `unlisted` counts the ones that aren't in the list."""
     return _run(api_v1.api_expenses, trip_id=trip_id)
 
 

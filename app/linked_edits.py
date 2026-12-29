@@ -393,7 +393,7 @@ def send(session: Session, user, trip_id: str, change: Change,
     except HostError as ex:
         raise _not_answered(link_id, token, host, ex) from None
     if said.refused == NOT_ALLOWED:
-        _let_go(link_id, token, etag=None, editing=False)
+        _let_go(link_id, token, etag=None, editing=False, costs=None)
     elif said.trip is None:
         _let_go(link_id, token)
     else:
