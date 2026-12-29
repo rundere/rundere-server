@@ -889,6 +889,30 @@ if DEPS:
             for model in (m.HomeProfile, m.DiscoveryProfile, m.PackingProfile):
                 assert not s.query(model).filter_by(traveler_id=wren.id).count()
 
+    @pytest.mark.parametrize("when", ["before", "after"])
+    def test_carrying_on_brings_in_those_a_stop_left_out_of_the_household(sent, monkeypatch, when):
+        ada = _user("ada")
+        with SessionLocal() as s:
+            households.create(s, s.get(m.User, ada.id), "Imx Kelp")
+        c, real, data = _web(ada), households.bring_in, _change(
+            sent["zip"], edit={"people.json": _in_household})
+        n = re.search(r'name="household-(\d+)"', _offer(c, data)[1])[1]
+
+        def stops(*a):
+            if when == "after":
+                real(*a)
+            raise OSError("no space left")
+        monkeypatch.setattr(households, "bring_in", stops)
+        _import(ada, data, c, **{f"household_{n}": "1"})
+        assert import_jobs.state(ada.id)["status"] == "stopped"
+        monkeypatch.setattr(households, "bring_in", real)
+        assert c.post("/account/import/carry-on").status_code == 303
+        doc = import_jobs.state(ada.id)
+        assert doc["status"] == "done" and not doc["notes"]
+        with SessionLocal() as s:
+            assert s.query(m.TravelerIdentity).filter_by(
+                owner_id=ada.id, display_name="Wren Vale").one().household_id is not None
+
     def test_an_import_is_nobodys_yes_and_keeps_their_own_no(sent):
         def answers(value):
             return _lofoten(lambda d: d.update(my_preferences={

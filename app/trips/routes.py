@@ -3498,9 +3498,8 @@ def _al_body_for_activity(activity: TripActivity, collection_id: str,
     """Map one TripActivity onto the AdventureLog object it becomes.
 
     Returns (kind, body) where kind is "transportation" | "lodging" | "note" —
-    the three create_* methods on AdventureLogClient. `is_public: True`
-    matches the collection push_adventurelog always creates as public; every
-    child object must agree or AdventureLog's own validation rejects it."""
+    the three create_* methods on AdventureLogClient. Who can see it is not said
+    here: the push gives every object its collection's `is_public` (D-301)."""
     v = activity.values or {}
     t = activity_types.get_type(activity.type)
     title = t.title(v) or "Untitled"
@@ -3535,7 +3534,7 @@ def _al_body_for_activity(activity: TripActivity, collection_id: str,
             "origin_latitude": origin_lat, "origin_longitude": origin_lon,
             "destination_latitude": dest_lat, "destination_longitude": dest_lon,
             "link": link, "description": description,
-            "is_public": True, "collection": collection_id,
+            "collection": collection_id,
         }
         if activity.type == "flight":
             body["flight_number"] = v.get("flightNumber")
@@ -3550,7 +3549,7 @@ def _al_body_for_activity(activity: TripActivity, collection_id: str,
             "location": v.get("address"), "reservation_number": v.get("confirmation"),
             "link": link, "description": v.get("notes") or None,
             "type": _al_lodging_type(v.get("type")),
-            "is_public": True, "collection": collection_id,
+            "collection": collection_id,
         }
         return "lodging", {k: v for k, v in body.items() if v is not None}
 
@@ -3558,22 +3557,23 @@ def _al_body_for_activity(activity: TripActivity, collection_id: str,
     body = {
         "name": title, "content": content, "links": [link] if link else None,
         "date": (v.get("when") or "")[:10] or None,
-        "is_public": True, "collection": collection_id,
+        "collection": collection_id,
     }
     return "note", {k: v for k, v in body.items() if v is not None}
 
 
 @router.post("/{trip_id}/push-adventurelog", response_class=HTMLResponse)
-def push_adventurelog(trip_id: str, request: Request, session: Session = Depends(get_session)):
-    """Create a PUBLIC AdventureLog collection from this trip and link it — the
+def push_adventurelog(trip_id: str, request: Request, public: str = Form(""),
+                      session: Session = Depends(get_session)):
+    """Create an AdventureLog collection from this trip and link it — the
     collection ONLY, empty. Pushing the trip's activities and discovery findings
     into it is done afterwards from the managed sync page (/adventurelog), which
     deduplicates against what's already there. (Before 3.8 this route also did a
     one-shot activity push; that moved to the sync page so even the first push is
     selective and dup-safe.)
 
-    Public by default so the collection can be direct-linked from outside
-    AdventureLog. Idempotent on the collection itself: a trip already linked is
+    Private unless the person ticks "Make it public" (D-301): what goes into it
+    holds dates, addresses and booking references. Idempotent on the collection itself: a trip already linked is
     left alone — we never create a second collection for the same trip."""
     trip = scope.trip_or_none(session, request, trip_id)
     if trip is None:
@@ -3587,7 +3587,7 @@ def push_adventurelog(trip_id: str, request: Request, session: Session = Depends
         return _push_msg("Add a start and end date first — AdventureLog needs both.")
     try:
         status, parsed, raw = client.create_collection(
-            trip.name, trip.start_date, trip.end_date, is_public=True)
+            trip.name, trip.start_date, trip.end_date, is_public=public == "1")
     except Exception as ex:                              # network/adapter error
         return _push_failed(ex)
     if status >= 400 or not isinstance(parsed, dict) or not parsed.get("id"):
@@ -3645,19 +3645,28 @@ def _finding_note_body(finding: DiscoveryFinding, collection_id: str) -> dict:
     """One discovery finding → an AdventureLog Note body (SPEC-3.2 §8)."""
     name = f"{TOPIC_LABELS.get(finding.topic, finding.topic)} — {finding.place_key}"
     return {"name": name, "content": finding.body_md or "",
-            "is_public": True, "collection": collection_id}
+            "collection": collection_id}
 
 
-def _al_collection_index(client, collection_id: str) -> dict:
-    """Scan the collection's embedded objects for Yonder ownership markers →
-    {marker: {"kind", "id", "name"}}. The basis for dedup on push."""
-    idx: dict[str, dict] = {}
+def _al_collection(client, collection_id: str) -> dict:
+    """The collection as AdventureLog has it now, {} when it can't be read."""
     try:
         status, data, raw = client.get_collection(collection_id)
     except Exception:
-        return idx
-    if not isinstance(data, dict):
-        return idx
+        return {}
+    return data if status < 400 and isinstance(data, dict) else {}
+
+
+def _al_is_public(data: dict) -> bool:
+    """Asked of AdventureLog each time, where the person can change it. Private when it
+    doesn't say (D-301)."""
+    return data.get("is_public") is True
+
+
+def _al_collection_index(data: dict) -> dict:
+    """Scan the collection's embedded objects for Yonder ownership markers →
+    {marker: {"kind", "id", "name"}}. The basis for dedup on push."""
+    idx: dict[str, dict] = {}
     for arr_key, kind, field in (("transportations", "transportation", "description"),
                                  ("lodging", "lodging", "description"),
                                  ("notes", "note", "content")):
@@ -3732,7 +3741,8 @@ def _al_sync_ctx(session: Session, trip: Trip, client, uid: str | None = None,
     """Everything the sync page renders: pushable Yonder items (with a per-item
     'already there?' flag) and pullable AdventureLog records."""
     cid = trip.adventurelog_collection_id
-    index = _al_collection_index(client, cid)
+    data = _al_collection(client, cid)
+    index = _al_collection_index(data)
     push_items = []
     # D-252: only firm items leave Run·dere; a proposal is pushed once locked.
     for a in proposals.counting(session.query(TripActivity)
@@ -3753,24 +3763,20 @@ def _al_sync_ctx(session: Session, trip: Trip, client, uid: str | None = None,
                            "kind": "Note",
                            "exists": _discovery_marker(f.topic, f.place_key) in index})
     pull_rows = []
-    try:
-        status, data, raw = client.get_collection(cid)
-    except Exception:
-        data = None
-    if isinstance(data, dict):
-        for rec in (data.get("transportations") or []):
-            pull_rows.append({"id": f"transportation:{rec.get('id')}",
-                              "kind": "Transportation", "name": rec.get("name") or "—",
-                              "date": (rec.get("date") or "")[:10],
-                              "detail": f"{rec.get('from_location') or '?'} → "
-                                        f"{rec.get('to_location') or '?'}"})
-        for rec in (data.get("lodging") or []):
-            pull_rows.append({"id": f"lodging:{rec.get('id')}", "kind": "Lodging",
-                              "name": rec.get("name") or "—",
-                              "date": (rec.get("check_in") or "")[:10],
-                              "detail": rec.get("location") or ""})
+    for rec in (data.get("transportations") or []):
+        pull_rows.append({"id": f"transportation:{rec.get('id')}",
+                          "kind": "Transportation", "name": rec.get("name") or "—",
+                          "date": (rec.get("date") or "")[:10],
+                          "detail": f"{rec.get('from_location') or '?'} → "
+                                    f"{rec.get('to_location') or '?'}"})
+    for rec in (data.get("lodging") or []):
+        pull_rows.append({"id": f"lodging:{rec.get('id')}", "kind": "Lodging",
+                          "name": rec.get("name") or "—",
+                          "date": (rec.get("check_in") or "")[:10],
+                          "detail": rec.get("location") or ""})
     return {"trip": {"id": trip.id, "name": trip.name},
             "push_items": push_items, "pull_rows": pull_rows,
+            "is_public": _al_is_public(data), "readable": bool(data),
             "adventurelog_url": _collection_url(cid, public_url)}
 
 
@@ -3837,10 +3843,16 @@ def adventurelog_push(trip_id: str, request: Request,
     if client is None:
         return _push_msg(_NOT_CONNECTED)
     cid = trip.adventurelog_collection_id
-    index = _al_collection_index(client, cid)
+    data = _al_collection(client, cid)
+    if not data:                          # neither what is there nor who sees it is known
+        return _push_msg("AdventureLog didn't return this trip's collection, so nothing was "
+                         "pushed. Check that it's still there, then try again.")
+    index = _al_collection_index(data)
     airports, photon, cache = _al_airports_photon()
     plan = _build_push_plan(session, trip, item_ids, cid, airports, photon, cache,
                             uid=_viewer_uid(request))
+    for p in plan:                        # AdventureLog refuses one that differs from its collection
+        p["body"]["is_public"] = _al_is_public(data)
 
     # Note collisions need confirmation unless already confirmed.
     collisions = [{"label": p["label"], "existing": index[p["marker"]]["name"]}

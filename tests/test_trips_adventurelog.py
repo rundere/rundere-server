@@ -1,12 +1,14 @@
 """Trip ↔ AdventureLog link/push (Yonder 2.1).
 
-Push creates a PUBLIC collection and links it; a missing-dates push is refused;
+Push creates a private collection (D-301) and links it; a missing-dates push is refused;
 an already-linked trip is never re-pushed; a manually entered collection id
 persists; and the detail page renders a direct link when a public base URL is
 configured. The AdventureLog client is faked — these never touch a real server.
 """
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -36,6 +38,7 @@ class FakeAL:
         self.transportations = []
         self.lodging = []
         self.notes = []
+        self.collection = {"transportations": [], "lodging": [], "notes": []}
 
     def create_collection(self, name, start_date, end_date, *, is_public=False):
         self.calls.append({"name": name, "start": start_date, "end": end_date,
@@ -57,7 +60,7 @@ class FakeAL:
     # Sync-page push (3.8) dedups against the collection's existing objects and can
     # update in place. An empty collection here means every push is a fresh create.
     def get_collection(self, collection_id):
-        return (200, {"transportations": [], "lodging": [], "notes": []}, "")
+        return (200, self.collection, "")
 
     def update_transportation(self, rid, body):
         self.transportations.append(body)
@@ -121,7 +124,7 @@ def _mk_trip(name, start=None, end=None, collection_id=None):
 
 # ------------------------------------------------------------------ push
 
-def test_push_creates_public_collection_and_links(monkeypatch):
+def test_push_creates_a_private_collection_and_links(monkeypatch):
     if not DEPS:
         return
     tid = _mk_trip("Iceland", "2026-09-01", "2026-09-10")
@@ -129,7 +132,7 @@ def test_push_creates_public_collection_and_links(monkeypatch):
     _connect(monkeypatch, fake)
     r = client.post(f"/trips/{tid}/push-adventurelog")
     assert r.headers.get("HX-Redirect") == f"/trips/{tid}"
-    assert fake.calls and fake.calls[0]["is_public"] is True     # PUBLIC (owner req.)
+    assert fake.calls and fake.calls[0]["is_public"] is False    # D-301
     assert fake.calls[0]["name"] == "Iceland"
     with SessionLocal() as s:
         assert s.get(Trip, tid).adventurelog_collection_id == "col_1"
@@ -156,7 +159,7 @@ def test_push_seeds_flight_as_transportation(monkeypatch):
     assert body["from_location"] == "YYZ" and body["to_location"] == "KEF"
     assert body["date"] == "2026-09-01T09:00:00Z"
     assert body["end_date"] == "2026-09-01T11:30:00Z"
-    assert body["is_public"] is True
+    assert body["is_public"] is False                     # as its collection is (D-301)
     assert body["collection"] == "col_flight"
     assert "ABC123" in body["description"]
     assert "yonder:activity:" in body["description"]      # ownership marker stamped
@@ -181,10 +184,60 @@ def test_push_seeds_lodging_and_note(monkeypatch):
     assert len(fake.lodging) == 1
     lodge = fake.lodging[0]
     assert lodge["name"] == "Hotel Nordljos" and lodge["reservation_number"] == "H-99"
-    assert lodge["is_public"] is True and lodge["collection"] == "col_stay"
+    assert lodge["is_public"] is False and lodge["collection"] == "col_stay"
     assert len(fake.notes) == 1
     assert fake.notes[0]["name"] == "Northern lights tour"
     assert fake.transportations == []
+
+
+def test_only_a_tick_makes_a_collection_public(monkeypatch):
+    """D-301: and what is pushed later goes by what the collection is in AdventureLog now."""
+    if not DEPS:
+        return
+    tid = _mk_trip("Shown to all", "2026-09-01", "2026-09-10")
+    client.post(f"/trips/{tid}/activity", data={
+        "activity_kind": "lodging", "when": "2026-09-01T15:00", "endWhen": "2026-09-05T11:00",
+        "name": "Hotel Nordljos", "confirmation": "H-99"})
+    client.post(f"/trips/{tid}/activity", data={
+        "activity_kind": "event", "when": "2026-09-02T20:00", "name": "Northern lights tour"})
+    fake = FakeAL((201, {"id": "col_public"}, ""))
+    _connect(monkeypatch, fake)
+    _no_geocoding(monkeypatch)
+    page = client.get(f"/trips/{tid}").text
+    assert 'name="public" value="1">' in page                     # offered, and not ticked
+    client.post(f"/trips/{tid}/push-adventurelog", data={"public": "1"})
+    assert fake.calls[0]["is_public"] is True
+
+    fake.collection["is_public"] = True
+    assert "This collection is public" in client.get(f"/trips/{tid}/adventurelog").text
+    _sync_push_all(tid)
+    assert [b["is_public"] for b in fake.lodging + fake.notes] == [True, True]
+
+    fake.collection["is_public"] = False                          # made private over there
+    assert "This collection is private" in client.get(f"/trips/{tid}/adventurelog").text
+    _sync_push_all(tid)
+    assert [b["is_public"] for b in fake.lodging[1:] + fake.notes[1:]] == [False, False]
+
+
+@pytest.mark.parametrize("answer", [(404, {"detail": "gone"}, ""), (200, None, ""), None])
+def test_nothing_is_pushed_to_a_collection_that_cannot_be_read(monkeypatch, answer):
+    if not DEPS:
+        return
+    tid = _mk_trip("Unreadable", "2026-09-01", "2026-09-10", collection_id="col_gone")
+    client.post(f"/trips/{tid}/activity", data={
+        "activity_kind": "event", "when": "2026-09-02T20:00", "name": "Northern lights tour"})
+    fake = FakeAL((201, {"id": "col_gone"}, ""))
+
+    def get_collection(cid):
+        if answer is None:
+            raise OSError("unreachable")
+        return answer
+    fake.get_collection = get_collection
+    _connect(monkeypatch, fake)
+    _no_geocoding(monkeypatch)
+    assert "nothing was pushed" in _sync_push_all(tid).text
+    assert fake.notes == []
+    assert client.get(f"/trips/{tid}/adventurelog").status_code == 200
 
 
 def test_push_activity_failure_does_not_block_others(monkeypatch):
