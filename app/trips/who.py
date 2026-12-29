@@ -266,8 +266,12 @@ def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int
     waits |= doubt
     if owner is None:
         return waits
-    seen = rows.filter(scope.trip_filter(session, owner, support=False)).all()
-    return waits | ({t for t, w in seen if w} - {t for t, w in seen if not w})
+    seen = rows.add_columns(Trip.id).filter(
+        scope.trip_filter(session, owner, support=False)).all()
+    # Seeing them on a trip only the household shows says nothing for them (D-300).
+    home = scope.household_trip_ids(session, owner)
+    return waits | ({t for t, w, _ in seen if w}
+                    - {t for t, w, trip_id in seen if not w and trip_id not in home})
 
 
 def keep_waiting(session: Session, owner_id: str | None, traveler_ids: Iterable[int]) -> None:

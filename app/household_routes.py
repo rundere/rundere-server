@@ -23,6 +23,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import Field
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
 from app import authn, demo, household_sharing, households, scope, second_step
 from app.config import settings
@@ -279,7 +280,12 @@ def household_decline_link(person_id: PersonId, user_id: str, user: User = Depen
 @router.post(PAGE + "/invitations/{invite_id}/accept")
 def household_accept(invite_id: str, user: User = Depends(web_user),
                      session: Session = Depends(get_session)):
-    return _change("You joined the household", households.accept, session, user, invite_id)
+    joined: list[str | None] = []
+    done = _change("You joined the household",
+                   lambda: joined.append(households.accept(session, user, invite_id)))
+    if any(joined):
+        done.background = BackgroundTask(households.tell_joined, user.id, joined[0])
+    return done
 
 
 @router.post(PAGE + "/invitations/{invite_id}/decline")

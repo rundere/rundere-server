@@ -173,6 +173,13 @@ def marked(session: Session, user, trip) -> set[str]:
     return set()
 
 
+def waiting(session: Session, trip) -> set[str]:
+    """Whose automatic share doesn't open the trip yet (`scope.open_shares`). To anyone
+    outside the household they simply don't see it."""
+    return {u for (u,) in session.query(TripMember.user_id).filter(
+        TripMember.trip_id == trip.id, not_(scope.open_shares(session)))}
+
+
 # ------------------------------------------------------------------ the end of it
 def end(session: Session, user_id: str) -> None:
     """Someone is out of the household, or their account is closed: what they shared

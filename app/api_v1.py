@@ -15,7 +15,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Annotated, Any
 
-from fastapi import (APIRouter, Depends, File, Form, HTTPException, Query, Request, Response,
+from fastapi import (APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, Response,
                      UploadFile)
 from fastapi import Path as PathParam
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -68,6 +68,9 @@ class TripSummary(BaseModel):
     # stays for older app builds; it is true exactly when my_role isn't viewer,
     # except on a linked trip (`hosted_on`), where it is always false.
     my_role: str = "viewer"
+    # SPEC-16 §4 (capability households): the caller sees it only because someone in their
+    # household shares new trips. List it apart, and never as their next trip or countdown.
+    via_household: bool = False
     # Whether the caller may add, change, move and cancel timeline items: with
     # `can_edit`, and also on a trip on another server that takes their changes
     # (SPEC-14 §9). There nothing else can be changed, an item can't be deleted, and
@@ -727,6 +730,8 @@ def _trip_summary(session: Session, t: Trip, user, acts=None, loaded=None,
                        can_edit_items=can_edit or linked_edits.open_now(session, user, t, link,
                                                                         loaded),
                        my_role=scope.trip_role(session, user, t, loaded) or "viewer",
+                       via_household=t.id in (loaded.household if loaded is not None else
+                                              scope.household_trip_ids(session, user)),
                        theme=t.theme, theme_suggestion=t.theme_suggestion,
                        cancelled=t.cancelled_at is not None, cancelled_at=t.cancelled_at,
                        cancel_reason=t.cancel_reason,
@@ -1093,6 +1098,9 @@ def api_dashboard(now: Annotated[str | None, Query(
     trips = session.query(Trip).filter(scope.trip_filter(session, user, support=False)).all()
     # A trip whose last day's timeline is done is over already (D-255).
     statuses = nextup.trip_statuses(session, trips, now, user)
+    # Not a trip only the household shows them (D-300): it isn't theirs to go on.
+    total, theirs = len(trips), scope.household_trip_ids(session, user)
+    trips = [t for t in trips if t.id not in theirs]
     nxt = _next_trip(trips, today, statuses)
     upcoming = sum(1 for t in trips
                    if t.start_date and _trip_status(t, today, statuses) == "upcoming")
@@ -1121,7 +1129,7 @@ def api_dashboard(now: Annotated[str | None, Query(
         upcoming=[_moment(m) for m in ahead],
         counts=_pipeline_counts(session, user),
         capture=_capture_activity(session, today, user),
-        trip_count=len(trips), upcoming_count=upcoming)
+        trip_count=total, upcoming_count=upcoming)
 
 
 @router.get("/trips", response_model=list[TripSummary])
@@ -1886,6 +1894,9 @@ class ShareOut(BaseModel):
         "On `shares`: they view it because the owner shares new trips with their household, "
         "which ends when either leaves (SPEC-16 §4). Only the owner and the household are "
         "told. Sharing with them yourself makes it an ordinary share."))
+    waiting: bool = Field(False, description=(
+        "With `via_household`: they can't view it yet, because a manager has to confirm them "
+        "or the owner in the household first (on the web)."))
     household: bool = Field(False, description="On `choices`, listed first: in your household.")
 
 
@@ -1936,6 +1947,7 @@ def _shares_out(session: Session, trip, user) -> TripSharesOut:
     from app import demo, household_sharing, trip_sharing
     from app.models import TripMember, TripTraveler
     through = household_sharing.marked(session, user, trip)
+    waiting = household_sharing.waiting(session, trip)
     home = {uid for uid, _ in scope.household_people(session, user)}
     members = (session.query(User).join(TripMember, TripMember.user_id == User.id)
                .filter(TripMember.trip_id == trip.id).order_by(User.username).all())
@@ -1951,7 +1963,8 @@ def _shares_out(session: Session, trip, user) -> TripSharesOut:
 
     return TripSharesOut(
         can_share=can_share, owner=owner.username if owner else None,
-        shares=out(members, via_household=through), travellers=out(travellers),
+        shares=out([u for u in members if u.id in through or u.id not in waiting],
+                   via_household=through, waiting=waiting), travellers=out(travellers),
         choices=(out(trip_sharing.choices(session, user, trip), household=home)
                  if can_share else []),
         requests=[ShareRequestOut(id=r.id, who=r.typed, expires_at=r.expires_at)
@@ -3452,8 +3465,10 @@ class HouseholdOut(BaseModel):
     can_manage: bool
     members: list[HouseholdMemberOut]
     share_new_trips: bool = Field(description="Your own choice: the trips you make are shared "
-                                              "with the household, to view. Off by default. "
-                                              "Nobody else is told.")
+                                              "with the household, to view, with their notes "
+                                              "and booking references: say so before they "
+                                              "choose. Off by default. Nobody else is told, "
+                                              "but whoever sees such a trip can tell.")
     shared_trips: int = Field(description="How many of your trips the household sees that way.")
 
 
@@ -3683,11 +3698,12 @@ def api_claim_household_link(body: HouseholdCodeIn, user=Depends(authn.first_par
 
 
 @router.post("/me/household/incoming/{invite_id}/accept", response_model=HouseholdOut)
-def api_accept_household(invite_id: str, user=Depends(authn.first_party_user),
+def api_accept_household(invite_id: str, after: BackgroundTasks, user=Depends(authn.first_party_user),
                          session: Session = Depends(get_session)):
     """Join. 409 when it has ended, or you are in a household already."""
     from app import households
-    _household_do(households.accept, session, user, invite_id)
+    if joined := _household_do(households.accept, session, user, invite_id):
+        after.add_task(households.tell_joined, user.id, joined)
     return _household_out(session, user)
 
 

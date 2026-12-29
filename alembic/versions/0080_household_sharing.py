@@ -35,6 +35,11 @@ COLUMNS = {
 }
 
 
+# Whoever made themself a manager started the household: nobody let them in.
+FOUNDERS = ("UPDATE household_members SET joined_with = 'step' "
+            "WHERE role = 'manager' AND manager_by = user_id")
+
+
 def _has(table: str) -> set[str]:
     return {c["name"] for c in sa.inspect(op.get_bind()).get_columns(table)}
 
@@ -45,6 +50,8 @@ def upgrade() -> None:
         for column in columns():
             if column.name not in there:
                 op.add_column(table, column)
+                if column.name == "joined_with":        # once: later runs know better
+                    op.execute(sa.text(FOUNDERS))
 
 
 def downgrade() -> None:

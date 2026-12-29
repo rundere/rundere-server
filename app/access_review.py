@@ -167,7 +167,7 @@ def _sharing_rows(session, user, me, add) -> None:
         User.id.in_([m.user_id for m in members])).all())
     for m in members:
         add("member", m.user_id, names.get(m.user_id, ""), "joined your household: sees no trips "
-            "shared with it until you've looked", m.joined_at, without=True, paused=True,
+            "shared with it, and shares none, until you've looked", m.joined_at, without=True, paused=True,
             fixed=m.role == households.MANAGER)
 
 
