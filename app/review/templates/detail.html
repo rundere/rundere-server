@@ -13,6 +13,10 @@
   <b>Why this is held back</b>
   <ul>{% for v in violations %}<li><code>{{ v }}</code></li>{% endfor %}</ul>
 </div>
+{% elif not_sent %}
+<div class="violations" role="alert"><b>Not sent.</b> {{ not_sent }}</div>
+{% elif approve_refused and send %}
+<div class="saved-note">Not approved: this one is for a trip on another server, so you send it yourself, below.</div>
 {% elif approve_refused and i.bucket not in ('ready', 'staged') %}
 <div class="saved-note">Not approved yet. {{ i.note or 'It still needs a look — see below.' }}</div>
 {% elif saved %}
@@ -33,7 +37,9 @@
   <form class="trip-picker trip-main" hx-post="/review/item/{{ i.id }}/assign-trip?bucket={{ bucket }}"
         hx-target="#d-{{ i.id }}" hx-swap="innerHTML">
     <h3>Trip</h3>
-    {% if trip_yonder.selected_name %}
+    {% if trip_yonder.selected_name and send %}
+      <p class="why" style="overflow-wrap:anywhere">For <b>{{ trip_yonder.selected_name }}</b>, on another server: {{ send.host }}. Nothing has been sent yet.</p>
+    {% elif trip_yonder.selected_name %}
       <p class="why">Filed to <b>{{ trip_yonder.selected_name }}</b>. Approving puts it on that trip's timeline.</p>
     {% else %}
       <p class="why">Not filed to a trip yet. Pick one to put it on that trip's timeline.</p>
@@ -54,7 +60,7 @@
     <p class="hint">No trips yet. <a href="/trips" target="_blank" rel="noopener">Create one</a>, then reopen this item.</p>
     {% endif %}
     {% for name in trip_yonder.elsewhere %}
-    <p class="hint" style="overflow-wrap:anywhere"><b>{{ name }}</b> covers these dates but is on another server, so nothing can be filed to it here.</p>
+    <p class="hint" style="overflow-wrap:anywhere"><b>{{ name }}</b> covers these dates but is on another server that takes no changes from you, so nothing can be filed to it here.</p>
     {% endfor %}
   </form>
   {% endif %}
@@ -199,6 +205,34 @@
 </div>
 {% endif %}
 
+{% if send %}
+{# D-297: which server, and what it gets, before the click. #}
+<div class="writes" style="overflow-wrap:anywhere">
+  <h3>What {{ send.host }} will get</h3>
+  {% if send.first %}
+  <input type="hidden" name="send_first" value="{{ send.first.id }}">
+  <p class="why"><b>First, an earlier try again.</b> It got no answer, so it may or may not be on the trip. It is sent once more exactly as it was, which never adds it twice:</p>
+  <dl>
+    <dt>Type</dt><dd>{{ send.first.type }}</dd>
+    {% for label, value in send.first.fields %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+  </dl>
+  <p class="why"><b>{{ 'Then:' if send.cancels else 'Then it is changed to this, where it differs:' }}</b></p>
+  {% endif %}
+  {% if send.cancels %}
+  <p class="why">That this booking was cancelled. The item stays on the trip there, marked as cancelled.</p>
+  {% else %}
+  <dl>
+    <dt>Type</dt><dd>{{ send.type }}</dd>
+    {% for label, value in send.fields %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+  </dl>
+  <p class="why">With who it is for, to everyone on “{{ send.trip }}”. The place is looked up here, and its position on the map goes too{% if send.map_link %}, and so does what the map link fills in where a field is empty, such as an address or a note{% endif %}. Booking references and notes are included, and what
+    was sent can't be called back. The email or file you captured, its price and its subject stay here.</p>
+  {% endif %}
+  {% if send.before %}<p class="why"><b>This was sent before,</b> when you were on a trip through an earlier invitation, and may still be there. Check the trip first, or it could be on it twice.</p>{% endif %}
+  {% if not send.can %}<p class="why">{{ send.host }} takes no changes from you right now. Open the trip to see why, or pick another one.</p>{% endif %}
+</div>
+{% endif %}
+
 <div class="writes">
   <h3>What logging this will write</h3>
   {% if i.writes %}
@@ -219,7 +253,7 @@
 <div class="actions">
   <button type="submit" class="act">Save corrections</button>
   {% if i.bucket == 'logged' %}
-    <span class="why">Logged — already written to AirTrail / AdventureLog.</span>
+    <span class="why">{% if i.hosted_on %}Logged. It is on the trip on {{ i.hosted_on }}: change or cancel it on the trip's page.{% else %}Logged — already written to AirTrail / AdventureLog.{% endif %}</span>
   {% elif i.bucket == 'staged' %}
     <button type="button" class="act"
             hx-post="/review/item/{{ i.id }}/unapprove?bucket={{ bucket }}"
@@ -230,7 +264,12 @@
             hx-target="#queue-body" hx-swap="innerHTML"
             hx-confirm="Ignore this item? It will never be logged.">Ignore this</button>
   {% else %}
-    {% if i.blocked %}
+    {% if send and i.blocked %}
+      <button type="button" class="act primary" disabled>{{ i.action_hint or 'Resolve the issue above to send it' }}</button>
+    {% elif send %}
+      <button type="submit" name="and_send" value="{{ send.trip_id }}" class="act primary"
+              {% if not send.can %}disabled{% endif %}>{{ 'Send the cancellation to' if send.cancels else 'Save &amp; send to'|safe }} {{ send.host }}</button>
+    {% elif i.blocked %}
       <button type="button" class="act primary" disabled>{{ i.action_hint or 'Resolve the issue above to approve' }}</button>
     {% else %}
       {# A form SUBMIT, not a bare POST: it carries any edits you just made
@@ -244,8 +283,8 @@
             hx-confirm="Ignore this item? It will never be logged.">Ignore this</button>
   {% endif %}
   <span class="spacer"></span>
-  <span class="why">Saving re-checks it. Approving stages it — nothing is written
-    until you log the batch.</span>
+  <span class="why">{% if send %}Saving re-checks it. Nothing leaves this server until you send it.{% else %}Saving re-checks it. Approving stages it — nothing is written
+    until you log the batch.{% endif %}</span>
 </div>
 </form>
 {% endif %}

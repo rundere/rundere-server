@@ -195,6 +195,12 @@ def edits_through_host(session, user, trip, loaded=None) -> bool:
         LinkedTrip.trip_id == trip.id, *_takes_changes(user)).first() is not None
 
 
+def plans_here(session, user, trip) -> bool:
+    """May this person research and pack for this trip? What they make is their own and stays
+    here, so on a trip on another server its traveller may, and a viewer may not (D-297)."""
+    return can_edit_trip(session, user, trip) or edits_through_host(session, user, trip)
+
+
 def _takes_changes(user):
     from app.models import LinkedTrip
     return (LinkedTrip.user_id == user.id, LinkedTrip.role == "traveller",
@@ -717,15 +723,22 @@ def _refusal(session, user, trip, usual: str) -> str:
     """Why a write is refused, for a trip that looks editable on another screen."""
     if edits_through_host(session, user, trip):
         return ("this trip is on another server; from here you can add, change and cancel "
-                "timeline items, and nothing else")
+                "timeline items and make your own Discover research and packing list, and nothing "
+                "else")
     return usual
 
 
-def trip_or_none(session, request, trip_id):
+def _own_hidden(session, user, trip) -> bool:
+    return is_linked(trip) and not plans_here(session, user, trip)
+
+
+def trip_or_none(session, request, trip_id, *, own: bool = False):
     """Drop-in for `session.get(Trip, trip_id)` that enforces access by HTTP
     method: a READ (GET/HEAD) needs view access; a WRITE (POST/DELETE/…) needs
     edit access. No view access → None (each route's `if trip is None` 404 path
-    handles it, so existence never leaks). View-but-not-edit on a write → 403."""
+    handles it, so existence never leaks). View-but-not-edit on a write → 403.
+    `own`: it is about the person's own Discover or packing (`plans_here`), which someone
+    who only views a linked trip can't open either, also what they made before."""
     trip = session.get(Trip, trip_id)
     if trip is None:
         return None
@@ -733,7 +746,10 @@ def trip_or_none(session, request, trip_id):
     if not can_view_trip(session, user, trip):
         return None
     method = getattr(request, "method", "GET").upper()
-    if method not in _READ_METHODS and not can_edit_trip(session, user, trip):
+    if own and method in _READ_METHODS and _own_hidden(session, user, trip):
+        return None
+    if method not in _READ_METHODS and not (
+            plans_here if own else can_edit_trip)(session, user, trip):
         from fastapi import HTTPException
         raise HTTPException(status_code=403, detail=_refusal(
             session, user, trip, "you have view-only access to this trip"))
@@ -742,15 +758,18 @@ def trip_or_none(session, request, trip_id):
     return trip
 
 
-def require_trip(session, user, trip_id, *, edit: bool = False):
+def require_trip(session, user, trip_id, *, edit: bool = False, own: bool = False):
     """API-style guard: return the trip or raise 404 (never 403 for existence —
     a trip's existence must not leak by id-guessing). `edit=True` additionally
-    requires edit access, raising 403 for a view-only share."""
+    requires edit access, raising 403 for a view-only share; `own` with it, as in
+    `trip_or_none`."""
     from fastapi import HTTPException
     trip = session.get(Trip, trip_id)
     if trip is None or not can_view_trip(session, user, trip):
         raise HTTPException(status_code=404, detail="trip not found")
-    if edit and not can_edit_trip(session, user, trip):
+    if own and not edit and _own_hidden(session, user, trip):
+        raise HTTPException(status_code=404, detail="trip not found")
+    if edit and not (plans_here if own else can_edit_trip)(session, user, trip):
         raise HTTPException(status_code=403,
                             detail=_refusal(session, user, trip, "view-only access"))
     if _trip_by_support(session, user, trip):

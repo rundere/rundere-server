@@ -65,9 +65,12 @@ REFUSALS = {403: {"not_allowed"}, 409: {"stale", "missing", "reused"},
 
 
 class HostError(Exception):
-    def __init__(self, code: str, retry_after: int | None = None):
+    """`sent`: the host may have had the request. False only where there was no connection to
+    send it on."""
+
+    def __init__(self, code: str, retry_after: int | None = None, *, sent: bool = True):
         super().__init__(code)
-        self.code, self.retry_after = code, retry_after
+        self.code, self.retry_after, self.sent = code, retry_after, sent
 
 
 @dataclass(frozen=True)
@@ -189,9 +192,9 @@ def _ask(method: str, host_url: str, path: str, *, body: dict | None = None,
                 except (OSError, http.client.HTTPException, ValueError) as broke:
                     raise HostError(_reason(broke, end)) from None
         except urllib.error.URLError as ex:
-            raise HostError(_reason(ex.reason, end)) from None
+            raise _broke(ex.reason, end) from None
         except (OSError, http.client.HTTPException, ValueError) as ex:
-            raise HostError(_reason(ex, end)) from None
+            raise _broke(ex, end) from None
 
 
 def _whole(resp, status: int, limit: int, end) -> Answer:
@@ -199,6 +202,11 @@ def _whole(resp, status: int, limit: int, end) -> Answer:
     if end.passed:                               # cut off, which can look like the end
         raise HostError(TIMEOUT)
     return got
+
+
+def _broke(why, end) -> HostError:
+    code = _reason(why, end)
+    return HostError(code, sent=end.connected and code != CERTIFICATE)
 
 
 def _reason(why, end) -> str:
@@ -287,11 +295,14 @@ def fetch(host_url: str, credential: str, etag: str | None = None) -> tuple[dict
 @dataclass(frozen=True)
 class Edited:
     """What the host made of a change: the item's reference when it took it, or else the
-    code of its refusal. `trip` is the trip as it is now, when the host sent it."""
+    code of its refusal, with the reference an id it had seen before was used for. `trip` is
+    the trip as it is now, when the host sent it. `lost`: the same request was sent just
+    before, and its answer never came."""
     ref: str | None
     refused: str | None
     trip: dict | None
     etag: str | None
+    lost: bool = False
 
 
 def edit(host_url: str, credential: str, change: dict) -> Edited:
@@ -310,7 +321,7 @@ def edit(host_url: str, credential: str, change: dict) -> Edited:
     code = doc.get("code")
     if not isinstance(code, str) or code not in REFUSALS[got.status]:
         raise HostError(BAD_ANSWER)
-    return Edited(None, code, trip, got.etag)
+    return Edited(_match(_REF, doc["ref"]) if "ref" in doc else None, code, trip, got.etag)
 
 
 def leave(host_url: str, credential: str) -> None:

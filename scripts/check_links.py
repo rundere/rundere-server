@@ -5,7 +5,7 @@ between two processes with a database each, over HTTP.
 
 Ana's server (the host) is on SQLite. Ben's (the guest) is on Postgres when a server is
 given, in a database called `links_check` that this makes and drops, else on SQLite too.
-Never point it at a server that holds real data. Takes about half a minute. All data is
+Never point it at a server that holds real data. Takes under a minute. All data is
 invented.
 
 The guest reaches the host at a private address over http, which works only because it is
@@ -13,6 +13,7 @@ in TX_INTEGRATION_ALLOWED_HOSTS here, as it would be on a home network.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
@@ -280,6 +281,46 @@ def walk(host: Server, guest: Server) -> None:
     assert "owes 45.00 EUR" in page and "Surprise cake" not in page
     ok(ben.post(f"/api/v1/trips/{here}/expenses", json={
         "title": "Mine", "amount": "1", "currency": "EUR", "payer_id": 1}), 403)
+
+    step("sends a capture there by hand, and nothing else does")
+    booking = json.dumps({
+        "@context": "https://schema.org", "@type": "LodgingReservation",
+        "reservationNumber": "EXAMPLE7", "underName": {"@type": "Person", "name": "Ben"},
+        "reservationFor": {"@type": "LodgingBusiness", "name": "Harbour Hotel Example",
+                           "address": "3 Example Street, Lisbon, Portugal"},
+        "checkinTime": "2031-05-06", "checkoutTime": "2031-05-08"})
+    ok(ben.post("/api/v1/capture", json={"title": "Private subject", "html": (
+        f'<html><script type="application/ld+json">{booking}</script></html>')}), 202)
+    until = time.monotonic() + 30
+    while not (queue := ok(ben.get("/api/v1/review?bucket=all")).json()["items"]):
+        job = ben.post("/api/v1/review/process")
+        assert time.monotonic() < until, f"the capture wasn't read ({job.status_code})"
+        time.sleep(0.5)
+    capture = queue[0]["id"]
+    item = f"/review/item/{capture}"
+    assert ok(ben.get(f"/api/v1/review/{capture}")).json()["trip_id"] != here, "picked by itself"
+    page = ok(ben.post(f"{item}/assign-trip", data={"trip_id": here})).text
+    assert f"What {host.url.partition('//')[2]} will get" in page and "EXAMPLE7" in page
+    assert ok(ben.post(f"/api/v1/review/{capture}/approve")).json()["ok"] is False
+    ok(ben.post(f"{item}/save", data={"and_approve": "1"}))
+    assert "Harbour Hotel Example" not in names(here)
+    host.stop()
+    said = ok(ben.post(f"{item}/save", data={"and_send": here})).text
+    assert "nothing was sent" in said and "send_first" not in said
+    host.start()
+    for _ in range(2):
+        ok(ben.post(f"{item}/save", data={"and_send": here}))
+    hotels = [a for a in ok(ana.get(there)).json()["activities"] if a["type"] == "lodging"]
+    assert [a["values"]["confirmation"] for a in hotels] == ["EXAMPLE7"], hotels
+    assert "Private subject" not in ok(ana.get(there)).text
+    assert "Harbour Hotel Example" in names(here)
+
+    step("and packs and researches on their own server")
+    sheet = ok(ben.post(f"/trips/{here}/derived-locations/mine", data={"place": "LIS"})).text
+    assert "Lisbon, PT" in sheet
+    ok(ben.post(f"/api/v1/trips/{here}/packing-items", json={"label": "Boots of Ben"}))
+    assert "Boots of Ben" in ok(ben.get(f"/trips/{here}")).text
+    assert "Boots of Ben" not in ok(ana.get(f"/trips/{trip}")).text
 
     ok(ana.delete(f"{there}/links/{link}"))
     ok(ben.post(f"{mine}/{new['id']}/unlock"), 404)

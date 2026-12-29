@@ -13,7 +13,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
@@ -21,7 +21,7 @@ from starlette.datastructures import FormData
 from sqlalchemy.orm.attributes import flag_modified
 
 import rules as rules_module
-from app import authn, scope
+from app import authn, linked_edits, linked_filing, scope
 from app.db import SessionLocal, get_session
 from app.forms import form_data
 from app.models import TravelItem, Trip
@@ -499,6 +499,9 @@ def _view(item: TravelItem) -> dict:
     if (item.revision or {}).get("action") == "supersede":
         note = "Replaces an earlier version of the same booking."
 
+    from sqlalchemy.orm import object_session
+    hosted_on = (linked_filing.host_of(session, item)
+                 if (session := object_session(item)) is not None else None)
     state = "ignored" if review.get("action_taken") == "ignored" else bucket
     return {
         "id": item.id,
@@ -536,7 +539,8 @@ def _view(item: TravelItem) -> dict:
         # record follows once a trip is picked) — it shows in 'Needs you' with a
         # reason but an ENABLED button, never the old reasonless dead end.
         "blocked": bucket == "attention" and resolve_state != "ok",
-        "writes": sm.write_preview(payload, resolution, item.revision,
+        "hosted_on": hosted_on,
+        "writes": sm.write_preview(payload, resolution, item.revision, hosted_on=hosted_on,
                                    trip_name=_trip_name(item),
                                    costs_off=bool((item.review or {}).get("costs_off")),
                                    costs_split=_costs_split(item, payload)),
@@ -708,6 +712,21 @@ def save(item_id: str, request: Request, bucket: str = "attention",
     approved_now = False
     if "and_approve" in form:
         approved_now = service.approve(session, final)
+    elif "and_send" in form:
+        # D-297: to the trip the page showed, on somebody else's server.
+        try:
+            if not authn.by_own_hand(request):
+                raise HTTPException(status_code=403, detail="send this yourself, on the web")
+            linked_filing.send(session, scope.user_of(request), item_id,
+                               str(form.get("and_send")),
+                               int(first) if (first := str(form.get("send_first") or "")
+                                              ).isdecimal() else None)
+        except linked_edits.NotSaved as why:
+            session.rollback()
+            final = scope.capture_or_none(session, request, item_id)
+            return _detail_response(request, session, final, bucket=bucket, not_sent=str(why),
+                                    oob_counts=True)
+        approved_now = True
 
     if approved_now:
         # Approving moves the item out of its current bucket, so re-render the
@@ -887,7 +906,11 @@ def assign_yonder_trip(item_id: str, request: Request, trip_id: str = Form(""),
     if item is None:
         return HTMLResponse("", status_code=404)
     tid = (trip_id or "").strip()
-    if tid and scope.trip_or_none(session, request, tid) is None:
+    # A trip on another server (D-297): the person's own choice, and only a choice. The
+    # item goes there when they press the button that names the server.
+    elsewhere = tid and authn.by_own_hand(request) and tid in {
+        t.id for t, _ in linked_filing.choices(session, scope.user_of(request), item)}
+    if tid and not elsewhere and scope.trip_or_none(session, request, tid) is None:
         return _detail_response(request, session, item, bucket=bucket, saved=False)
     item.trip_id = tid or None
     # Pin the choice so the resolver's auto-link never overrides a human — this
@@ -943,12 +966,49 @@ def _yonder_trip_context(session: Session, item: TravelItem,
                      "start_date": t.start_date or "", "end_date": t.end_date or "",
                      "contains": _contains(t), "selected": t.id == selected})
     opts.sort(key=lambda o: 0 if o["contains"] else 1)
-    # A linked trip on these dates isn't offered, so say why (SPEC-14 §6.2).
-    elsewhere = [t.name for t in session.query(Trip).filter(
-        Trip.source == scope.LINKED, scope.trip_filter(session, user, support=False))
-        if _contains(t)]
+    # Trips on other servers, never picked for anyone (D-297). One that takes no changes
+    # isn't offered, so say why (SPEC-14 §6.2).
+    hosted = {t.id: host for t, host in linked_filing.choices(session, user, item)}
+    elsewhere = []
+    for t in session.query(Trip).filter(
+            Trip.source == scope.LINKED, scope.trip_filter(session, user, support=False)):
+        if t.id in hosted:
+            if t.id == selected:
+                selected_name = t.name
+            opts.append({"id": t.id, "name": f"{t.name} (on {hosted[t.id]})",
+                         "start_date": t.start_date or "", "end_date": t.end_date or "",
+                         "contains": _contains(t), "selected": t.id == selected})
+        elif _contains(t):
+            elsewhere.append(t.name)
     return {"trips": opts, "selected": selected, "selected_name": selected_name,
             "have_trips": bool(opts), "elsewhere": elsewhere}
+
+
+def _send_context(session: Session, item: TravelItem, view: dict, user) -> dict | None:
+    """D-297: for a capture filed to a trip on another server, which server that is and
+    what it will be sent, before the person sends it."""
+    if view["bucket"] not in ("attention", "waiting", "ready") or not linked_filing.waits(
+            session, item):
+        return None
+    from app.trips import types as activity_types
+    kind, values = linked_filing.what(item)
+    t = activity_types.get_type(kind)
+
+    def fields(t, values) -> list[tuple]:
+        labels = {f["key"]: f["label"] for f in t.fields}
+        return [(labels.get(k, k), v) for k, v in values.items() if v]
+    # A try with no answer goes out again before anything else, as it was.
+    first = None
+    if (again := linked_filing.unanswered(session, item)) is not None:
+        old = again.request_payload["body"]["item"]
+        was = activity_types.get_type(old.get("type"))
+        first = {"id": again.id, "type": was.label, "fields": fields(was, old.get("values", {}))}
+    return {"first": first, "map_link": bool(values.get("mapLink")), "trip_id": item.trip_id, "trip": _trip_name(item),
+            "host": linked_filing.host_of(session, item),
+            "can": item.trip_id in {c.id for c, _ in linked_filing.choices(session, user, item)},
+            "before": linked_filing.sent_elsewhere(session, item),
+            "cancels": linked_filing.cancels(item),
+            "type": t.label, "fields": fields(t, values)}
 
 
 def _reresolve(session: Session, item: TravelItem) -> None:
@@ -1089,8 +1149,8 @@ def costs_context(session: Session, item: TravelItem, payload: dict) -> dict | N
     """D-263: the review's Costs controls, for a priced booking. `payers` (the
     trip's travellers) only once it's filed to a trip; the default payer is
     whoever captured it."""
-    if payload.get("item_type") not in _PRICED:
-        return None
+    if payload.get("item_type") not in _PRICED or linked_filing.host_of(session, item):
+        return None                      # a price never goes to another server (D-297)
     review = item.review or {}
     pay = payload.get("payment") or {}
     ctx = {"off": bool(review.get("costs_off")),
@@ -1156,6 +1216,7 @@ def _manual_ctx(item_type: str, values: dict[str, str] | None = None,
 def _detail_response(request: Request, session: Session, item: TravelItem,
                      *, bucket: str = "attention", saved: bool = False,
                      oob_counts: bool = False, approve_refused: bool = False,
+                     not_sent: str | None = None,
                      manual_state: dict | None = None):
     view = _view(item)
     violations = []
@@ -1165,7 +1226,8 @@ def _detail_response(request: Request, session: Session, item: TravelItem,
                       rules_module.check_item(_rule_shape(item),
                                               load_enablement(session))]
     ctx = {"i": view, "violations": violations, "saved": saved, "bucket": bucket,
-           "approve_refused": approve_refused,
+           "approve_refused": approve_refused, "not_sent": not_sent,
+           "send": _send_context(session, item, view, scope.user_of(request)),
            "pax": _passenger_context(session, view["payload"], default_traveler(session, item),
                                      item.owner_id, item,
                                      getattr(scope.user_of(request), "id", None)),
@@ -1359,6 +1421,9 @@ def reprocess(request: Request, bucket: str = "attention",
                                            flights_by.get(id(c), []))
             protected |= {i.batch_id for i in items
                           if i.batch_id not in protected and present(i)}
+            # One that reached another server, or may have: rebuilt, it would be a
+            # new capture there, and sent a second time (D-297).
+            protected |= linked_filing.batches_tried(s, [i.id for i in items])
             # D-196: a capture whose original was removed by retention can't be
             # extracted again — rebuilding it would only lose what it has.
             from app import retention

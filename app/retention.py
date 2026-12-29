@@ -89,10 +89,23 @@ def _batch_keep_until(session: Session, batch, items) -> date:
     """The latest removal day across the trips its items are filed to; no trip
     → 12 months after it arrived."""
     from app import documents
-    from app.models import Trip
-    days = [documents.keep_until(session.get(Trip, i.trip_id), batch.received_at)
+    days = [documents.keep_until(_dates_of(session, i), batch.received_at)
             for i in items if i.trip_id]
     return max(days) if days else documents.keep_until(None, batch.received_at)
+
+
+def _dates_of(session: Session, item):
+    """The trip whose end counts. For one on another server the booking's own dates do: the
+    host sets that trip's, and doesn't decide how long a capture is kept here (D-297)."""
+    from types import SimpleNamespace
+    from app import scope
+    from app.models import Trip
+    from resolve.targets import item_date_span
+    trip = session.get(Trip, item.trip_id)
+    if not scope.is_linked(trip):
+        return trip
+    start, end = item_date_span((item.extraction or {}).get("payload") or {})
+    return SimpleNamespace(start_date=start, end_date=end)
 
 
 def tombstone(payload: dict, *, mailbox_pending: bool = False) -> dict:

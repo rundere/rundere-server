@@ -118,14 +118,14 @@ def _copy(trip_id):
 
 
 # ------------------------------------------------------------------ the page
-def test_the_page_offers_the_timeline_and_nothing_else(me, host):   # noqa: F811
+def test_the_page_offers_the_timeline_and_nothing_else_of_the_trips(me, host):   # noqa: F811
     trip_id = _join(me, host)
     page = _text(me.get(f"/trips/{trip_id}"))
     path = _path(trip_id)
     assert "+ Add activity" in page and f'{path}/edit"' in page and f'{path}/unlock"' in page
     assert "View only" not in page and "Bring boots" in page
     assert host.item()["version"] in page
-    for gone in (f'{path}/delete"', f"/trips/{trip_id}/lock\"", 'data-tab="packing"',
+    for gone in (f'{path}/delete"', f"/trips/{trip_id}/lock\"",
                  'data-tab="costs"', f"/trips/{trip_id}/edit\"", f"/trips/{trip_id}/share"):
         assert gone not in page, gone
     one = me.get(f"/api/v1/trips/{trip_id}").json()

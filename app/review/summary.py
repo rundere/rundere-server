@@ -120,7 +120,8 @@ _TARGET_LABEL = {
 def write_preview(item_payload: dict, resolution: dict,
                   revision: dict | None = None, *, trip_name: str | None = None,
                   costs_off: bool = False,
-                  costs_split: tuple[int, int] | None = None) -> list[dict]:
+                  costs_split: tuple[int, int] | None = None,
+                  hosted_on: str | None = None) -> list[dict]:
     """What logging this will actually do, including what it will NOT do.
 
     Suppressed places are listed explicitly and struck through: the system
@@ -168,6 +169,14 @@ def write_preview(item_payload: dict, resolution: dict,
 
         # Yonder (first-party, 2.2.0): filed onto the linked in-house trip,
         # independent of AirTrail/AdventureLog. Its own create/update/remove line.
+        if target == "yonder.activity" and hosted_on:      # D-297: sent by hand, no costs
+            if item_payload.get("booking_status") == "cancelled":
+                action = "supersede"
+            verb = {"supersede": "Cancel", "update": "Update"}.get(action, "Add")
+            out.append({"system": hosted_on, "text": f"{verb} {headline(item_payload)} on the "
+                                                     "trip there, when you send it",
+                        "state": {"supersede": "cancel", "update": "update"}.get(action, "new")})
+            continue
         if target == "yonder.activity":
             if action == "supersede":
                 out.append({"system": "Run·dere", "state": "cancel",
