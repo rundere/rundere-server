@@ -182,7 +182,7 @@ What was given away with only a password doesn't outlive the person's second ste
     and leave unless that leaves someone with nobody (below).
   - **If nobody is left who can manage it,** the household has no acting manager. Its people stay as
     they are, the household's page says so, and only whoever runs the server can name
-    one, which also settles its people and accounts who wait: `python -m app.cli household-manager <username>`, with `--with <member>` for someone who is
+    one, which also settles its people who wait (not its accounts: the one named answers for those): `python -m app.cli household-manager <username>`, with `--with <member>` for someone who is
     in no household. No page or admin can: a member may have been planted too. While somebody can
     still confirm one who waits, the page says that instead.
   - *(build)* **Nobody without a login is left with nobody.** Leaving or closing the household is
@@ -195,11 +195,14 @@ What was given away with only a password doesn't outlive the person's second ste
     can be opened again and keeps them. Someone the deleted account had been passed while it waited is kept in the same way.
   - Managers from before 5.3 count as made with only a password, by whoever the account log names
     and when it says.
-- **Managed accounts** (SPEC-16 §4.1, D-299) record the same twice: for who made the account, and
-  for the last sign-in link used, since whoever used it chose the password. `scope.managed_in_doubt`
-  decides, and every credential asks it with the rest (`second_step.passes`). One that waits is
-  closed until a sure manager, or whoever's name it was done in while they manage it, answers on this
-  page. Unused links of theirs end, and so do deletions they asked for. The page lists the accounts
+- **Accounts a household's manager made** (SPEC-16 §4.1, D-299) record the same three times: who made
+  the account, whose sign-in link was used last, since whoever used it chose the password, and who
+  released it. The record is the account's own (`account_marks`) and stays with it when it is released
+  or goes anywhere else. `scope.mark_in_doubt` decides, and every credential asks it with the rest
+  (`second_step.passes`). One that waits is closed until the one in whose name it was done answers on this
+  page, wherever they are by then, or while it is managed any sure manager. "Not us" gives nobody a
+  power: only an admin or the operator opens an account that isn't managed any more. Unused links of
+  theirs end, and so do deletions they asked for. The page lists the accounts
   made in the last 30 days, and shows a managed person who looks after their account.
 - *(build)* **Members let in** record whose invitation it was and how sure that session was
   (`household_members.invited_by`, `joined_with`; `household_invites.made_with`). One let in with

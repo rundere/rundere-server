@@ -63,7 +63,11 @@ Families already plan together by being on the same trips. Two things are missin
   growing.** Settled while building D-286; the rules are in §4.1.
   - Only creating an account marks it managed. A provider's or proxy's user never lands in
     one because the username matches.
-  - What a password alone did here waits for the manager's second step, as in SPEC-17 §3.2.
+  - What a password alone did here waits for the manager's second step, as in SPEC-17 §3.2. It is
+    written on the account, not on its place in the household, so nothing washes it out: not release,
+    closing, leaving, joining another, a new password, nor the manager's own account being deleted.
+  - Saying "not me" closes an account and gives nobody power over it. A parent can't take back a
+    released teenager's account this way.
   - Whatever lets somebody in, or can't be undone, takes a fresh confirmation, so it is on the
     web only.
   - A manager's view is for looking: such a trip can't be exported, nor have a journal entry of
@@ -179,9 +183,8 @@ another server uses a linked trip (SPEC-14).
     entered is theirs, it counts on a trip once they say yes (D-289), they are on the trips of the
     manager who made the account, and every other trip waits for its owner.
   - *(build)* **A taken username is told** (D-250), also when only its capitals differ, and nothing
-    else about other accounts. An email another account uses is left off without saying so; the page
-    says beforehand that this can happen. The email goes nowhere until somebody has signed in.
-    Tries are limited like sign-ins. A username is one word, without `@`, so that it can't pass
+    else about other accounts. An email the manager types isn't the account's: nothing is sent to it, no
+    password reset either, until the person takes it when they open the link. Tries are limited like sign-ins. A username is one word, without `@`, so that it can't pass
     for somebody's address.
   - *(build)* **Without an email** the account isn't asked for one at every visit (amends D-220):
     its managers can make a new link. It is asked once it is released.
@@ -206,9 +209,10 @@ another server uses a linked trip (SPEC-14).
     moved to SSO, doesn't work there. An account a provider has vouched for gets no link either
     when an admin turned its password back on (SPEC-17 §5).
   - *(build)* **A manager chose the username, so a match proves nothing.** Someone who signs in with SSO
-    or through a proxy under the username of a managed account isn't taken into it. Its person moves
-    it to SSO from their Account page, signed in; or an admin releases it. After a release, the first
-    SSO sign-in ends every session there was.
+    or through a proxy under the username of an account a manager made isn't taken into it, released or
+    not. The page says that the username is in use here and what to do, and not whose it is. Its person
+    connects it to SSO from their Account page, signed in; or an admin, asked by them, allows it on the
+    Users page. The first SSO sign-in ends every session there was.
   - All of this holds for a manager who is an admin too, and the page says why.
   - Turning an account off and on, ending its sessions, deleting and releasing it work for
     every kind, because Run·dere keeps its own sessions. If a managed account moves to SSO
@@ -222,11 +226,16 @@ another server uses a linked trip (SPEC-14).
   - *(build)* **The sign-in link** is `https://<server>/household/sign-in#<code>`: 256 random bits after
     the `#`, shown once, stored as a hash, for 24 hours and one use. It says who it is for before it
     is used. A newer one ends it; so does turning the account off, or its maker no longer being a
-    manager. Making or using one ends reset links already sent. Whoever uses it also says which email
-    resets go to, or that there is none, and one that was changed with only the password isn't filled in
-    for them. The old
-    password works until the link is used. A manager makes 10 a day at most, and mails about links
-    aren't among the 20 a day of the others, so nothing can use them up first.
+    manager. Making or using one ends reset links already sent. The old
+    password works until the link is used. A manager makes 10 a day at most, and 3 for one account.
+  - *(build)* **Whoever uses it says which email** resets go to: another, the one the manager typed
+    (shown masked), or none. An address the person gave and signed in with isn't shown, and can be kept;
+    one changed with only the password can't. One that another account here uses is left off. The page
+    says so before, for everyone, and leads to Account afterwards, where they see which is saved.
+    A link gives one try, and an address 3 a day, so nobody learns who is here.
+  - *(build)* **Mails about one account** are 5 a day at most, whatever is clicked, besides those about a
+    link and a deletion, which have limits of their own (3 and 2 a day) that nothing else uses up. The
+    account's log has everything.
   - *(build)* **Turning on** is for an account a manager turned off. Its choice to share new trips with
     the household ended when it was turned off, and is its own to make again (D-300). One an admin turned off is the
     admins' to turn on.
@@ -237,14 +246,27 @@ another server uses a linked trip (SPEC-14).
     step, deleting and releasing. Once the manager has a second step, the first three also take a
     session that passed it, and a step set up with only a password doesn't count (SPEC-17 §3.1).
 - *(build)* **What only a password did waits** (SPEC-17 §3.2). When a second step comes to stand between a
-  password and the household, accounts made with only that password in the 30 days before are closed:
-  nobody can sign in, and their sessions, apps and tokens stop. So are accounts whose last link was
-  made so and used. Links not used yet end, and so do deletions asked for. A manager who is sure says
-  on `/account/access` that an account is right, or that it isn't, which leaves it closed. An account
-  taken over with a link opens again with a new link from a sure manager. An account that waits can't
-  be released, and gets no trips the household shares by itself (D-300) even where nobody could sign in.
-  When its household closes it is turned off for an admin to look at. No manager
-  makes an account or a link surer than they are themself.
+  password and the household, the accounts it made, let somebody into with a link, or released (closing
+  the household included) in the 30 days before are closed: nobody can sign in, and their sessions, apps
+  and tokens stop. Links not used yet end, and so do deletions asked for.
+  - **It is the account's** (`account_marks`), whoever manages it by then or if nobody does.
+  - **The one in whose name it was done is asked** on `/account/access`, also when they have left or the
+    account was released. When a manager nobody is sure of did it, whoever made that manager is asked
+    instead, also after that one is gone. While it is managed, any manager who is sure can answer too.
+  - **"This is all right"** opens it.
+  - **"Not us"** leaves it closed, signs it out everywhere and removes its connections, API tokens and
+    connected apps. While it is managed, a sure manager can then make its person a new link (if somebody
+    had used one), or delete it (if somebody had made it). Otherwise nobody in the household can do
+    anything with it.
+  - **An admin or the operator opens one** that nobody can answer for, or that somebody said no to: **Open
+    again** on the Users page, with the admin's own proven step, or `python -m app.cli open-account
+    <username>`. It takes away the password, second step, email, SSO and connections, releases the
+    account, and gives a one-time link for its person. An admin could open that link, as a manager could
+    a sign-in link: it is in the log and the old address is told. It works for no other account (D-211).
+  - An account that waits can't be released by a manager, and gets no trips the household shares by
+    itself (D-300). An admin's release, or turning it off and on, doesn't end the wait. Nor does the
+    operator naming a manager: that says nothing about who is in an account. No manager makes one surer
+    than they are themself.
 - **What a manager can see:** the trips it **owns**, view-only. That is what a viewer
   sees: no proposals (D-252) and no costs (D-183). Not trips it only travels on or was
   shown, which belong to other people, and not a linked copy (D-273). These trips are
@@ -254,7 +276,8 @@ another server uses a linked trip (SPEC-14).
   deleted, as support access does, and not when a manager turns it off. A trip that passes to the
   account is one it owns. The manager can't export such a trip, also not as a PDF, nor attach a
   journal entry of their own to it. It makes nobody on the trip a person they know (D-265). An
-  assistant finds these trips only when it asks for them (`managed`).
+  assistant finds these trips only when it asks for them (`managed`). A list that holds them counts as
+  a look.
 - **Never, even here:** its inbox, documents, journal, packing or preferences. A sign-in
   link would let a manager in as that person, so the page that makes one says so, the
   account is signed out everywhere, and it is written to the person's own account log.
@@ -262,12 +285,14 @@ another server uses a linked trip (SPEC-14).
   managed, by whom and what that allows. Each thing a manager does is in their account
   log. A trip's Sharing panel lists the managers who can see it, for everyone on it.
   *(build)* Each manager's first look of a day is logged too. The account and the other managers are
-  mailed about what is done, without names. A new account's address isn't mailed until somebody has
-  signed in: until then it is only what a manager typed.
+  mailed about what is done, without names, and never at an address nobody has signed in with. Somebody
+  whose account a manager turned off is told so, once their password was right.
 - **Releasing** makes it an ordinary member, for good. A manager or a server admin can do
   it. Giving it admin rights releases it. Closing the household releases them all. A
   managed account is released or deleted before it can leave the household or be removed.
-  *(build)* One a manager had turned off is on again once released. The Users page tells an admin that
+  *(build)* Releasing signs the account out everywhere, so whoever came in with a manager's link signs in
+  again. One a manager had turned off is on again. The Household page says why a managed member can't
+  leave. The Users page tells an admin that
   an account is managed, and not by whom or in which household. Deleting its own account is the
   person's right, as anyone's.
 - **An existing account can't be made managed.** It joins as a member, whoever invites it.
@@ -426,7 +451,8 @@ settles it per region before opening one.
 | Table | Columns |
 |---|---|
 | `households` | `id`, `name`, `created_at` |
-| `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `manager_by`, `manager_at` and `made_with` (who made them a manager, when, and how sure that is: SPEC-17 §3.2), `invited_by` and `joined_with` (who let them in, and how sure that is), `shares_since` and `shares_with` (since when they share their new trips with it, empty for off, and how sure that is: D-300), `joined_at`. For a managed account (D-299), the same as for a manager in `managed_by`, `managed_at`, `managed_with` for who made it, `link_by`, `link_at`, `link_with` with `link_hash` and `link_expires_at` for a sign-in link that waits, and `entered_by`, `entered_at`, `entered_with` for the last one used; and `turned_off` |
+| `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `manager_by`, `manager_at` and `made_with` (who made them a manager, when, and how sure that is: SPEC-17 §3.2), `invited_by` and `joined_with` (who let them in, and how sure that is), `shares_since` and `shares_with` (since when they share their new trips with it, empty for off, and how sure that is: D-300), `joined_at`, `turned_off`: a manager turned a managed account off |
+| `account_marks` | One for each account a manager made, for as long as it lives (D-299). `user_id` (unique); `made_`, `entered_` and `released_`, each with `by`, `under` (who answers for a manager nobody was sure of), `with` and `at`: who made it, whose sign-in link was used last, who released it. `link_hash`, `link_by`, `link_with`, `link_at`, `link_expires_at`: the link that waits. `typed_email`, `sso_ok` |
 | `household_invites` | `household_id`, `created_by` (one row per manager who asked), `typed` (or `code_hash` for a link), `user_id` (the account it matched), `made_with`, `answer`, `cancelled_at`, `created_at`, `expires_at` |
 | `traveler_identities` | adds `household_id`: a person without a login who belongs to one. NULL once an account is linked. `brought_by`, `brought_at` and `brought_with`: who brought them in or approved their login, when, and how sure that is (SPEC-17 §3.2) |
 | `trip_travelers` | adds `awaiting_owner`: a child's new account waits for this trip's owner (§6) |
@@ -504,8 +530,11 @@ member is right (SPEC-17 §3.2) is on the web only.
 - On an address that requires SSO: no account can be created and no sign-in link made, also
   by a manager who is an admin. On another address of that server, both work for a local
   account. An OIDC or proxy account never gets a link. A trusted proxy header stops creation.
-- What a manager with only a password made, or let somebody into, doesn't outlive a second step.
-- Someone from SSO or a proxy never lands in a managed account by its username.
+- What a manager with only a password made, let somebody into or released doesn't outlive a second step,
+  by any credential, whichever way the account left the household or the manager did.
+- "Not us" about a released account leaves the one who says it with nothing more than before.
+- Someone from SSO or a proxy never lands in an account a manager made by its username.
+- Sixty addresses tried with a link, and thirty deletions asked for and cancelled, tell and mail nothing more.
 - For every row of §4.2: the role on the web, the API and MCP is the same.
 - A removed or deactivated account sees nothing through the household.
 
