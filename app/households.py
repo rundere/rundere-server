@@ -556,9 +556,10 @@ def remove(session: Session, user, user_id: str) -> None:
     session.commit()
 
 
-def with_nobody(session: Session, ids) -> list[TravelerIdentity]:
+def with_nobody(session: Session, ids, *, closed_too: bool = False) -> list[TravelerIdentity]:
     """Of these people without a login, those nobody could look after, not even once
-    someone has been confirmed (SPEC-17 §3.2)."""
+    someone has been confirmed (SPEC-17 §3.2). `closed_too`: an account that is closed, or
+    waits to be deleted, counts as somebody."""
     session.flush()
     out = []
     for t in session.query(TravelerIdentity).filter(
@@ -571,8 +572,10 @@ def with_nobody(session: Session, ids) -> list[TravelerIdentity]:
             whose = {t.owner_id}
         else:
             whose = {m.user_id for m in _all(session, t.household_id) if m.role == MANAGER}
-        if session.query(User.id).filter(User.id.in_(whose - {None}),
-                                         scope.usable_account()).first() is None:
+        there = session.query(User.id).filter(User.id.in_(whose - {None}))
+        if not closed_too:
+            there = there.filter(scope.usable_account())
+        if there.first() is None:
             out.append(t)
     return out
 
@@ -1435,10 +1438,12 @@ def _open_account(session: Session, user) -> bool:
 
 
 def unclaimed(session: Session) -> list[TravelerIdentity]:
-    """People without a login in no household and with nobody, for the operator."""
+    """People without a login in no household and with nobody, for the operator. Not those
+    of a closed account: it can be opened again, and must not find them somebody else's."""
     return with_nobody(session, [i for (i,) in session.query(TravelerIdentity.id).filter(
         TravelerIdentity.household_id.is_(None), TravelerIdentity.kind != "self",
-        TravelerIdentity.generic.is_(False), scope.own_people(), scope.no_account())])
+        TravelerIdentity.generic.is_(False), scope.own_people(), scope.no_account())],
+        closed_too=True)
 
 
 def give_to(session: Session, user, traveler_id: int) -> str:

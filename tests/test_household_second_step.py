@@ -917,6 +917,15 @@ def test_deleting_an_account_says_who_is_left_and_the_operator_can_give_them(hom
     assert _mia(home) == (None, home["eve"])
     # Hers now: nobody else's to be given again.
     assert cli.main(["household-manager", "st-ana", "--person", str(home["mia"])]) == 1
+    # Nor while her account is only closed, which can be undone.
+    with SessionLocal() as s:
+        s.get(User, home["eve"]).is_active = False
+        s.commit()
+    capsys.readouterr()
+    cli.main(["household-manager", "--unclaimed"])
+    assert "Mia st" not in capsys.readouterr().out
+    assert cli.main(["household-manager", "st-ana", "--person", str(home["mia"])]) == 1
+    assert _mia(home) == (None, home["eve"])
     # Deleting an account that leaves nobody behind says nothing of it.
     assert "Nobody would be left" not in _signed_in(home["ana"], mfa=True).get("/account/delete").text
 

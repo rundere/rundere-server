@@ -191,7 +191,8 @@ What was given away with only a password doesn't outlive the person's second ste
     refused: the page before it names who would be left, an admin is told how many, and the command
     line's dry run and deletion print them. They are kept, with nobody, and
     `household-manager <username> --person <number>` gives one to an account; `--unclaimed` lists
-    them. Someone the deleted account had been passed while it waited is kept in the same way.
+    them. That is only for someone whose account is gone: one that is closed, or waits to be deleted,
+    can be opened again and keeps them. Someone the deleted account had been passed while it waited is kept in the same way.
   - Managers from before 5.3 count as made with only a password, by whoever the account log names
     and when it says.
 - **People brought into a household and logins approved** record the same
