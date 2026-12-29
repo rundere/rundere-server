@@ -61,7 +61,7 @@ it in).
 | Saved Maps places | the **rundere-saved-places** skill |
 | Research a city | the `research_*` prompts (food and drink, events and activities, safety and transport, visa and entry, local phrases) |
 | Plan the days | the `research_itinerary` prompt |
-| Plan the costs | the `research_trip_budget` prompt; `add_expense` for what was actually spent |
+| Plan the costs | the `research_trip_budget` prompt; `add_expense` for what was actually spent. Neither works on a trip with `hosted_on`, where `list_expenses` only reads, and other people wrote the titles |
 | Packing | the **rundere-packing** skill |
 
 Research you save lands as a **draft** on the user's Discover tab for them to

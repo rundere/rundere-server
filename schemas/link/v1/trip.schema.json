@@ -488,6 +488,229 @@
     "editing": {
       "const": true,
       "description": "The host takes this person's changes (SPEC-14 §9). Only for a traveller's link, and only when the guest's server asked with `Rundere-Accepts: editing`. The fields that say \"with `editing`\" come with it."
+    },
+    "costs": {
+      "description": "The costs this person is part of (D-298), newest first, with the host's own totals and balances. Only with `editing`, and only when the guest's server asked with `Rundere-Accepts: editing,costs`. No notes, comments, places, plan or files, and not who entered a cost.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "currency",
+        "total",
+        "unlisted",
+        "list",
+        "balances",
+        "transfers"
+      ],
+      "properties": {
+        "currency": {
+          "description": "What the totals and balances are in. Null before the first cost.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Z]{3}$"
+        },
+        "total": {
+          "description": "Spent, settle-ups left out.",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,21})([.][0-9]{1,10})?$"
+        },
+        "unlisted": {
+          "description": "How many more of this person's costs there are than `list` has room for. The totals include them.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "list": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ref",
+              "kind",
+              "title",
+              "date",
+              "category",
+              "split",
+              "amount",
+              "currency",
+              "rate",
+              "converted",
+              "paid_by",
+              "shares"
+            ],
+            "properties": {
+              "ref": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "kind": {
+                "enum": [
+                  "expense",
+                  "settlement"
+                ]
+              },
+              "title": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "date": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+              },
+              "category": {
+                "enum": [
+                  "food",
+                  "lodging",
+                  "transport",
+                  "activities",
+                  "shopping",
+                  "fees",
+                  "other"
+                ]
+              },
+              "split": {
+                "enum": [
+                  "equal",
+                  "exact"
+                ]
+              },
+              "amount": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,21})([.][0-9]{1,10})?$"
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              },
+              "rate": {
+                "description": "The host's rate to the trip's currency, or null when it has none and the cost is in no total.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^(0|[1-9][0-9]{0,21})([.][0-9]{1,10})?$"
+              },
+              "converted": {
+                "description": "The amount in the trip's currency, as the host rounds it. Null without a rate.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^(0|[1-9][0-9]{0,21})([.][0-9]{1,10})?$"
+              },
+              "paid_by": {
+                "description": "The ref of a person in `people`, here and below, or null for someone who isn't on the trip any more.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              "shares": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "person",
+                    "amount"
+                  ],
+                  "properties": {
+                    "person": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[0-9a-f]{32}$"
+                    },
+                    "amount": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]{0,21})([.][0-9]{1,10})?$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "balances": {
+          "type": "array",
+          "maxItems": 400,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "person",
+              "paid",
+              "share",
+              "net"
+            ],
+            "properties": {
+              "person": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              "paid": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,21})([.][0-9]{1,10})?$"
+              },
+              "share": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,21})([.][0-9]{1,10})?$"
+              },
+              "net": {
+                "description": "Is owed money when above 0, owes it when below.",
+                "type": "string",
+                "pattern": "^(?!-0([.]0+)?$)-?(0|[1-9][0-9]{0,21})([.][0-9]{1,10})?$"
+              }
+            }
+          }
+        },
+        "transfers": {
+          "description": "The payments the host suggests to settle up.",
+          "type": "array",
+          "maxItems": 400,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "from",
+              "to",
+              "amount"
+            ],
+            "properties": {
+              "from": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              "to": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              "amount": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,21})([.][0-9]{1,10})?$"
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

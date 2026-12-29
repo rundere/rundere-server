@@ -187,7 +187,28 @@ def _name(typed) -> str:
     return name
 
 
-def _traveller(session: Session, user, trip, traveler_id: int | None, name) -> TravelerIdentity:
+class SamePerson(Refused):
+    """Someone of that name was on the trip before. Whether this is them is the owner's to
+    say: the link would read their costs and be credited with their changes (D-298)."""
+
+    def __init__(self, name: str):
+        super().__init__(f"{name} was on this trip before, and is still on its costs or its "
+                         "changes. Say that this is the same person, or use another name.")
+        self.name = name
+
+
+def _left_something(session: Session, trip, traveler_id: int) -> bool:
+    from app import link_edits
+    from app.models import TripExpense, TripExpenseShare
+    return bool(session.query(TripExpense.id).outerjoin(
+        TripExpenseShare, TripExpenseShare.expense_id == TripExpense.id).filter(
+        TripExpense.trip_id == trip.id, or_(TripExpense.payer_id == traveler_id,
+                                            TripExpenseShare.traveler_id == traveler_id)).first()
+    ) or link_edits.credited(session, traveler_id, trip.id)
+
+
+def _traveller(session: Session, user, trip, traveler_id: int | None, name,
+               same: bool = False) -> TravelerIdentity:
     """The traveller this invitation is for, on the roster by the end of this.
 
     Not `who.quick_add_guest`: that takes anyone of the same name it can see, who
@@ -222,6 +243,8 @@ def _traveller(session: Session, user, trip, traveler_id: int | None, name) -> T
         if on_trip is not None or ident.kind == "self" or who.with_login(session, [ident.id]):
             raise Refused(f"{name} already has an account or a link here. "
                           "Use another name, or remove their link first.")
+        if not same and _left_something(session, trip, ident.id):
+            raise SamePerson(name)
     else:
         ident = TravelerIdentity(display_name=name, kind="guest", generic=True, owner_id=user.id)
         session.add(ident)
@@ -231,10 +254,11 @@ def _traveller(session: Session, user, trip, traveler_id: int | None, name) -> T
 
 
 def invite(session: Session, user, trip, *, role: str, name: str | None = None,
-           traveler_id: int | None = None, details: bool = False) -> tuple[TripLink, str]:
+           traveler_id: int | None = None, details: bool = False,
+           same: bool = False) -> tuple[TripLink, str]:
     """(the link, its code). The code is returned once and never again. A second
-    invitation for the same person takes the place of their unused first one. The
-    caller has checked `can_control`."""
+    invitation for the same person takes the place of their unused first one. `same`: yes,
+    this is who `SamePerson` asks about. The caller has checked `can_control`."""
     if not hosting():
         raise Refused("This server doesn't share trips with other servers.")
     if role not in (VIEWER, TRAVELLER):
@@ -257,7 +281,7 @@ def invite(session: Session, user, trip, *, role: str, name: str | None = None,
         unused = [r for r in session.query(TripLink).filter(
             TripLink.trip_id == trip.id, TripLink.joined_at.is_(None)).all()]
         if role == TRAVELLER:
-            who_for = _traveller(session, user, trip, traveler_id, name)
+            who_for = _traveller(session, user, trip, traveler_id, name, same)
             name, traveler_id, details = who_for.display_name, who_for.id, True
             old = [r for r in unused if r.traveler_id == traveler_id]
         else:

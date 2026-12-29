@@ -108,6 +108,14 @@ class Person:
         host = add(m.TravelerIdentity, display_name=f"{k} host", kind="guest", generic=True,
                    owner_id=uid, link_id=joined.id)
         add(m.TripTraveler, trip_id=copy.id, traveler_id=host.id)
+        joined.costs = {                               # what its host sent of them (D-298)
+            "currency": "EUR", "total": "60", "unlisted": 0, "transfers": [],
+            "balances": [{"person": host.id, "paid": "60", "share": "60", "net": "0"}],
+            "list": [{"ref": "cost", "id": f"{k}-cost", "kind": "expense",
+                      "title": f"{k} hosted cost", "date": "2031-05-02", "category": "food",
+                      "split": "equal", "amount": "60", "currency": "EUR", "rate": "1",
+                      "converted": "60", "paid_by": host.id,
+                      "shares": [{"person": host.id, "amount": "60"}]}]}
         theirs = add(m.TripActivity, trip_id=copy.id, type="dining", starts_at="2031-05-02T19:00",
                      values={"name": f"{k} bistro", "when": "2031-05-02T19:00",
                              "address": "1 Example Street", "sourceLink": "see the email",

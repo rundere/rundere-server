@@ -36,7 +36,8 @@ import jsonschema
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app import archive_read, link_client, link_payload, scope, server_identity, trip_links
+from app import (archive_read, link_client, link_costs, link_payload, scope, server_identity,
+                 trip_links)
 from app.models import TripActivity, TripLink, TripLinkEdit, TripTraveler
 from app.trip_outgoing import FIELDS, OTHER_LINK, TEXT_MAX, TIMES, _HTTP, year_ok
 from app.trips import geo as geo_svc
@@ -273,14 +274,22 @@ def _tags(doc: dict) -> int:
     return sum(len(i["for"]) for i in doc["timeline"])
 
 
-def _read_as(session: Session, link, trip, server_id: str) -> tuple[dict, bytes, str]:
-    doc = link_payload.document(session, link, trip, server_id=server_id, editing=True)
+def _read_as(session: Session, link, trip, server_id: str, costs: bool) -> tuple[dict, bytes, str]:
+    doc = link_payload.document(session, link, trip, server_id=server_id, editing=True,
+                                costs=costs)
     return doc, *link_payload.encode(doc)
 
 
-def apply(session: Session, link_id: str, body: dict) -> tuple[str, bytes, str]:
+def _size(doc: dict, data: bytes) -> int:
+    """Of the trip without its costs, which take only the room it leaves (D-298)."""
+    return len(data) - (link_costs.size(doc["costs"]) if "costs" in doc else 0)
+
+
+def apply(session: Session, link_id: str, body: dict, *, costs: bool = False
+          ) -> tuple[str, bytes, str]:
     """(the item's reference, the trip as it is now, its ETag). Commits. After an
-    exception the caller rolls back."""
+    exception the caller rolls back. `costs`: the other server reads them, so the answer has
+    them as a refresh would."""
     trip_id = session.query(TripLink.trip_id).filter(TripLink.id == link_id).scalar()
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
     server_id = server_identity.server_id(session)
@@ -300,7 +309,7 @@ def apply(session: Session, link_id: str, body: dict) -> tuple[str, bytes, str]:
     # has to be what is written to.
     a = session.query(TripActivity).filter_by(id=body["ref"], trip_id=trip_id).populate_existing(
         ).with_for_update().one_or_none() if body["action"] != "add" else None
-    doc, data, etag = _read_as(session, link, trip, server_id)
+    doc, data, etag = _read_as(session, link, trip, server_id, costs)
     known = session.query(TripLinkEdit).filter_by(link_id=link_id,
                                                   request_id=body["id"]).one_or_none()
     if known is not None:                # the answer to the first one was lost
@@ -315,7 +324,7 @@ def apply(session: Session, link_id: str, body: dict) -> tuple[str, bytes, str]:
             raise Refused(MISSING, data, etag)
         if item["version"] != body["version"]:
             raise Refused(STALE, data, etag)
-    size, tags = len(data), _tags(doc)
+    size, tags = _size(doc, data), _tags(doc)
     try:
         a, done = _write(session, link, trip, body, a)
     except proposals.NotAllowed:
@@ -328,10 +337,10 @@ def apply(session: Session, link_id: str, body: dict) -> tuple[str, bytes, str]:
     session.flush()
     ref = a.id
     try:
-        doc, data, etag = _read_as(session, link, trip, server_id)
+        doc, data, etag = _read_as(session, link, trip, server_id, costs)
     except link_payload.TooLarge:
         raise Refused(FULL) from None
-    if len(data) > max(MAX_BYTES, size) or _tags(doc) > max(MAX_TAGS, tags):
+    if _size(doc, data) > max(MAX_BYTES, size) or _tags(doc) > max(MAX_TAGS, tags):
         raise Refused(FULL)
     link_payload.check(doc)
     session.commit()
@@ -363,12 +372,15 @@ def last(session: Session, trip) -> dict[str, dict]:
 _BY = (TripActivity.proposed_by, TripActivity.cancelled_by)
 
 
-def credited(session: Session, traveler_id: int) -> bool:
+def credited(session: Session, traveler_id: int, trip_id: str | None = None) -> bool:
     """Is this person named as who changed something here? Then they can't be deleted: the
-    next traveller could get their id on SQLite, and be credited with it."""
+    next traveller could get their id on SQLite, and be credited with it. `trip_id`: only there."""
+    def on(model):
+        return () if trip_id is None else (model.trip_id == trip_id,)
     return bool(session.query(TripLinkEdit.id).filter(
-        TripLinkEdit.traveler_id == traveler_id).first() or session.query(TripActivity.id).filter(
-        or_(*(column == who.author(traveler_id) for column in _BY))).first())
+        TripLinkEdit.traveler_id == traveler_id, *on(TripLinkEdit)).first()
+        or session.query(TripActivity.id).filter(
+        or_(*(column == who.author(traveler_id) for column in _BY)), *on(TripActivity)).first())
 
 
 def uncredit(session: Session, traveler_id: int) -> None:

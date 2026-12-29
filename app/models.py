@@ -823,6 +823,8 @@ class LinkedTrip(Base):
 
     `credential_ct` is encrypted and bound to the row (D-151). `invite_hash` is a
     digest of the invitation, so joining again finds the same credential.
+    `costs` is what the host sent of the person's own costs, with this copy's people in it
+    (D-298): shown as it is and never added up.
     `claim` and `claim_until` let one request or process at a time talk to the host
     and write the copy. `editing`: the host takes this person's changes (§9). `you` is
     what the host calls them among the trip's people. `last_error` is one of this server's own codes, never
@@ -839,6 +841,8 @@ class LinkedTrip(Base):
     role: Mapped[str | None] = mapped_column(String(16))             # viewer | traveller
     editing: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     you: Mapped[str | None] = mapped_column(String(32))
+    # Up to 1 MB, so read only by the Costs of its own trip (linked_trips.costs).
+    costs: Mapped[dict | None] = mapped_column(JsonCol, deferred=True)
     name: Mapped[str | None] = mapped_column(String(200))            # the trip's, for a notice
     credential_ct: Mapped[str | None] = mapped_column(Text)
     invite_hash: Mapped[str | None] = mapped_column(String(64))

@@ -227,10 +227,11 @@ someone who uses Run·dere on a server of their own. Type their name and choose
 whether they follow along or are travelling. You get a link to send them, shown
 once. It works for one person, for 7 days.
 
-- **Their server keeps a copy** that stays up to date. For now they can only read it.
+- **Their server keeps a copy** that stays up to date. Someone following along can only read it.
 - **They get** the dates, who is on the trip, and the timeline with its places. Notes
   and booking references go too if you tick them, and always to someone travelling.
-  Costs, documents, Discover, packing and journals never do.
+  Someone travelling also reads the costs they are part of, without notes, comments or
+  your plan. Documents, Discover, packing and journals never go.
 - **Remove** stops it, and their server is told to delete its copy. What already
   reached their server can't be called back.
 
@@ -242,6 +243,9 @@ who invites you, and what they will see of you, before you press **Join**.
 
 - **The trip appears in your list** with the name of the server it is on. You can read it,
   and write about it in your own Journal, but not change it.
+- **If you were invited as a traveller** and the other server is new enough, you can also
+  change the timeline, and a **Costs** tab shows the costs you are part of, with that server's
+  balances. Costs are added and changed there.
 - **It updates by itself,** and when you open it. If the other server doesn't answer, you
   keep the last copy and see how old it is.
 - **Leave trip** deletes the copy. If the owner stops sharing, the copy goes too and Trips

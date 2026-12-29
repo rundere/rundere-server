@@ -30,7 +30,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from app import archive_read, link_payload, netpolicy
+from app import archive_read, link_costs, link_payload, netpolicy
+from app.expenses import CATEGORIES
 from app.trip_links import MAX_ITEMS, MAX_TAGS, SECRET
 from app.trip_outgoing import (FIELDS, MAX_LINE, MAX_LINES, MAX_STOPS, OTHER_LINK, TEXT_MAX,
                                TIMES, _HTTP, day, decode_road, moment, year_ok)
@@ -40,6 +41,7 @@ DEADLINE = 20                            # everything, from the look-up to the l
 MAX_SMALL = 64 * 1024                    # any answer but the trip itself
 MAX_AT_ONCE = 6                          # exchanges in progress, on the whole server
 RETRY_MIN, RETRY_MAX = 60, 24 * 3600
+ASKS_FOR = f"{link_payload.EDITING},{link_payload.COSTS}"
 
 # Codes, for `linked_trips.last_error` and the pages. The words are the page's.
 UNREACHABLE = "unreachable"              # no connection, or it broke
@@ -163,7 +165,7 @@ def _ask(method: str, host_url: str, path: str, *, body: dict | None = None,
          limit: int = MAX_SMALL, refusals=()) -> Answer:
     """`refusals`: statuses whose body is an answer too."""
     headers = {"Accept": "application/json", "Accept-Encoding": "identity",
-               "User-Agent": "Rundere-link/1", link_payload.ACCEPTS: link_payload.EDITING}
+               "User-Agent": "Rundere-link/1", link_payload.ACCEPTS: ASKS_FOR}
     data = None
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode()
@@ -492,6 +494,49 @@ def _for_editing(item: dict, people: set[str]) -> dict:
     return out
 
 
+def _costs(sent, people: set[str]) -> dict | None:
+    """The costs in a host's document (D-298), or None when any of it isn't as the schema
+    says: beside the host's balances, a list with holes in it would mislead. The trip is
+    read without them."""
+    def said(row: dict, *keys: str) -> dict:
+        return {k: v.strip() if isinstance(v := row.get(k), str) else v for k in keys}
+
+    def who(row: dict, key: str) -> dict:
+        ref = row.get(key)
+        return {key: ref if isinstance(ref, str) and ref in people else None}
+
+    try:
+        listed = [_dict(c) for c in _list(_dict(sent).get("list"), link_costs.MAX_LISTED)]
+        shares = [_list(c.get("shares"), link_payload.MAX_PEOPLE) for c in listed]
+        more = _number(sent.get("unlisted"), 0, 1_000_000)
+        out = {
+            **said(sent, "currency", "total"), "unlisted": None if more is None else int(more),
+            "list": [{
+                **said(c, "ref", "kind", "split", "amount", "currency", "rate", "converted"),
+                "title": _name(c.get("title"), 200) or "",
+                "date": on if year_ok(on := day(c.get("date"))) else None,
+                "category": c.get("category") if c.get("category") in CATEGORIES else "other",
+                **who(c, "paid_by"),
+                "shares": [{**who(_dict(s), "person"), **said(s, "amount")} for s in theirs],
+            } for c, theirs in zip(listed, shares, strict=True)],
+            "balances": [{**who(_dict(b), "person"), **said(b, "paid", "share", "net")}
+                         for b in _list(sent.get("balances"), link_costs.MAX_LINES)],
+            "transfers": [{**who(_dict(t), "from"), **who(t, "to"), **said(t, "amount")}
+                          for t in _list(sent.get("transfers"), link_costs.MAX_LINES)]}
+    except HostError:
+        return None
+    # Someone twice in one list would be two rows with one id in the apps.
+    for people_in in (out["balances"], *(c["shares"] for c in out["list"])):
+        named = [row["person"] for row in people_in if row["person"]]
+        if len(set(named)) < len(named):
+            return None
+    if (sum(map(len, shares)) > link_costs.MAX_SHARES or not link_payload.costs_fit(out)
+            or len({c["ref"] for c in out["list"]}) < len(listed)
+            or out["currency"] is None and (listed or out["unlisted"])):     # totals in what?
+        return None
+    return out
+
+
 def clean(sent: dict) -> dict:
     """The document of schemas/link/v1 that is in what a host sent, or HostError.
 
@@ -539,6 +584,8 @@ def clean(sent: dict) -> dict:
             "values": _values(kind, _dict(item.get("values"))), "geo": pins.geo(item.get("geo")),
             "for": sorted(set(tagged)),
             **(_for_editing(item, people) if editing else {})})
+    if editing and "costs" in sent and (found := _costs(sent["costs"], people)) is not None:
+        out["costs"] = found
     try:
         link_payload.check(out)
     except link_payload.Refused:
