@@ -80,18 +80,42 @@ def _no_upgrade_steps():
 
 
 @pytest.fixture(autouse=True, scope="module")
+def _settings_as_they_were():
+    """What a file changes in the settings ends with it. Many set them directly, and one
+    that forgets to put one back would change the files after it."""
+    try:
+        from app.config import settings
+    except ImportError:                         # bare host without the app's deps
+        yield
+        return
+    were = dict(vars(settings))
+    yield
+    vars(settings).clear()
+    vars(settings).update(were)
+
+
+@pytest.fixture(autouse=True, scope="module")
 def _no_stale_traveller_links():
-    """SQLite gives a deleted traveller's id to the next one. An account that an
-    earlier file left linked to a deleted traveller would then be one of this
-    file's people, on their trips and in their pickers."""
+    """SQLite gives a deleted traveller's id to the next one. Whatever an earlier file
+    left linked to a deleted traveller (an account, a trip, a cost) would then be about
+    one of this file's people. And a server has one owner's
+    traveller (`self`): one left behind would be found before this file's own."""
     if "app.db" in sys.modules:
         from sqlalchemy import inspect
         from app.db import SessionLocal, engine
-        from app.models import TravelerIdentity, User
+        from app.models import Base, TravelerIdentity, User
         if inspect(engine).has_table("users") and inspect(engine).has_table("traveler_identities"):
             with SessionLocal() as s:
                 s.query(User).filter(User.traveler_id.isnot(None), User.traveler_id.notin_(
                     s.query(TravelerIdentity.id))).update({"traveler_id": None},
                                                           synchronize_session=False)
+                there = set(inspect(engine).get_table_names())
+                for table in reversed(Base.metadata.sorted_tables):
+                    for key in {"traveler_id", "payer_id"} & set(table.c.keys()):
+                        if table.name in there and table.name != "users":
+                            s.execute(table.delete().where(table.c[key].isnot(None), table.c[
+                                key].notin_(s.query(TravelerIdentity.id).scalar_subquery())))
+                s.query(TravelerIdentity).filter_by(kind="self").update(
+                    {"kind": "guest"}, synchronize_session=False)
                 s.commit()
     yield
