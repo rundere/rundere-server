@@ -7,11 +7,13 @@ entered it. The numbers are this server's, worked out before anything is left of
 list. Someone who was on a cost and has left the trip is said as nobody.
 
 **A cost never keeps the trip from going.** The list takes the room the trip leaves, and
-one that can't be written as the schema has it is counted instead of sent.
+one that can't be written as the schema has it is counted instead of sent. A stored number
+nobody can add up leaves out the whole block, because then there are no balances either.
 """
 from __future__ import annotations
 
 import json
+import logging
 import re
 from decimal import Decimal
 from types import SimpleNamespace
@@ -20,6 +22,8 @@ from sqlalchemy.orm import Session
 
 from app import expenses as costs
 from app.trip_outgoing import day, year_ok
+
+log = logging.getLogger("rundere.links")
 
 MAX_LISTED = 1000
 MAX_SHARES = 5000                        # people named on them, all together
@@ -53,6 +57,16 @@ def _one(e, shares, currency: str | None, refs: dict[int, str]) -> dict | None:
 
 
 def block(session: Session, link, trip, refs: dict[int, str], room: int) -> dict | None:
+    try:
+        return _block(session, link, trip, refs, room)
+    except (ArithmeticError, TypeError, ValueError) as ex:
+        # Not the error itself: it can hold the amount.
+        log.error("a trip's costs could not be written for another server (%s)",
+                  type(ex).__name__)
+        return None
+
+
+def _block(session: Session, link, trip, refs: dict[int, str], room: int) -> dict | None:
     """The `costs` of the document, in `room` bytes at most, or None when not even the
     balances fit. `refs`: what this link calls the people on the trip."""
     # As that person, and nobody's account: what they entered for others isn't theirs here.
@@ -68,6 +82,11 @@ def block(session: Session, link, trip, refs: dict[int, str], room: int) -> dict
                         for t, net in sorted(said.net.items())],
            "transfers": [{"from": refs.get(a), "to": refs.get(b), "amount": _money(amount)}
                          for a, b, amount in said.transfers]}
+    numbers = [out["total"], *(n for b in out["balances"] for n in (b["paid"], b["share"])),
+               *(b["net"].removeprefix("-") for b in out["balances"]),
+               *(t["amount"] for t in out["transfers"])]
+    if not all(map(_NUMBER.fullmatch, numbers)):
+        raise ValueError                         # "NaN" adds up without an error
     room = min(room, MAX_BYTES) - size(out) - 100
     if said.currency and not _CURRENCY.fullmatch(said.currency):
         return None

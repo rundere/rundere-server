@@ -168,7 +168,8 @@ port. The host must be reachable from it.
   - **Nothing says that there are other costs.** Without a cost of their own they aren't sent
     the trip's currency either, because the first cost anyone enters sets it.
   - **Costs never stop the trip.** They take the room it leaves (§4), and the newest are listed.
-    The rest are counted, and are in the totals. On the guest's server, costs that don't fit the
+    The rest are counted, and are in the totals. If a stored amount can't be added up, no costs
+    are sent. On the guest's server, costs that don't fit the
     schema are left out as a whole, and the trip is read without them.
 
 ## 3. Invitations

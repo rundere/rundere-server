@@ -747,7 +747,8 @@ class LinkedTrip(Base):
     role: Mapped[str | None] = mapped_column(String(16))             # viewer | traveller
     editing: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     you: Mapped[str | None] = mapped_column(String(32))
-    costs: Mapped[dict | None] = mapped_column(JsonCol)
+    # Up to 1 MB, so read only by the Costs of its own trip (linked_trips.costs).
+    costs: Mapped[dict | None] = mapped_column(JsonCol, deferred=True)
     name: Mapped[str | None] = mapped_column(String(200))            # the trip's, for a notice
     credential_ct: Mapped[str | None] = mapped_column(Text)
     invite_hash: Mapped[str | None] = mapped_column(String(64))
