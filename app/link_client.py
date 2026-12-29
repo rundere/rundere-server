@@ -526,7 +526,8 @@ def _costs(sent, people: set[str]) -> dict | None:
     except HostError:
         return None
     if (sum(map(len, shares)) > link_costs.MAX_SHARES or not link_payload.costs_fit(out)
-            or len({c["ref"] for c in out["list"]}) < len(listed)):
+            or len({c["ref"] for c in out["list"]}) < len(listed)
+            or out["currency"] is None and (listed or out["unlisted"])):     # totals in what?
         return None
     return out
 

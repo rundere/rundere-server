@@ -221,6 +221,11 @@ def test_the_person_reads_what_the_host_sent(me, host):   # noqa: F811
     assert _refresh(trip_id) == "updated"
     got = me.get(f"/api/v1/trips/{trip_id}/expenses").json()
     assert [(e["id"], e["title"]) for e in got["expenses"]] == [(ids[0], "Dinner again")]
+    # None had room: the host's numbers are shown all the same.
+    _now(host, _costs(unlisted=2))
+    _refresh(trip_id)
+    page = _text(me.get(f"/trips/{trip_id}/costs"))
+    assert "Nothing spent" not in page and "owes 77.25 CAD" in page and "2 more costs" in page
     # They are no rows, so nothing can add them up or send them on.
     with SessionLocal() as s:
         assert not s.query(m.TripExpense).filter_by(trip_id=trip_id).count()
@@ -272,7 +277,8 @@ def _with(where, **kw):
     _with("transfers", amount="NaN"), _with(None, total="1e999999"), _with(None, unlisted=-1),
     _with(None, unlisted="many"), _with(None, unlisted=True), _with(None, list={}),
     _with(None, list=[_cost(f"c{i}") for i in range(1001)]), _with(None, list=[_cost(), _cost()]),
-    _with(None, balances=None), _with(None, currency="eur")])
+    _with(None, balances=None), _with(None, currency="eur"), _with(None, currency=None),
+    _with(None, currency=None, list=[], unlisted=2)])
 def test_costs_that_do_not_fit_are_left_out_whole(change):
     costs = _costs(_cost())
     change(costs)

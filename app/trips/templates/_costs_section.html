@@ -40,7 +40,7 @@
 
 {# ---------------------------------------------------------------- Actual #}
 <div class="yn-subpanel" data-sub="actual">
-{% if not costs.rows %}
+{% if not costs.rows and not costs.unlisted %}
 <p class="bp-empty">Nothing spent yet.{% if costs.can_edit %} Add an expense, or log them on the go in the app.{% endif %}</p>
 {% else %}
 <section class="bp-group">
