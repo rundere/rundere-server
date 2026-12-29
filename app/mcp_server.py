@@ -268,7 +268,8 @@ def create_trip(name: Annotated[str, Field(description="Trip name")],
                 notes: Annotated[str | None, Field(description="Trip notes")] = None,
                 ) -> dict[str, Any]:
     """Create a trip. The user owns it, and their own traveller goes on it. Use
-    the returned `id` with add_activity and add_trip_traveler (YONDER-404)."""
+    the returned `id` with add_activity and add_trip_traveler (YONDER-404). If the
+    user chose to share new trips with their household, its members can view it."""
     body = api_v1.TripIn(name=name, start_date=start_date, end_date=end_date, notes=notes)
     return _run(api_v1.api_create_trip, body=body)
 

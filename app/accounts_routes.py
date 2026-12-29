@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from app import account_deletion as deletion
-from app import authn, households, scope
+from app import authn, household_sharing, households, scope
 from app.auth import RateLimiter, client_ip
 from app.config import settings
 from app.db import get_session
@@ -1132,6 +1132,8 @@ def users_toggle_active(user_id: str, admin: User = Depends(authn.require_admin)
         return RedirectResponse("/users?err=Can%27t+deactivate+the+last+active+admin",
                                 status_code=303)
     user.is_active = not user.is_active
+    if not user.is_active:                     # opened again, it doesn't come back (D-300)
+        household_sharing.account_closed(session, user.id)
     authn.end_sessions(session, user)          # kick out any live sessions on deactivate
     _audit(session, user, admin, "activated" if user.is_active else "deactivated")
     session.commit()

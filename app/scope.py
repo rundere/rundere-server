@@ -229,12 +229,27 @@ def own_people():
 _READ_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
-def _member_trip_ids(session, user) -> set[str]:
-    """Trips explicitly shared with the user (view-only)."""
+def _member_trip_ids(session, user, *, by_hand: bool = False) -> set[str]:
+    """Trips explicitly shared with the user (view-only). `by_hand`: without those
+    they see only because its owner shares with their household."""
     if user is None:
         return set()
-    return {row[0] for row in
-            session.query(TripMember.trip_id).filter_by(user_id=user.id).all()}
+    return {row[0] for row in session.query(TripMember.trip_id).filter(
+        TripMember.user_id == user.id,
+        _by_hand() if by_hand else open_shares(session)).all()}
+
+
+def _by_hand():
+    return TripMember.via_household.is_(False)
+
+
+def open_shares(session):
+    """The shares that open their trip, for query(TripMember): all of them, except that
+    a household's automatic ones (D-300) wait while it isn't sure who let the person
+    in (`unsure_members`)."""
+    from app.models import HouseholdMember
+    return or_(_by_hand(), TripMember.user_id.notin_(
+        select(HouseholdMember.user_id).where(unsure_members(session))))
 
 
 def open_roster():
@@ -286,7 +301,9 @@ def _is_traveller(session, user, trip, loaded=None) -> bool:
 def _is_member(session, user, trip, loaded=None) -> bool:
     if loaded is not None:
         return trip.id in loaded.member
-    return session.query(TripMember).filter_by(trip_id=trip.id, user_id=user.id).count() > 0
+    return session.query(TripMember).filter(
+        TripMember.trip_id == trip.id, TripMember.user_id == user.id,
+        open_shares(session)).count() > 0
 
 
 # --------------------------------------------------------------------------- trips
@@ -344,18 +361,20 @@ def travel_filter(session, user):
 
 def _own_trip_ids(session, user) -> set[str]:
     """Trips of this server the user owns, is shared or travels on; never by support
-    access, and never a linked trip, whose people nobody here knows by it."""
-    ids = _member_trip_ids(session, user) | _roster_trip_ids(session, user)
+    access, and never a linked trip, whose people nobody here knows by it. Nor one they
+    see only through their household: nobody picked them for it, so it introduces them
+    to nobody, and its people aren't theirs to match or be offered (D-288, D-300)."""
+    ids = _member_trip_ids(session, user, by_hand=True) | _roster_trip_ids(session, user)
     mine = Trip.owner_id == user.id
     return {row[0] for row in session.query(Trip.id).filter(
         not_linked(), or_(mine, Trip.id.in_(ids)) if ids else mine)}
 
 
 def _trip_people(session, trips) -> set[str]:
-    """The accounts that own these trips or are shared them."""
+    """The accounts that own these trips or are shared them by hand."""
     people = ({row[0] for row in session.query(Trip.owner_id).filter(Trip.id.in_(trips))}
               | {row[0] for row in session.query(TripMember.user_id)
-                 .filter(TripMember.trip_id.in_(trips))})
+                 .filter(TripMember.trip_id.in_(trips), _by_hand())})
     people.discard(None)
     return people
 
@@ -411,6 +430,24 @@ def _certain():
                func.coalesce(HouseholdMember.manager_by, "") == HouseholdMember.user_id)
 
 
+def unsure_members(session):
+    """Members let in with only somebody's password, when a second step stands in
+    between now (as `acting_managers`), or by a manager who came to be that way: for
+    query(HouseholdMember). They are members like any other, except that they get no
+    automatic shares (D-300) until a manager says who they are
+    (`households.confirm_member`). Never whoever started the household, or manages it
+    for sure."""
+    from app import second_step
+    from app.models import HouseholdMember as M
+    word = func.coalesce(M.joined_with, "")
+    start = second_step.doubt_from(session)
+    marked = word == "paused"
+    if start is not None:
+        marked = or_(marked, and_(word != "step", M.joined_at >= start))
+    return and_(marked, not_(and_(M.role == "manager", _certain(),
+                                  func.coalesce(M.made_with, "") != "paused")))
+
+
 def in_doubt(session):
     """People a manager brought into a household, or gave a login, with only a
     password, when a second step stands in between now (as `acting_managers`): for
@@ -445,6 +482,17 @@ def household_people(session, user) -> list[tuple[str, int | None]]:
             .join(HouseholdMember, HouseholdMember.user_id == User.id)
             .filter(HouseholdMember.household_id == me.household_id,
                     User.id != user.id, usable_account())]
+
+
+def household_travellers(session, user) -> set[int]:
+    """The travellers a picker lists first (SPEC-16 §4): the household's accounts, and
+    for its managers its people without a login."""
+    from app.models import TravelerIdentity
+    if user is None:
+        return set()
+    ids = {tid for _, tid in household_people(session, user) if tid is not None}
+    return ids | {tid for (tid,) in session.query(TravelerIdentity.id).filter(
+        managed_people(session, user))}
 
 
 def managed_people(session, user):
@@ -537,9 +585,7 @@ def visible_traveler_ids(session, user, *, household: bool = True,
     ids |= {row[0] for row in session.query(TravelerIdentity.id)
             .filter(TravelerIdentity.owner_id == user.id, own_people())}
     if household:
-        ids |= {tid for _, tid in household_people(session, user) if tid is not None}
-        ids |= {row[0] for row in session.query(TravelerIdentity.id)
-                .filter(managed_people(session, user))}
+        ids |= household_travellers(session, user)
     return ids
 
 
