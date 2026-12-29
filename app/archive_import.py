@@ -585,6 +585,8 @@ class Import:
         if user is None or authn.deletion_pending(user) or not user.is_active:
             self.s.rollback()
             raise Stopped
+        # As the session that started it, not whichever carries it on (SPEC-17 §3.2).
+        user.passed_second_step = self.state.get("proven") is True
         return user
 
     def _count(self, kind: str, what: str, n: int = 1) -> None:
@@ -711,7 +713,8 @@ class Import:
         living = {p.id for p in _people_of(self.s, user)}
         taken = {n for (n,) in self.s.query(TravelerIdentity.display_name)
                  .filter(TravelerIdentity.owner_id == user.id, scope.own_people())}
-        household = []
+        # Kept with the import, so that carrying on brings in those a stop left out.
+        household = self.state.setdefault("household", [])
         for p, m in zip(self.plan["people"], match_people(self.s, user, self.plan, self.here)):
             if done.get(p["person"]) in living:
                 continue
@@ -743,21 +746,25 @@ class Import:
             self._remember("person", [(m.id, str(row.id))], {m.id: p["origins"]})
             self.s.flush()
         self._commit()
-        self._to_household(household)
+        self._to_household()
 
-    def _to_household(self, ids: list[int]) -> None:
+    def _to_household(self) -> None:
         """The household's own rules decide: a manager, room for one more, and no
         two of a name (SPEC-16 §6)."""
         from app import households
-        for tid in ids:
+        ids = self.state["household"]
+        while ids:
             user = self._begin()
-            try:
-                households.bring_in(self.s, user, tid)
-                self._count("person", "household")
-            except households.Refused as why:
-                self.s.rollback()
-                self.state["notes"].append(f"Not added to your household: {why}")
-        self._commit()
+            person = self.s.get(TravelerIdentity, ids[0])
+            if person is not None and person.household_id is None:    # else it was the last thing done
+                try:
+                    households.bring_in(self.s, user, person.id)
+                    self._count("person", "household")
+                except households.Refused as why:
+                    self.s.rollback()
+                    self.state["notes"].append(f"Not added to your household: {why}")
+            del ids[0]
+            self._commit()
 
     def _fill(self, user: User, row: TravelerIdentity, doc: dict, *, new: bool = False) -> None:
         """A person's homes, details and preferences, where they have none. Someone

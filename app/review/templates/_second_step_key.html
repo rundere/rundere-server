@@ -1,0 +1,7 @@
+{# SPEC-17 §4: the key, shown once. Drawn by the server, so no outside service sees
+   it; black on white in every theme, or a phone can't read it. #}
+<p class="sub"><b>1.</b> Scan this with an authenticator app on your phone.</p>
+<div class="step-qr" style="background:#fff;padding:4px;border-radius:var(--r);max-width:260px;margin:0 auto 12px">{{ key.svg|safe }}</div>
+<p class="sub">Can't scan it? Type this key into the app instead:<br>
+  <code style="user-select:all;word-break:break-word">{{ key.key }}</code></p>
+<p class="sub"><b>2.</b> Enter the 6-digit code the app shows.</p>

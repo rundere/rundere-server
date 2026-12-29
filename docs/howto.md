@@ -273,7 +273,9 @@ from your real habits.
 ### Syncing with AdventureLog
 
 Push a trip to AdventureLog (**Push to AdventureLog** on the trip page) to
-create a linked collection. From then on, `/trips/{id}/adventurelog` is a
+create a linked collection. It is private in AdventureLog unless you tick **Make it
+public**, and what you push to it later is as public or private as the collection is
+there. From then on, `/trips/{id}/adventurelog` is a
 two-way sync page:
 
 - **Push** selected timeline activities and approved Discovery findings into

@@ -173,9 +173,12 @@ def sweep(*, dry_run: bool = False) -> int:
 
 
 # --------------------------------------------------------------------------- starting
-def launch(user_id: str, token: str, choices: archive_import.Choices) -> bool:
+def launch(user_id: str, token: str, choices: archive_import.Choices, *,
+           proven: bool = False) -> bool:
     """Start the import of the file waiting as `token`. False when it isn't there
-    any more. Raises Busy."""
+    any more. Raises Busy. `proven`: whether the session that starts it showed more than
+    the password (`second_step.proven_session`), for whom it brings into a household
+    (SPEC-17 §3.2). Kept with the import: whoever carries it on can't make it surer."""
     with _LOCK:
         if user_id in _LIVE:
             raise Busy
@@ -187,7 +190,7 @@ def launch(user_id: str, token: str, choices: archive_import.Choices) -> bool:
         if taken is None:
             _done_with(user_id)
             return False
-        doc = {"token": token, "status": RUNNING, "choices": choices.dump(),
+        doc = {"token": token, "status": RUNNING, "choices": choices.dump(), "proven": proven,
                "started": int(time.time()), "trips_to_do": len(choices.trips | choices.copies), "did": {},
                "people": {}, "trips": [], "failed": [], "notes": [], "totals": {}, "values": [],
                "from": {k: notes[k] for k in ("username", "exported_at")}}

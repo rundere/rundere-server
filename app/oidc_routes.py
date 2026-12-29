@@ -78,7 +78,7 @@ def oidc_callback(request: Request, code: str = "", state: str = "", error: str 
     saved = authn.jwt_decode(request.cookies.get(_STATE_COOKIE, ""))
     if not saved or saved.get("typ") != "oidc_state":
         return _fail("expired handshake")
-    if not secrets.compare_digest(saved.get("st", ""), state):
+    if not secrets.compare_digest(saved.get("st", "").encode(), state.encode()):
         return _fail("state mismatch")
 
     tokens = oidc.exchange_code(code, _redirect_uri(request), saved.get("vf", ""))
@@ -101,20 +101,24 @@ def oidc_callback(request: Request, code: str = "", state: str = "", error: str 
     if not fields.get("sub") or not fields.get("username"):
         return _fail("missing subject")
     with SessionLocal() as session:
+        # What signing in with SSO changes on an account (the link, its password
+        # turned off, a role) waits until the sign-in is complete (SPEC-17 §5).
+        sso = {"s": fields["sub"], "e": fields.get("email"), "a": bool(fields["is_admin"])}
         try:
-            user = authn.provision_oidc_user(
-                session, sub=fields["sub"], username=fields["username"],
-                email=fields.get("email"), is_admin=fields["is_admin"])
+            user = authn.find_oidc_user(session, sub=fields["sub"], username=fields["username"])
+            if user is None:
+                user, sso = authn.provision_oidc_user(
+                    session, sub=fields["sub"], username=fields["username"],
+                    email=fields.get("email"), is_admin=fields["is_admin"]), None
         except authn.SSOLinkConflict:
             return _fail("username linked to another SSO account")
         if user is None:
             return _fail("account not provisioned")
-        from datetime import datetime, timezone
-        user.last_login_at = datetime.now(timezone.utc)
-        session.commit()
-        token = authn.issue_web_token(user)
-
-    resp = RedirectResponse(_safe_next(saved.get("nx", "/")), status_code=HTTP_303_SEE_OTHER)
-    authn.set_session_cookie(resp, token)
+        # D-287: the provider's own second step counts when its token says one
+        # was used, or an admin states it always asks. Otherwise Run·dere asks.
+        from app.second_step import provider_used_one
+        from app.second_step_routes import sign_in
+        resp = sign_in(request, session, user, saved.get("nx", "/"),
+                       passed=provider_used_one(claims), sso=sso)
     resp.delete_cookie(_STATE_COOKIE, path="/")
     return resp

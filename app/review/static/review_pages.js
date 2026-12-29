@@ -22,6 +22,16 @@
     }
   });
 
+  // second_step_link.html (SPEC-17 §4): the emailed link carries its secret after
+  // the "#", which browsers don't send. Put it in the form, and take it out of
+  // the address bar and the history.
+  R.onLoad("#setup-link", function (field) {
+    var secret = location.hash.slice(1);
+    if (!secret) return;
+    field.value = secret;
+    history.replaceState(null, "", location.pathname);
+  });
+
   // _about_body.html: plays the recorded pronunciation (design/audio: AAC for
   // Safari/Chrome/Edge, Opus for browsers without AAC). If neither plays, the
   // browser's voice says it.

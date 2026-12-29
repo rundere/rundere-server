@@ -457,6 +457,21 @@ def _just_before(monkeypatch, fn, do):
     monkeypatch.setattr(trip_links, fn, first)
 
 
+def test_a_link_in_doubt_changes_nothing_until_the_owner_says_so(w, ed):   # noqa: F811
+    """SPEC-17 §3.2: one made with only a password waits, and so does what it may write."""
+    before = _count(w)
+    with SessionLocal() as s:
+        s.query(m.TripLink).filter_by(trip_id=w.trip).update({"made_with": trip_links.PAUSED})
+        s.commit()
+    assert ed.add(values={"name": "Bistro Example"}).status_code == 404
+    assert _count(w) == before and not _edits(w)
+    with SessionLocal() as s:
+        trip_links.keep(s, [r.id for r in s.query(m.TripLink).filter_by(trip_id=w.trip)])
+        s.commit()
+    assert ed.add(values={"name": "Bistro Example"}).status_code == 200
+    assert _count(w) == before + 1
+
+
 def test_removal_pausing_and_the_roster_stop_a_change_in_progress(w, ed, monkeypatch):   # noqa: F811
     ref = w.item("dining", DINNER)
     version = ed.item(ref)["version"]

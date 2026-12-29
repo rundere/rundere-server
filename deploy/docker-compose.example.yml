@@ -67,10 +67,13 @@ services:
       # (expose:, not ports:). Otherwise list the proxy's address.
       TX_FORWARDED_ALLOW_IPS: "*"
       TX_JWT_SECRET: "CHANGE_ME_JWT_SECRET"           # openssl rand -base64 32
-      # Encrypts each person's integration tokens at rest (D-151). Back it up apart
+      # Encrypts each person's integration tokens (D-151) and second-step keys at rest. Back it up apart
       # from the database. Rotate with TX_SECRETS_KEYS="v2:<new>,v1:<old>" and
       # `python -m app.cli secrets-rotate`.
       TX_SECRETS_KEY: "CHANGE_ME_SECRETS_KEY"         # openssl rand -base64 32
+      # Everyone needs a code from an authenticator app at sign-in. Or leave it unset
+      # and turn it on under Users > Sign-in security (docs/self-hosting.md).
+      # TX_MFA_REQUIRED: "true"
       # Optional single sign-on (any OIDC provider, e.g. Authentik). It can be
       # forced on the public host and left password-only on the LAN host.
       # Register the redirect URI https://rundere.example.com/oidc/callback.
@@ -80,6 +83,7 @@ services:
       # TX_OIDC_CLIENT_SECRET: "CHANGE_ME_OIDC_CLIENT_SECRET"
       # TX_OIDC_HOSTS: rundere.example.com
       # TX_OIDC_FORCE_HOSTS: rundere.example.com
+      # TX_OIDC_MFA_TRUSTED: "true"   # only if the provider asks everyone for a second step
       # TX_OIDC_REDIRECT_URL: ""    # empty = follow the host the user came in on
       # ---- Email (password resets, alerts). Gmail: implicit TLS on 465 with an App Password ----
       # TX_SMTP_HOST: smtp.example.com

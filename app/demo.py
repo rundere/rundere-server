@@ -46,6 +46,8 @@ _CLOSED_PREFIX = ("/oauth/", "/oidc/", "/.well-known/oauth", "/ingest", "/reset/
                   "/settings/notifications", "/account/tokens", "/account/connected-apps",
                   # D-241: no export on a demo server, nor the confirmation it needs.
                   "/account/export", "/account/confirm",
+                  # SPEC-17 §6: nor a second step; it holds nothing real.
+                  "/second-step", "/account/second-step",
                   # D-242: nor account deletion.
                   "/account/delete",
                   # SPEC-14 §8: nor links to other servers.

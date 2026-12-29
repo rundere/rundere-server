@@ -1,0 +1,14 @@
+{% extends "authcard.html" %}
+{% block title %}Save your recovery codes{% endblock %}
+{% block body %}
+<div class="card">
+  <div class="brand"><h1><span class="rd-lockup-stacked" role="img" aria-label="Run·dere"></span></h1><span>recovery codes</span></div>
+  <p class="sub">Your second step is on. Save these recovery codes somewhere other than your phone,
+    such as a password manager or on paper. Each one signs you in once if you lose your phone.
+    <b>They aren't shown again.</b></p>
+  <pre id="recovery-codes" style="user-select:all;margin:0;padding:12px;background:var(--surface-sunk);border:1px solid var(--line);border-radius:var(--r);font-family:var(--mono);font-size:14px;line-height:1.8;text-align:center;white-space:pre-wrap">{% for c in codes %}{{ c }}
+{% endfor %}</pre>
+  <button type="button" data-copy="recovery-codes">Copy</button>
+  <div class="links"><span></span><a href="{{ next }}">I've saved them, continue</a></div>
+</div>
+{% endblock %}

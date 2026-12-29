@@ -161,5 +161,6 @@ def test_templates_escape_everything_but_our_own_markup():
     found = {m for p in TEMPLATES for m in re.findall(
         r"[\w.]+\s*\|\s*safe\b|\{%-?\s*autoescape[^%]*%\}|Markup\(",
         _without_comments(p.read_text(encoding="utf-8")))}
-    # htmx attributes written in the template itself, and the bookmarklet's own link.
-    assert found == {"post|safe", "bookmarklet|safe"}
+    # htmx attributes written in the template itself, the bookmarklet's own link,
+    # and the second step's QR code: squares drawn by segno, no text in it.
+    assert found == {"post|safe", "bookmarklet|safe", "key.svg|safe"}

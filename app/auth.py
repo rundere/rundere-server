@@ -58,7 +58,9 @@ def check_timestamp(timestamp: str, now: float | None = None) -> str | None:
 
 
 def check_signature(key: str, timestamp: str, body: bytes, presented_sig: str) -> bool:
-    return hmac.compare_digest(sign(key, timestamp, body), (presented_sig or "").lower())
+    # As bytes: compare_digest raises on text that isn't ASCII.
+    return hmac.compare_digest(sign(key, timestamp, body).encode(),
+                               (presented_sig or "").lower().encode())
 
 
 class RateLimiter:
@@ -102,6 +104,56 @@ class RateLimiter:
         now = now if now is not None else time.time()
         self._sweep(now)
         self._hits[key_id] = self._recent(key_id, now) + [now]
+
+    def forgive(self, key_id: str) -> None:
+        """Take back the latest hit: an attempt counted before it was checked
+        (so parallel guesses can't outrun the limit) turned out to be right."""
+        hits = self._hits.get(key_id)
+        if hits:
+            hits.pop()
+
+
+class Backoff:
+    """Counts failures per key, however slowly they come. At `limit` the key is
+    refused for a while, and for longer each time. In-process, like the above."""
+
+    WAITS = (900, 3600, 6 * 3600, 24 * 3600)
+    _FORGET = 24 * 3600                   # this long after the last wait ended
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self._seen: dict[str, list] = {}  # key -> [failures, times reached, until]
+
+    def blocked(self, key: str, now: float | None = None) -> bool:
+        return (now or time.time()) < self._seen.get(key, (0, 0, 0))[2]
+
+    def record(self, key: str, now: float | None = None) -> bool:
+        """Count one; True when it reaches the limit."""
+        now = now or time.time()
+        if len(self._seen) >= RateLimiter._SWEEP_AT:
+            self._seen = {k: v for k, v in self._seen.items() if now - v[2] < self._FORGET}
+        seen = self._seen.get(key)
+        if seen is None or now - seen[2] >= self._FORGET:
+            seen = self._seen[key] = [0, 0, now]      # `until` now: not refused, but recent
+        seen[0] += 1
+        if seen[0] < self.limit:
+            return False
+        seen[2] = now + self.WAITS[min(seen[1], len(self.WAITS) - 1)]
+        seen[0], seen[1] = 0, seen[1] + 1
+        return True
+
+    def take_back(self, key: str) -> None:
+        """The one just counted was right."""
+        seen = self._seen.get(key)
+        if seen is None:
+            return
+        if seen[0]:
+            seen[0] -= 1
+        elif seen[1]:                                  # it was the one that reached it
+            seen[0], seen[1], seen[2] = self.limit - 1, seen[1] - 1, time.time()
+
+    def reset(self, key: str) -> None:
+        self._seen.pop(key, None)
 
 
 def client_ip(request) -> str:

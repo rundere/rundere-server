@@ -1459,6 +1459,8 @@ Each has a proposed answer above.
   (`oauth_client_id`); null means "password only" to the app. Supersedes the
   server-brokered OIDC handoff in SPEC-4.2 §3.2 (YONDER-77/104, cancelled).
   (YONDER-235 server side; app side YONDER-175)
+  *Amended by D-287 (SPEC-17 §5): from 5.3 an address that requires SSO refuses the
+  apps' password sign-in by default, and so does a server that requires a second step.*
 - **D-223 — The Android app gets its own built-in OAuth client, on D-194's terms
   (owner, 2026-11-01).** Every server also upserts a public (PKCE), first-party,
   `source="builtin"` client **`rundere-android`** ("Run·dere for Android"), with
@@ -1677,6 +1679,8 @@ Each has a proposed answer above.
     of a person's own data, which admins don't get for anyone else.
   - *Amended by D-267:* what an admin may view under support access stays out of the
     admin's own lists.
+  - *Kept by D-287 (SPEC-17 §4.2):* a password an admin chose for someone is replaced by its
+    owner at their next sign-in, before anything opens.
 - **D-267 — Support access stays out of an admin's own lists (YONDER-432; owner,
   2026-12-12).** Amends D-211. In production, another person's captures shared through
   support access sat in the admin's Inbox among the admin's own and muddied it. *"Keep
@@ -1959,3 +1963,12 @@ Each has a proposed answer above.
   asked, 2026-12-14, reason added 2026-12-15; details proposed; built).**
   Everything on it is kept, with an optional reason; it moves to its own Trips
   tab and leaves Home and auto-filing. See §19.2 and §19.5.
+- **D-301 — A trip pushed to AdventureLog is private unless the person says
+  otherwise (owner, 2026-12-29; built for 5.3).** Before, "Push to AdventureLog" always
+  made a public collection, so that it could be linked to from outside. Now "Make
+  it public" is a tick beside the button, off by default, that says who could
+  see it. Everything pushed later is as public or private as the collection is in
+  AdventureLog at that moment, because AdventureLog takes no item that differs
+  from its collection; the sync page says which it is. A collection that can't be
+  read gets nothing. Collections pushed before keep what they are, and only
+  AdventureLog can change them.

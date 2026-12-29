@@ -50,11 +50,7 @@ def test_marker_index_parses_all_types():
                   {"id": 4, "name": "unmarked note", "content": "no marker here"}],
     }
 
-    class _C:
-        def get_collection(self, cid):
-            return (200, collection, "")
-
-    idx = R._al_collection_index(_C(), "9")
+    idx = R._al_collection_index(collection)
     assert idx["yonder:activity:t1"] == {"kind": "transportation", "id": "1", "name": "Flight"}
     assert idx["yonder:activity:l1"]["kind"] == "lodging"
     assert idx["yonder:discovery:food:ET:Harar"]["id"] == "3"

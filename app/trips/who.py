@@ -234,17 +234,26 @@ def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int
 
     - Waiting on any trip of the owner's, or when taken off one (RosterWait).
     - Or on every trip of someone else's where the owner sees them.
+    - Not when this owner approved the account themself (households.approve_link),
+      unless that is in doubt (SPEC-17 §3.2).
 
     A trip the owner joined on another server says nothing either way: its host put
     them there (SPEC-14 §6.1)."""
     from app import scope
-    from app.models import Trip, User
+    from app.models import TravelerIdentity, Trip, User
     ids = {int(t) for t in traveler_ids}
     owner = session.get(User, owner_id) if owner_id else None
     if owner is not None:
         ids.discard(owner.traveler_id)
     if not ids:
         return set()
+    session.flush()
+    approved = (session.query(TravelerIdentity.id)
+                .join(User, User.traveler_id == TravelerIdentity.id)
+                .filter(TravelerIdentity.id.in_(ids), TravelerIdentity.brought_by.isnot(None),
+                        TravelerIdentity.brought_by == owner_id))
+    doubt = {t for (t,) in approved.filter(scope.in_doubt(session))}
+    ids -= {t for (t,) in approved}
     rows = (session.query(TripTraveler.traveler_id, TripTraveler.awaiting_owner)
             .join(Trip, Trip.id == TripTraveler.trip_id)
             .filter(TripTraveler.traveler_id.in_(ids), scope.not_linked()))
@@ -252,6 +261,7 @@ def waits_for(session: Session, owner_id: str | None, traveler_ids: Iterable[int
                                        Trip.owner_id == owner_id)}
     waits |= {t for (t,) in session.query(RosterWait.traveler_id).filter(
         RosterWait.owner_id == (owner_id or NO_OWNER), RosterWait.traveler_id.in_(ids))}
+    waits |= doubt
     if owner is None:
         return waits
     seen = rows.filter(scope.trip_filter(session, owner, support=False)).all()
@@ -286,6 +296,10 @@ def trip_going(session: Session, trip_id: str) -> None:
 
 def stop_waiting(session: Session, traveler_id: int) -> None:
     """No account is this traveller any more, so there is none to agree to."""
+    from app.models import TravelerIdentity
+    session.query(TravelerIdentity).filter(TravelerIdentity.id == traveler_id).update(
+        {"brought_by": None, "brought_with": None, "brought_at": None},
+        synchronize_session="fetch")
     session.query(TripTraveler).filter(TripTraveler.traveler_id == traveler_id).update(
         {"awaiting_owner": False}, synchronize_session="fetch")
     session.query(RosterWait).filter(RosterWait.traveler_id == traveler_id).delete(
@@ -371,6 +385,22 @@ def _elsewhere(session: Session, trip_id: str) -> bool:
     return scope.is_linked(session.get(Trip, trip_id))
 
 
+def closed(session: Session, trip_id: str, traveler_ids: Iterable[int]) -> set[int]:
+    """Of these people, those without a login whom somebody brought into a household with
+    only a password, and nobody has said was right (`scope.in_doubt`, SPEC-17 §3.2). What
+    was entered for them is read on the trips of the account they were brought in with,
+    and on nobody else's: adding them to one must not open what the household can't."""
+    from app import scope
+    from app.models import TravelerIdentity, Trip
+    if not settings.auth_required:
+        return set()
+    owner = session.query(Trip.owner_id).filter(Trip.id == trip_id).scalar()
+    return {i for (i,) in session.query(TravelerIdentity.id).filter(
+        TravelerIdentity.id.in_(set(traveler_ids)), scope.in_doubt(session), scope.no_account(),
+        sa.or_(TravelerIdentity.brought_by.is_(None),
+               TravelerIdentity.brought_by != (owner or NO_OWNER)))}
+
+
 def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
     """(who counts, who doesn't) on a trip, each by name. The one place that
     decides whose preferences are read for anyone but themself.
@@ -384,6 +414,7 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
       The exception is a profile that someone with a login used as their own
       (`profile_user_id`): with the account unlinked, it still counts only
       where that person said yes, whichever trips the traveller joins later.
+      Nor while it isn't sure who brought them into a household (`closed`).
     - A "no" on the row always wins: over a yes beside it, over a profile
       someone else saved since, and with no login left to take it back.
     - With sign-in off there is nobody to ask, so nobody is waited for or
@@ -395,6 +426,7 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
         return [], []
     asking = settings.auth_required
     logins = with_login(session, rows) if asking else set()
+    shut = closed(session, trip_id, rows)
     counted, left_out = [], []
     for ident in (session.query(TravelerIdentity)
                   .filter(TravelerIdentity.id.in_(rows), TravelerIdentity.generic.is_(False))
@@ -402,7 +434,7 @@ def preference_split(session: Session, trip_id: str) -> tuple[list, list]:
         row = rows[ident.id]
         needs_yes = asking and (ident.id in logins or ident.profile_user_id is not None)
         said_yes = row.prefs_yes_at is not None and not row.awaiting_owner   # SPEC-16 §6
-        counts = row.prefs_no_at is None and (said_yes or not needs_yes)
+        counts = row.prefs_no_at is None and ident.id not in shut and (said_yes or not needs_yes)
         (counted if counts else left_out).append(ident)
     return counted, left_out if asking else []
 
@@ -599,6 +631,9 @@ def login_added(session: Session, traveler_id: int | None, user_id: str) -> None
     if ident is None:
         return
     _keep_for(ident, user_id)
+    # A manager's yes was to the account linked then (SPEC-17 §3.2): it doesn't open
+    # their trips to the next one. `households.approve_link` notes its own after this.
+    ident.brought_by = ident.brought_with = ident.brought_at = None
     if not _accounts(session, traveler_id, but=user_id):
         households.give(session, ident, user_id)      # "Name (2)" if they have one
 

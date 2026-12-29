@@ -391,6 +391,51 @@ if DEPS:
             s.delete(s.get(TravelItem, iid))
             s.commit()
 
+    @pytest.mark.parametrize("how", ["removed", "turned off"])
+    def test_a_connection_taken_away_ends_a_running_batch(monkeypatch, how):
+        """SPEC-17 §3.2: the owner takes it away while three captures are being sent."""
+        import json
+
+        from app.committing import commit_pending
+        _public_dns(monkeypatch)
+        alice, other = _user(), _user()
+        for u in (alice, other):
+            _save(u, kind="adventurelog", url="https://al-alice.example.com")
+        sent = []
+
+        class _Opener:
+            def open(self, req, timeout=None):
+                if req.get_method() == "GET":
+                    return _FakeResp(200, b"{}")
+                sent.append(req.full_url)
+                with SessionLocal() as s:
+                    row = s.query(UserIntegration).filter_by(user_id=alice.id)
+                    row.delete() if how == "removed" else row.update({"enabled": False})
+                    s.commit()
+                return _FakeResp(201, json.dumps({"id": "note-1"}).encode())
+        monkeypatch.setattr(netpolicy, "guarded_opener", lambda: _Opener())
+        with SessionLocal() as s:
+            items = [TravelItem(
+                item_type="event", schema_version="1.4.0", owner_id=alice.id,
+                canonical_key=f"cn-{uuid.uuid4().hex[:6]}",
+                source={"type": "manual", "capture_context": {}},
+                extraction={"payload": {"item_type": "event", "event": {
+                    "name": "Concert", "start": {"local": "2031-05-02T20:00",
+                                                 "precision": "datetime"}}}},
+                resolution={"outcome": "resolved", "targets": ["adventurelog.note"],
+                            "collection_id": "col-a"},
+                review={"required": False, "action_taken": "approved"},
+                status={"resolve": "ok"}) for _ in range(3)]
+            s.add_all(items)
+            s.commit()
+            ids = [i.id for i in items]
+            commit_pending(s, dry_run=False, item_filter=TravelItem.id.in_(ids),
+                           clients_for=integrations.ClientCache(s))
+            assert len(sent) == 1
+            s.query(CommitAttempt).filter(CommitAttempt.item_id.in_(ids)).delete()
+            s.query(TravelItem).filter(TravelItem.id.in_(ids)).delete()
+            s.commit()
+
     # ------------------------------------------------------------ AirTrail over the API (D-186)
 
     def _airtrail_with(responses):

@@ -35,6 +35,10 @@ dependencies = [
     # AES-256-GCM for per-user integration credentials at rest (SPEC-8 D-151).
     # Already installed with mcp; declared because we use it directly.
     "cryptography>=51.0.1",
+    # Draws the QR code for a second step at sign-in (SPEC-17 D-287), on this
+    # server so no outside service sees the key. BSD, pure Python, no
+    # dependencies of its own.
+    "segno>=1.6.6",
 ]
 
 [project.optional-dependencies]
