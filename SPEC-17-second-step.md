@@ -195,6 +195,16 @@ What was given away with only a password doesn't outlive the person's second ste
     can be opened again and keeps them. Someone the deleted account had been passed while it waited is kept in the same way.
   - Managers from before 5.3 count as made with only a password, by whoever the account log names
     and when it says.
+- *(build)* **Members let in** record whose invitation it was and how sure that session was
+  (`household_members.invited_by`, `joined_with`; `household_invites.made_with`). One let in with
+  only a password, or by a manager who was made with one, waits under the same conditions and the same 30
+  days. They stay a member; what waits is only what the household shares by itself (D-300): they
+  get no new trips, and don't see the ones they had, until a manager says that they belong there, on
+  this page or the household's. A manager who is sure can, or the one who invited them. **Remove** takes
+  them out. The trips made meanwhile stay unshared. `scope.unsure_members` decides.
+- *(build)* **Sharing new trips with the household** (D-300), when only a password had turned it on in those 30 days, is
+  turned off when the person's first second step is proven. The page says so, and lists the setting
+  whenever it is on. Trips shared until then stay shared, are listed like other shares, and have a Remove button.
 - **People brought into a household and logins approved** record the same
   (`traveler_identities.brought_by`, `brought_at`, `brought_with`). `scope.in_doubt` decides,
   inside `scope.can_act_for`. Whose words the homes and details are (D-294) is asked after that, so

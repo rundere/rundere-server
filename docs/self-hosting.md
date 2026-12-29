@@ -115,6 +115,7 @@ the Users page has a **Second-step setup link** to give them in person.
 - Managers of a household that another manager made without a second step can't manage it until that
   person, or a manager who is sure, confirms them there or under **Settings › Household**. The same
   goes for people without a login brought into a household, and for logins a manager approved.
+  Someone who joined on such an invitation sees no trips the household shares by itself until then.
   Only what happened in the last 30 days waits.
 - Your own second step must show it's you: set it up with the link emailed to you. Without
   email, run `python -m app.cli mfa-confirm <your username>` on the server first.
