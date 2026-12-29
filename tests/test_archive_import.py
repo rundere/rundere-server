@@ -829,6 +829,66 @@ if DEPS:
                     owner_id=user.id, display_name="Wren Vale").one().household_id
             assert home(ada) is not None and home(ben) is None
 
+    @pytest.mark.parametrize("started, carried_on, word", [
+        (True, False, "step"), (False, False, None), (False, True, "paused")])
+    def test_who_it_brings_in_is_as_sure_as_the_session_that_started_it(
+            sent, monkeypatch, started, carried_on, word):
+        """SPEC-17 §3.2: it runs later and without the session, and may be carried on, here
+        by the person once they have a step."""
+        data = _change(sent["zip"], edit={"people.json": _in_household})
+        ada = _user("ada")
+        c = _web(ada)
+        with SessionLocal() as s:
+            households.create(s, s.get(m.User, ada.id), "Imx Kelp")
+
+        def with_a_step():
+            with SessionLocal() as s:
+                s.add(m.UserMfa(user_id=ada.id, confirmed_at=datetime.now(timezone.utc),
+                                proven=True))
+                s.commit()
+            c.cookies.set(settings.auth_cookie_name, authn.issue_web_token(ada, mfa=True))
+        if started:
+            with_a_step()
+        at, page, form = _offer(c, data)
+        form[f"household-{re.search(r'name="household-(\d+)"', page)[1]}"] = "1"
+        if carried_on:
+            real = archive_import.Import._people
+            monkeypatch.setattr(archive_import.Import, "_people", lambda self: 1 / 0)
+        assert c.post(at, data=form).status_code == 303
+        if carried_on:
+            assert import_jobs.state(ada.id)["status"] == "stopped"
+            monkeypatch.setattr(archive_import.Import, "_people", real)
+            with_a_step()
+            assert c.post("/account/import/carry-on").status_code == 303
+        assert import_jobs.state(ada.id)["status"] == "done"
+        with SessionLocal() as s:
+            wren = s.query(m.TravelerIdentity).filter_by(owner_id=ada.id,
+                                                         display_name="Wren Vale").one()
+            assert wren.household_id and wren.brought_by == ada.id and wren.brought_at
+            assert wren.brought_with == word
+
+    def test_someone_in_doubt_is_neither_read_nor_filled_in(sent):
+        """Ada keeps a household whose Wren was brought in by an account with a step."""
+        ada, eve = _user("ada"), _user("eve")
+        with SessionLocal() as s:
+            households.create(s, s.get(m.User, ada.id), "Imx Kelp")
+            home = s.get(m.HouseholdMember, ada.id).household_id
+            s.add(m.TravelerIdentity(display_name="Wren Vale", owner_id=ada.id, kind="guest",
+                                     household_id=home, notes="kept-from-ada", brought_by=eve.id,
+                                     brought_with="paused"))
+            s.commit()
+        c = _web(ada)
+        at, page, form = _offer(c, sent["zip"])
+        assert "kept-from-ada" not in page
+        for n in re.findall(r'name="same-(\d+)"', page):
+            form[f"same-{n}"] = "1"
+        assert c.post(at, data=form).status_code == 303
+        with SessionLocal() as s:
+            wren = s.query(m.TravelerIdentity).filter_by(brought_by=eve.id).one()
+            assert not wren.aliases and wren.nationality is None
+            for model in (m.HomeProfile, m.DiscoveryProfile, m.PackingProfile):
+                assert not s.query(model).filter_by(traveler_id=wren.id).count()
+
     def test_an_import_is_nobodys_yes_and_keeps_their_own_no(sent):
         def answers(value):
             return _lofoten(lambda d: d.update(my_preferences={

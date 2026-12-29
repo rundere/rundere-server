@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app import archive_import, confirm, import_jobs, import_store, scope
+from app import archive_import, confirm, import_jobs, import_store, scope, second_step
 from app import documents as documents_svc
 from app.archive_routes import _size, templates
 from app.archive_rows import MAX_PERSONS, MAX_TRIPS
@@ -237,8 +237,10 @@ def _start(request: Request, user: User, token: str, form: dict[str, str]):
         again=form.get("again") == "1",
         copies={n for n in range(len(offer["trips"])) if f"copy-{n}" in form},
         journal=form.get("journal-copies") == "1")
+    with SessionLocal() as session:
+        proven = second_step.proven_session(session, user, user.passed_second_step)
     try:
-        if not import_jobs.launch(user.id, token, choices):
+        if not import_jobs.launch(user.id, token, choices, proven=proven):
             return _gone(request, user)
     except import_jobs.Busy:
         return _page(request, user, RUNNING, 409)

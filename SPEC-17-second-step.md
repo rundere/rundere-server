@@ -203,6 +203,9 @@ What was given away with only a password doesn't outlive the person's second ste
     preferences are read only on trips of the account they were brought in with, and on any other
     they are among those not included (`who.closed`). *(build)* An account that left, or is a plain
     member by now, can answer but not open them (D-291).
+  - *(build)* **An import** (SPEC-13 §7) that brings people into the household is as sure as the
+    session that started it. That is kept with the import, and whoever carries it on can't make it
+    surer.
   - **A login that waits** is off the trips of the account it was approved with. *(build)* Whoever
     approved a login sees on the household's page which owners it still waits for on trips of others,
     by username only if they know that account anyway.

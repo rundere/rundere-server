@@ -800,7 +800,7 @@ def _everything_read(uid, trip, mia):
     get_trip returns as it is, the combined preferences, a Discover run, the roster, what a
     linked server is sent), their own pages and API for a manager, and the export. A name on a
     ticket is still matched with their other names, which shows those to nobody."""
-    from app import archive, link_payload
+    from app import archive, archive_import, link_payload
     from app.models import TripLink
     from app.trips import pdf
     from app.trips import trip_preferences
@@ -817,8 +817,12 @@ def _everything_read(uid, trip, mia):
             "roster": [t for t in _travelers_context(s, trip, user)["travelers"]
                        if t["id"] == mia],
             "export": archive.people_section(s, user),
+            # Whom an import may fill in, or offer as "the same person".
+            "import": [vars(who.details(p, None)) for p in archive_import._people_of(s, user)
+                       if p.id == mia],
             "linked": link_payload.document(
-                s, TripLink(id="0" * 36, trip_id=trip, role="viewer", details=True), row)}
+                s, TripLink(id="0" * 36, trip_id=trip, role="traveller", details=True), row,
+                server_id="0" * 36)}
     out["api trip"] = _browser().get(f"/api/v1/trips/{trip}", headers=token).text
     for path in ("discovery-profile", "packing-profile"):
         out[f"api {path}"] = _browser().get(f"/api/v1/me/{path}?for={mia}", headers=token).text
@@ -845,7 +849,7 @@ def test_nothing_entered_for_someone_in_doubt_is_read_anywhere(home, required):
         assert trip_preferences.combined_values(s, hers)["food"]["allergies"] == ["zqx-nuts"]
     _all_right(_signed_in(home["ana"], mfa=True))
     assert _told(_everything_read(home["pat"], trip, home["mia"])) == {
-        "trip page", "combined", "discover", "roster", "export", "api trip",
+        "trip page", "combined", "discover", "roster", "export", "import", "api trip",
         "api discovery-profile", "api packing-profile", "/review/home",
         "/trips/settings/travel-profile", "/trips/settings/discovery-profile"}
 

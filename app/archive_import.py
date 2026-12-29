@@ -585,6 +585,8 @@ class Import:
         if user is None or authn.deletion_pending(user) or not user.is_active:
             self.s.rollback()
             raise Stopped
+        # As the session that started it, not whichever carries it on (SPEC-17 §3.2).
+        user.passed_second_step = self.state.get("proven") is True
         return user
 
     def _count(self, kind: str, what: str, n: int = 1) -> None:
