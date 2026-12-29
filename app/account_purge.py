@@ -158,8 +158,10 @@ def accounts_on(session: Session, trip: Trip, *, leaver_id: str) -> list[User]:
               .filter(TripTraveler.trip_id == trip.id, scope.open_roster())]
     travellers = (session.query(User).filter(User.traveler_id.in_(roster)).all()
                   if roster else [])
+    # Nor someone who sees it only because the leaver shared with their household
+    # (D-300): that ends with the leaver, and never makes a trip theirs (D-280).
     member_ids = [u for (u,) in session.query(TripMember.user_id)
-                  .filter(TripMember.trip_id == trip.id)]
+                  .filter(TripMember.trip_id == trip.id, TripMember.via_household.is_(False))]
     members = session.query(User).filter(User.id.in_(member_ids)).all() if member_ids else []
     seen, out = {leaver_id}, []
     for rank, group in ((0, travellers), (1, members)):
@@ -208,11 +210,12 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
     """Delete the account `user_id` and everything of theirs. The caller
     commits (then calls `remove_files`) or rolls back. `actor_id` and
     `by_admin` or `by_manager` only shape the one audit row that remains."""
-    from app import households
+    from app import household_sharing, households
     _one_at_a_time(session, user_id)
     # Before the trips: approving a login holds the household, then changes who is on
     # them. The people of both follow in `_hold_everyone`.
     households.hold_for_deletion(session, user_id)
+    household_sharing.end(session, user_id)      # or a trip handed over would keep them
     user = session.get(User, user_id)
     if user is None:
         raise Refused("no such account")

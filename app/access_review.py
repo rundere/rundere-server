@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import func, or_
 
-from app import households, integrations, managed_accounts, scope, support
+from app import household_sharing, households, integrations, managed_accounts, scope, support
 from app.models import (AccountEvent, Household, HouseholdMember, OAuthGrant, PersonalApiToken, Trip,
                         TripMember, TripTraveler, User, UserIntegration, UserMfa)
 
@@ -65,7 +65,9 @@ def items(session, user) -> list[dict]:
         for member, who in (session.query(TripMember, User)
                             .join(User, User.id == TripMember.user_id)
                             .filter(TripMember.trip_id == trip.id).order_by(User.username)):
-            add("share", member.id, who.username, f"can view “{trip.name}”", member.created_at)
+            add("share", member.id, who.username, f"can view “{trip.name}”"
+                + (", which you share with your household" if member.via_household else ""),
+                member.created_at)
         for r in trip_sharing.waiting(session, trip):
             add("request", r.id, r.typed, f"asked to view “{trip.name}”, not answered yet",
                 r.created_at)
@@ -132,6 +134,7 @@ def _household_rows(session, user, add) -> None:
                 "an account made in your household" if a["made"] else
                 "somebody chose its password with a sign-in link a manager made", a["at"],
                 without=True, paused=True)
+    _sharing_rows(session, user, me, add)
     doubted = households.doubted(session, user)
     for p in doubted:
         if p["login"]:
@@ -157,6 +160,28 @@ def _household_rows(session, user, add) -> None:
              "trips owned by that account" if e["login"] else
              f"added to the household by {who}: its managers can open their homes, travel "
              "details, packing and preferences"), e["at"], fixed=True)
+
+
+def _sharing_rows(session, user, me, add) -> None:
+    """Sharing new trips with the household (D-300): whether they do, and who would be
+    shared with once a manager says that they belong there."""
+    if me is None:
+        return
+    if me.shares_since is not None:
+        add("sharing", "on", "Everyone in your household",
+            "can view the new trips you make, whoever joins later too", me.shares_since,
+            without=me.shares_with != households.STEP)
+    elif at := household_sharing.stopped(session, user, me):
+        add("sharing", "stopped", "Sharing new trips with your household",
+            "was turned off, because only your password had turned it on. If that was you, turn "
+            "it on again under Settings, Household", at, fixed=True)
+    members = households.members_to_answer(session, user)
+    names = dict(session.query(User.id, User.username).filter(
+        User.id.in_([m.user_id for m in members])).all())
+    for m in members:
+        add("member", m.user_id, names.get(m.user_id, ""), "joined your household: sees no trips "
+            "shared with it until you've looked", m.joined_at, without=True, paused=True,
+            fixed=m.role == households.MANAGER)
 
 
 def household(session, user) -> dict | None:
@@ -190,7 +215,10 @@ def due(session, user, passed: bool = False) -> bool:
             or (passed and not user.access_review and _vouched(session, user)
                 and bool(items(session, user)))
             or bool(households.to_answer(session, user) or households.doubted(session, user)
-                    or any(not a["refused"] for a in managed_accounts.to_answer(session, user)))
+                    or any(not a["refused"] for a in managed_accounts.to_answer(session, user))
+                    # Only the ones they let in: the others' are on the household's page.
+                    or any(m.invited_by == user.id
+                           for m in households.members_to_answer(session, user)))
             or any(link.joined_at is not None and trip_links.paused(session, link, trip)
                    for link, trip in trip_links.reviewable(session, user)))
 
@@ -251,6 +279,10 @@ def remove(session, user, key: str) -> bool:
             if link.id == id_:
                 trip_links.remove(session, user, trip, id_)
                 break
+    elif kind == "sharing":
+        household_sharing.turn(session, user, False)
+    elif kind == "member":
+        households.remove(session, user, id_)
     elif kind == "manager":
         households.refuse_manager(session, user, id_)
     elif kind in ("person", "login"):
@@ -286,6 +318,8 @@ def finish(session, user, *, shown: str, end_tokens: list[str]) -> bool:
         id_ = r["key"].partition(":")[2]
         if r["kind"] == "manager" and not r["fixed"]:
             households.confirm_manager(session, user, id_)
+        elif r["kind"] == "member":
+            households.confirm_member(session, user, id_)
         elif r["kind"] in ("person", "login"):
             households.stand_by(session, user, int(id_))
         elif r["kind"] == "account":

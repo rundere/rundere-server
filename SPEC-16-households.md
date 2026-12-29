@@ -2,9 +2,8 @@
 
 Status: **agreed 2026-12-22; managed accounts (D-286) and what they change about sharing
 settled with the owner 2026-12-23.** Built so far: households, their managers and members,
-invitations, people without a login (§3, §6, with their API), and managed accounts
-(§4.1, with §4.2 but for its row on automatic sharing). Not yet: automatic sharing (§4),
-the order of the pickers, and the rest of the API (§9). Release: **5.3**, with
+invitations, people without a login (§3, §6), sharing new trips and the order of the
+pickers (§4), managed accounts (§4.1), and their API (§9). Release: **5.3**, with
 linked trips and import (SPEC-14, SPEC-13 §7).
 
 ## 1. Why
@@ -71,6 +70,42 @@ Families already plan together by being on the same trips. Two things are missin
     the manager's attached.
   - Ten accounts are made in 30 days at most, whatever became of them.
 
+- **D-300 — Sharing new trips is a choice about one household, made by one person, about
+  what comes after it.** Settled while building.
+  - **It belongs to the membership,** not the account: leaving, being removed or closing
+    ends it, and the next household is another choice. It is off for everyone who joins. An
+    account that is turned off, or starts its 7 days to deletion, loses it at once; opened
+    again, it shares nothing until the person says so again.
+  - **The shares are written once,** right after the trip is made, and nothing writes them
+    later. So turning them off for a trip lasts, there is no "on again" for one trip (the
+    owner shares it by hand), and nobody gets anything older: not by joining, by being
+    confirmed, or when the setting is turned on. If writing them fails, the trip is there and
+    isn't shared.
+  - **Which trips:** made on the web, in an app or by an assistant, or by a booking of theirs.
+    **Not** a trip that was already over when it was made (its last day, or its first when it
+    has no last, was before yesterday): old bookings put in later are the past, and sharing is
+    about new trips. Nor one made by a booking that came in an account's archive.
+    An import, a trip file, a linked copy, a hand-over and a trip nobody owns share nothing.
+  - **Turning it off** is about new trips. The trips shared so far stay shared until the owner
+    takes back one, on its page, or all of them at once, on the Household page.
+  - **By hand wins.** Sharing such a trip with a member by hand ("Always keep"), or their yes to a
+    request, makes it an ordinary share, which outlasts the household. One made by hand before is
+    left as it is.
+  - **It introduces nobody.** Somebody who sees a trip only this way isn't "someone you know" to
+    the others on it, nor they to them, and no name on a booking is matched because of it
+    (D-265, D-270, D-288).
+  - **Nobody inherits a trip by it.** When the owner's account is deleted, a trip only the
+    household saw is deleted too, and one handed to somebody else keeps none of these shares.
+  - **Who is told.** That somebody sees a trip through a household is shown to its owner and
+    to that household only; to anyone else on the trip they are a viewer like the others (§5).
+    Nobody is told who has the setting on. Whoever has it on is mailed when somebody joins, because one more
+    person will see their new trips.
+  - **Not to somebody whose place isn't sure** (SPEC-17 §3.2): let in with only a password, or by a manager made
+    with one. Shares they had wait too, and open again when a manager says they belong
+    there. A login the owner hasn't agreed to (§6) isn't let in this way either.
+  - **The person's own hand:** the setting, and everything about membership, takes the web or
+    Run·dere's own app. No API token, connected app or MCP tool.
+
 This replaces the idea of a workspace that owns its members' data, which would have
 rewritten ownership on every personal table.
 
@@ -88,7 +123,8 @@ another server uses a linked trip (SPEC-14).
 
 ## 4. What it does
 
-- **Pickers** put household members first when choosing travellers and shares. They count
+- **Pickers** put household members first when choosing travellers and shares, and for its
+  managers its people without a login. They count
   as people you know (D-265, D-285).
   - **What that shows:** a member's name and username, both ways. Not who they travel with,
     or the travellers they made. An invitation makes nobody known. An account that is closed
@@ -120,7 +156,8 @@ another server uses a linked trip (SPEC-14).
 - **"Share my new trips with my household"**: each account's own setting, off by default.
   When on, a trip they create or that a booking of theirs creates is shared view-only
   with the household's accounts. The trip page shows it and can turn it off for that trip.
-  Existing trips aren't shared.
+  Existing trips aren't shared, and someone who joins later sees those made after. D-300 has
+  the details.
 - Accounts that travel are still added as travellers. View-only sharing doesn't make
   anyone a traveller.
 
@@ -182,7 +219,8 @@ another server uses a linked trip (SPEC-14).
     for them. The old
     password works until the link is used. A manager makes 10 a day at most, and mails about links
     aren't among the 20 a day of the others, so nothing can use them up first.
-  - *(build)* **Turning on** is for an account a manager turned off. One an admin turned off is the
+  - *(build)* **Turning on** is for an account a manager turned off. Its choice to share new trips with
+    the household ended when it was turned off, and is its own to make again (D-300). One an admin turned off is the
     admins' to turn on.
   - *(build)* **A deletion a manager asked for** can be cancelled by any manager and by an admin, and by
     the person once the account is released. One the person or an admin asked for isn't a manager's
@@ -196,7 +234,8 @@ another server uses a linked trip (SPEC-14).
   made so and used. Links not used yet end, and so do deletions asked for. A manager who is sure says
   on `/account/access` that an account is right, or that it isn't, which leaves it closed. An account
   taken over with a link opens again with a new link from a sure manager. An account that waits can't
-  be released, and when its household closes it is turned off for an admin to look at. No manager
+  be released, and gets no trips the household shares by itself (D-300) even where nobody could sign in.
+  When its household closes it is turned off for an admin to look at. No manager
   makes an account or a link surer than they are themself.
 - **What a manager can see:** the trips it **owns**, view-only. That is what a viewer
   sees: no proposals (D-252) and no costs (D-183). Not trips it only travels on or was
@@ -276,7 +315,11 @@ shown to anyone outside it.
     code, sees who invites them, and answers. It works for whoever holds it until someone
     joins or says no.
   - **Someone already in a household** has to leave it before they can say yes.
-- **Leaving, or being removed**, ends the household's automatic shares in both directions.
+  - **The invitation says what sharing would mean** before the yes: joining shares none of their
+    trips; they can then choose to share their new ones with everyone in it, whoever joins later
+    included; and they would see what others share this way from then on. It doesn't say whether anyone does.
+- **Leaving, or being removed**, ends the household's automatic shares in both directions. So
+  does an account being turned off or starting its 7 days to deletion.
   Trips they travel on, and shares made by hand, stay. Nothing of theirs is deleted.
 - **The last manager** must name another manager or close the household before leaving.
   Closing it removes the group and its automatic shares only. If the last manager's
@@ -375,20 +418,22 @@ settles it per region before opening one.
 | Table | Columns |
 |---|---|
 | `households` | `id`, `name`, `created_at` |
-| `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `manager_by`, `manager_at` and `made_with` (who made them a manager, when, and how sure that is: SPEC-17 §3.2), `joined_at`. For a managed account (D-299), the same three as `managed_by`, `managed_at`, `managed_with` for who made it, `link_by`, `link_at`, `link_with` with `link_hash` and `link_expires_at` for a sign-in link that waits, and `entered_by`, `entered_at`, `entered_with` for the last one used; and `turned_off` |
-| `household_invites` | `household_id`, `created_by` (one row per manager who asked), `typed` (or `code_hash` for a link), `user_id` (the account it matched), `answer`, `cancelled_at`, `created_at`, `expires_at` |
+| `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `manager_by`, `manager_at` and `made_with` (who made them a manager, when, and how sure that is: SPEC-17 §3.2), `invited_by` and `joined_with` (who let them in, and how sure that is), `shares_since` and `shares_with` (since when they share their new trips with it, empty for off, and how sure that is: D-300), `joined_at`. For a managed account (D-299), the same as for a manager in `managed_by`, `managed_at`, `managed_with` for who made it, `link_by`, `link_at`, `link_with` with `link_hash` and `link_expires_at` for a sign-in link that waits, and `entered_by`, `entered_at`, `entered_with` for the last one used; and `turned_off` |
+| `household_invites` | `household_id`, `created_by` (one row per manager who asked), `typed` (or `code_hash` for a link), `user_id` (the account it matched), `made_with`, `answer`, `cancelled_at`, `created_at`, `expires_at` |
 | `traveler_identities` | adds `household_id`: a person without a login who belongs to one. NULL once an account is linked. `brought_by`, `brought_at` and `brought_with`: who brought them in or approved their login, when, and how sure that is (SPEC-17 §3.2) |
 | `trip_travelers` | adds `awaiting_owner`: a child's new account waits for this trip's owner (§6) |
 | `roster_waits` | `owner_id`, `traveler_id`: they waited on a trip of this owner's when taken off it (§6) |
-| `users` | adds `requested_household_id`: the household this account asks to be linked in (§6). `share_with_household`, off by default |
-| `trip_members` | adds `via_household`: shares to remove when someone leaves |
+| `users` | adds `requested_household_id`: the household this account asks to be linked in (§6) |
+| `trip_members` | adds `via_household`: shares to remove when someone leaves (0080; going back removes them, or they would stay for good) |
 
 - **Scope:** new predicates in `app/scope.py`: `household_of`, `is_household_manager`,
-  `can_act_for`, `managed_owner_ids` (and `managers_of`, the same from the account's side). An automatic share is an ordinary share row, so it
-  changes no predicate. A manager's view of a managed account's trips does: `trip_filter`,
-  `can_view_trip` and `trip_role` gain §4.2's row.
+  `can_act_for`, `managed_owner_ids` (and `managers_of`, the same from the account's side). An
+  automatic share is an ordinary share row. The one thing it adds is `open_shares`: it waits while its
+  viewer's place isn't sure (`unsure_members`). A manager's view of a managed account's trips does
+  change some: `trip_filter`, `can_view_trip` and `trip_role` gain §4.2's row.
 - **Export (SPEC-13 §7.2):** a member's archive holds the household's name, their role and
-  whether their account is managed. An import never makes an account managed.
+  whether their account is managed. Not whether they share new trips. An import makes no account
+  managed and never turns sharing on.
   A manager's also holds the people without a login, in full.
 - **Limits (SPEC-15 §3):** a limit can be set on a household and shared by its accounts.
   Run·dere holds no prices or plans.
@@ -413,13 +458,33 @@ on the web. `GET /trips?managed=true` adds the trips those accounts own, `manage
 names whose it is, and `managers` on `/trips/{id}/shares` names who sees it so. In MCP only
 `list_trips` changed, with the same `managed`. Capability: `household_accounts`.
 
+With the capability `households`:
+
+| Call | What |
+|---|---|
+| `GET`, `POST`, `PATCH /me/household` | Who is in it and the caller's own `share_new_trips`; start one; rename it |
+| `PUT /me/household/sharing` | `share_new_trips`, and with false `end_shared`: also take back the trips shared so far |
+| `POST …/leave`, `…/close`, `…/step-down` | `copies`: people without a login to take a copy of (§6) |
+| `POST …/members/{user_id}/manager`, `DELETE …/members/{user_id}` | Name a manager; take a member out |
+| `GET`, `POST …/invites`, `DELETE …/invites/{id}`, `POST …/links` | The invitations a household sent; a one-time link, shown once |
+| `GET …/incoming`, `POST …/incoming/claim`, `…/{id}/accept`, `…/{id}/decline` | Those the caller was sent |
+| `GET /trips/{id}/shares` | `via_household` on `shares`, for the owner and the household; `household` on `choices` |
+| `DELETE /trips/{id}/household-shares` | Take one trip back from the household |
+
+`available` on a trip's roster has `household` as well. Every change under `/me/household`, except
+to people without a login, takes Run·dere's own app: 403 for an API token or a connected app. So
+does reading the invitations a household sent. Saying that a manager or
+member is right (SPEC-17 §3.2) is on the web only.
+
 ## 10. Tests the build must have
 
 - A two-adult, two-child household on a server where neither adult is an admin.
 - For each item in §5, a manager gets a 404 or an empty answer.
 - A manager can't act for a member with an account, or for a person in another household.
 - Leaving removes automatic shares and nothing else. Joining and leaving twice is clean.
-- Turning the setting on doesn't share older trips.
+- Turning the setting on doesn't share older trips. *(build)* Nor does joining, being
+  confirmed, an import, a trip file, a copy or a hand-over.
+- *(build)* Joining, leaving, closing and turning it off at the moment a trip is made, on Postgres.
 - A child who gets a login can't open a trip of anyone but the manager who approved it, in the
   household or not, until its owner confirms.
 - A manager can't bring in a traveller they don't own.

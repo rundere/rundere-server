@@ -54,12 +54,14 @@ def with_login_to_pick(session: Session, traveler_ids: Iterable[int],
     return with_login(session, ids - waits_for(session, owner_id, ids))
 
 
-def order_key(traveler_id, name: str, logins: set[int], me: int | None = None) -> tuple:
-    """How every list of people is ordered (YONDER-428): you, then people with
-    a login, then guests, each by name. The apps keep this order and can fold
-    the guests away."""
+def order_key(traveler_id, name: str, logins: set[int], me: int | None = None,
+              household: set[int] | frozenset[int] = frozenset()) -> tuple:
+    """How every list of people is ordered (YONDER-428): you, then in a picker your
+    household (SPEC-16 §4), then people with a login, then guests, each by name. The
+    apps keep this order and can fold the guests away."""
     tid = int(traveler_id)
-    return (0 if me is not None and tid == me else 1 if tid in logins else 2,
+    return (0 if me is not None and tid == me else 1 if tid in household
+            else 2 if tid in logins else 3,
             (name or "").lower())
 
 

@@ -15,7 +15,7 @@ pytest.importorskip("fastapi")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import (access_review, account_deletion, account_purge, archive, authn, cli, demo,  # noqa: E402
-                 households, managed_accounts, mcp_server, oauth, scope, second_step)
+                 household_sharing, households, managed_accounts, mcp_server, oauth, scope, second_step)
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.models import (AccountDeletion, AccountEvent, HouseholdMember, JournalEntry,  # noqa: E402
@@ -976,6 +976,69 @@ def test_the_operator_naming_a_manager_settles_the_accounts(home):  # noqa: F811
     with SessionLocal() as s:
         assert households.by_operator(s, s.get(User, home["ana"])) == ""
     assert _signs_in()
+
+
+# ------------------------------------------------------------------ sharing new trips (D-300)
+def _shares(ids, who):
+    with SessionLocal() as s:
+        u = s.get(User, who)
+        household_sharing.turn(s, u, True)
+
+
+def _new_trip(owner):
+    with SessionLocal() as s:
+        t = Trip(name="St shared", owner_id=owner, start_date="2031-07-01", end_date="2031-07-05")
+        s.add(t)
+        s.commit()
+        household_sharing.share_new(s, t)
+        return t.id
+
+
+def _viewers(trip):
+    with SessionLocal() as s:
+        return {u for (u,) in s.query(TripMember.user_id).filter_by(trip_id=trip)}
+
+
+def test_a_managed_account_sees_what_the_household_shares(home, mail):  # noqa: F811
+    _shares(home, home["ben"])
+    mail.clear()
+    uid, kid = _kid(home)
+    assert any(to == "st-ben@example.test" and "Someone joined it" in b for to, _, b in mail)
+    trip = _new_trip(home["ben"])
+    assert uid in _viewers(trip) and kid.get(f"/trips/{trip}").status_code == 200
+
+
+def test_one_only_a_password_made_gets_none_until_confirmed(home):  # noqa: F811
+    _shares(home, home["ben"])
+    uid, _ = _kid(home)
+    before = _new_trip(home["ben"])
+    _enrol(home["ana"])
+    assert _row(uid).joined_with == "paused" and uid not in _viewers(_new_trip(home["ben"]))
+    with SessionLocal() as s:
+        assert not scope.can_view_trip(s, s.get(User, uid), s.get(Trip, before))
+        # Asked about once, as an account.
+        kinds = [r["kind"] for r in access_review.items(s, s.get(User, home["ana"]))
+                 if r["key"].endswith(uid)]
+    assert kinds == ["account"]
+    ana = _signed_in(home["ana"], mfa=True)
+    assert ana.post(f"{PAGE}/members/{uid}/belongs").status_code == 404
+    _all_right(ana)
+    assert _row(uid).joined_with == "step" and uid in _viewers(_new_trip(home["ben"]))
+    with SessionLocal() as s:
+        assert scope.can_view_trip(s, s.get(User, uid), s.get(Trip, before))
+
+
+def test_turning_it_off_ends_its_sharing_both_ways(home):  # noqa: F811
+    uid, _ = _kid(home)
+    _shares(home, uid)
+    _shares(home, home["ben"])
+    theirs, bens = _new_trip(uid), _new_trip(home["ben"])
+    assert home["ben"] in _viewers(theirs) and uid in _viewers(bens)
+    ana = _signed_in(home["ana"], mfa=False)
+    ana.post(f"{ACCOUNTS}/{uid}/off")
+    assert _viewers(theirs) == set() and uid not in _viewers(bens)
+    ana.post(f"{ACCOUNTS}/{uid}/on")
+    assert _row(uid).shares_since is None and _viewers(_new_trip(uid)) == set()
 
 
 # ------------------------------------------------------------------ the API, export, demo

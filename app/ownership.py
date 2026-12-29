@@ -132,14 +132,14 @@ _ENTRIES: tuple[Entry, ...] = (
           export_note="the name of the person's own household (D-280)",
           deletion_note="stays for the others; closed when nobody is left who can manage it "
                         "(SPEC-16 §6)"),
-    Entry("household_members", ACCOUNT, EXPORT_OWN, DELETE, 
-          _u("user_id", "manager_by", "managed_by", "link_by", "entered_by"),
+    Entry("household_members", ACCOUNT, EXPORT_OWN, DELETE,
+          _u("user_id", "manager_by", "invited_by", "managed_by", "link_by", "entered_by"),
           export_note="the person's own role, and whether the account is managed; never who "
                       "else is in it",
           deletion_note="when they were the last manager, the longest-standing member "
-                        "becomes one (SPEC-16 §6); manager_by is cleared where they made "
-                        "someone a manager, and managed_by, link_by and entered_by where "
-                        "they made an account or a sign-in link"),
+                        "becomes one (SPEC-16 §6); manager_by and invited_by are cleared "
+                        "where they made someone a manager or let them in, and managed_by, "
+                        "link_by and entered_by where they made an account or a sign-in link"),
     Entry("household_invites", ACCOUNT, EXPORT_NO, CONDITIONAL, _u("created_by", "user_id"),
           export_note="names other accounts, and ends within 7 days",
           deletion_note="the ones they sent are cancelled and pass to another manager, "
@@ -203,7 +203,8 @@ _ENTRIES: tuple[Entry, ...] = (
           deletion_note="owned: deleted or handed over (SPEC-13 §3.4); others': untouched"),
     Entry("trip_members", TRIP, EXPORT_NO, DELETE, _u("user_id"),
           export_note="sharing lists name other accounts (SPEC-13 §2.6)",
-          deletion_note="the person's own shares; shares of a deleted trip go with the trip"),
+          deletion_note="the person's own shares; shares of a deleted trip go with the trip; "
+                        "a trip handed over keeps none made for the leaver's household (D-300)"),
     Entry("trip_share_requests", TRIP, EXPORT_NO, CONDITIONAL, _u("requested_by", "user_id"),
           export_note="names other accounts, and ends within 30 days (D-285)",
           deletion_note="the person's own requests are deleted; one sent to them stays, "

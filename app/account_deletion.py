@@ -167,6 +167,8 @@ def request(session: Session, user: User, *, actor: User | None, choices: dict |
     authn.end_sessions(session, user)
     user.share_with_admins, user.support_until = False, None     # support access off
     user.deletion_due_at = due
+    from app import household_sharing
+    household_sharing.account_closed(session, user.id)     # nor by cancelling (D-300)
     rec = AccountDeletion(user_id=user.id, requested_by=actor.id if actor else None,
                           by_admin=by_admin, status=PENDING, requested_at=now, due_at=due,
                           choices=clean)

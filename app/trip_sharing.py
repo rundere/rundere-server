@@ -60,31 +60,49 @@ def _offered(session: Session, user, trip):
 
 
 def choices(session: Session, user, trip) -> list[User]:
-    """Who the owner can share with at once, by username."""
+    """Who the owner can share with at once: their household first (SPEC-16 §4), then
+    by username."""
     taken = on_trip_ids(session, trip)
-    return [u for u in _offered(session, user, trip).order_by(User.username).all()
-            if u.id not in taken]
+    home = {uid for uid, _ in scope.household_people(session, user)}
+    return sorted((u for u in _offered(session, user, trip).order_by(User.username).all()
+                   if u.id not in taken), key=lambda u: u.id not in home)
 
 
 def share(session: Session, user, trip, user_id: str) -> bool:
     """Give a known account view access. False when `user_id` isn't one the owner
-    is offered, whatever the reason. Someone already on the trip: no change."""
+    is offered, whatever the reason. Someone already on the trip: no change, except
+    that a share the household made is the owner's own from then on."""
     if user_id in on_trip_ids(session, trip):
+        by_hand(session, trip.id, user_id)
+        session.commit()
         return True
     if (not user_id
             or _offered(session, user, trip).filter(User.id == user_id).first() is None):
         return False
-    _add_member(session, trip.id, user_id)
+    add_member(session, trip.id, user_id)
     session.commit()
     return True
 
 
-def _add_member(session: Session, trip_id: str, user_id: str) -> None:
+def add_member(session: Session, trip_id: str, user_id: str, *,
+               via_household: bool = False) -> None:
+    """The one place a share is made. One made by hand outlasts the household's (D-300),
+    whichever came first."""
     try:
         with session.begin_nested():
-            session.add(TripMember(trip_id=trip_id, user_id=user_id))
+            session.add(TripMember(trip_id=trip_id, user_id=user_id,
+                                   via_household=via_household))
     except IntegrityError:                # shared by another request meanwhile
-        pass
+        if not via_household:
+            by_hand(session, trip_id, user_id)
+
+
+def by_hand(session: Session, trip_id: str, user_id: str) -> None:
+    """The owner wants this person to see the trip, in the household or not."""
+    session.query(TripMember).filter(
+        TripMember.trip_id == trip_id, TripMember.user_id == user_id,
+        TripMember.via_household.is_(True)).update(
+        {"via_household": False}, synchronize_session="fetch")
 
 
 def match_account(session: Session, typed: str) -> User | None:
@@ -207,8 +225,10 @@ def accept(session: Session, user, request_id: str) -> str | None:
             session, session.get(Trip, done.trip_id)) else None)
     row, trip, _ = found[0]
     row.answer = ACCEPTED
-    if user.id not in on_trip_ids(session, trip):
-        _add_member(session, trip.id, user.id)
+    if user.id in on_trip_ids(session, trip):
+        by_hand(session, trip.id, user.id)
+    else:
+        add_member(session, trip.id, user.id)
     session.commit()
     return trip.id
 

@@ -116,7 +116,8 @@ the Users page has a **Second-step setup link** to give them in person.
   person, or a manager who is sure, confirms them there or under **Settings › Household**. The same
   goes for people without a login brought into a household, and for logins a manager approved.
   So do accounts a manager created, and ones somebody signed in to with a manager's link: nobody can
-  sign in to those meanwhile. Only what happened in the last 30 days waits.
+  sign in to those meanwhile. Someone who joined on such an invitation sees no trips the household
+  shares by itself until then. Only what happened in the last 30 days waits.
 - Your own second step must show it's you: set it up with the link emailed to you. Without
   email, run `python -m app.cli mfa-confirm <your username>` on the server first.
 - Accounts an admin created before having a second step also wait for **This is them**.

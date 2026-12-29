@@ -73,7 +73,7 @@ rules.
 | `archive_exports` | One row per build of the person's archive (§2.5). The zip is at `<TX_EXPORT_DIR>/<user_id>/<id>.zip` | `user_id`, and the folder | No: bookkeeping for the archive itself | Deleted, with the person's export folder |
 | `origins` | Which row of another server a local row came from (SPEC-14 §6.1) | `user_id` | The person's own imports, as `origins` on the rows they made (§2.2). Never a linked copy's | Deleted |
 | `households` | A household: its name (SPEC-16, D-280) | Through `household_members` | The name of the person's own household | Stays for the others. Closed when nobody is left who can manage it (SPEC-16 §6) |
-| `household_members` | Which household an account is in, and its role | `user_id` (primary key); `manager_by`: who made them a manager (SPEC-17 §3.2); `managed_by`, `link_by`, `entered_by`: who made the account and its sign-in links (SPEC-16 §4.1) | Their own role and whether the account is managed, never who else is in it. Never a link's hash | Deleted, and cleared where they made a manager, an account or a link. If they were the last manager, the longest-standing member becomes one |
+| `household_members` | Which household an account is in, and its role | `user_id` (primary key); `manager_by` and `invited_by`: who made them a manager and who let them in (SPEC-17 §3.2); `managed_by`, `link_by`, `entered_by`: who made the account and its sign-in links (SPEC-16 §4.1) | Their own role and whether the account is managed, never who else is in it. Never a link's hash | Deleted, and cleared where they made a manager, let someone in, or made an account or a link. If they were the last manager, the longest-standing member becomes one |
 | `household_invites` | Invitations, waiting up to 7 days | `created_by`, `user_id` (the account it matched) | No | The ones they sent are cancelled and pass to another manager of that household without the text typed, so a "no" still counts, or are deleted when it has none. One sent to them loses its `user_id` but stays until it expires, as `trip_share_requests` do |
 | `account_deletions` | A request to delete an account: who asked, the due date, the per-trip choices (§3.3) | `user_id` (whose account), `requested_by` (who asked) | No. The person sees it on the locked page and in their account log | Kept without the person: `user_id` and the choices cleared, so the mailbox step can be retried (§3.5). In other people's records, an admin who asked or an heir who was named is cleared |
 | `linked_trips` | Trips on other servers this person joined (SPEC-14 §6.1): the host's address, the encrypted credential, how refreshing goes, and what the host sent of the person's costs there (D-298) | `user_id` | Never. The copy of the trip isn't exported either: it is the host's | Deleted with the copy, the people who came with it and their `origins`. The host is told once afterwards; one that can't be reached doesn't hold it up |
@@ -119,7 +119,7 @@ hands on. "With the trip" below means the row follows its trip either way.
 | Table | Holds | Tied to a person by | Export | On deletion |
 |---|---|---|---|---|
 | `trips` | The trip | `owner_id` | Owned: in full. Shared: a header only | Owned: deleted or handed over (§3.4). Others': untouched |
-| `trip_members` | View-only shares | `user_id` (who it's shared with) | No | The person's own shares deleted. Shares of a deleted trip go with the trip |
+| `trip_members` | View-only shares | `user_id` (who it's shared with) | No | The person's own shares deleted. Shares of a deleted trip go with the trip. Those made because someone shares with their household (`via_household`, D-300) end when the 7 days start |
 | `trip_share_requests` | Requests to share a trip, waiting up to 30 days (D-285) | `requested_by`, `user_id` (the account it matched) | No | The person's own requests deleted. One sent to them loses its `user_id` but stays until it expires, with the username or email its sender typed: removing it would tell the sender there was an account |
 | `trip_links` | People on other servers a trip is shared with (SPEC-14 §5.1). Hashes of codes and credentials | `created_by`; `traveler_id` | Never | With a deleted trip: the link ends, and the mark it leaves names neither the trip nor a person. On a trip handed over: a link stays, for the new owner to keep or remove, with `created_by` cleared. Unused invitations are deleted. On any other trip (an admin's, for an ownerless one): the person's unused invitations are deleted, and `created_by` is cleared on the rest |
 | `trip_link_edits` | Which link changed which timeline item, and when (SPEC-14 §9). Nothing of what the change said | Its trip; `traveler_id` is who the link was made for | No: bookkeeping | With the trip, or after a year. Until then that person's row stays, as a name, so that no later traveller with the same id is credited |
@@ -583,7 +583,8 @@ line (§3.6).
 Which trips are "shared" for this purpose: a trip the person owns that has
 another **account** on it, either a traveller with a login or a view-only
 share. A guest with no login doesn't count, because there's no one to hand the
-trip to.
+trip to. Nor does someone who sees it only because the person shares new trips with their
+household (D-300): that ends with the request, and a household never owns a trip (D-280).
 
 | The trip | What happens |
 |---|---|

@@ -313,8 +313,13 @@
   <p class="bp-muted">People who can view this trip but aren't travelling on it (read-only):</p>
   <ul class="yn-share-list" style="list-style:none;padding:0;margin:6px 0;display:flex;flex-direction:column;gap:6px">
     {% for m in sharing.members %}
-    <li style="display:flex;align-items:center;gap:8px">
-      <span>{{ icon('lock', 14) }} {{ m.username }} · can view</span>
+    <li style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <span>{{ icon('lock', 14) }} {{ m.username }} · can view{% if m.via_household %}, through the household{% endif %}</span>
+      {% if sharing.can_share and m.via_household %}
+      <form method="post" action="/trips/{{ trip.id }}/share" style="margin:0">
+        <input type="hidden" name="user_id" value="{{ m.id }}">
+        <button class="btn btn-ghost bp-sm" type="submit" aria-label="Keep sharing with {{ m.username }}, in the household or not">Always keep</button>
+      </form>{% endif %}
       {% if sharing.can_share %}
       <form method="post" action="/trips/{{ trip.id }}/unshare" style="margin:0">
         <input type="hidden" name="user_id" value="{{ m.id }}">
@@ -328,11 +333,23 @@
   <p class="bp-muted yn-any-text">{{ sharing.owner }}'s account is managed by their household, so its
     {{ "managers" if sharing.managers | length > 1 else "manager" }} can view this trip too: <strong>{{ sharing.managers | join(", ") }}</strong>.</p>
   {% endif %}
+  {% if sharing.household_sees %}
+  {# D-300 #}
+  <p class="bp-muted">You share new trips with your household, so its members can view this one. That ends for
+    anyone who leaves it, unless you choose “Always keep”.</p>
+  <form method="post" action="/trips/{{ trip.id }}/unshare-household" style="margin:6px 0 0">
+    <button class="btn" type="submit">Stop sharing this trip with the household</button>
+  </form>
+  {% endif %}
   {% if sharing.can_share %}
   {% if sharing.add_choices %}
   <form method="post" action="/trips/{{ trip.id }}/share" style="display:flex;gap:8px;margin-top:8px">
     <select name="user_id" class="input" style="flex:1" aria-label="Someone you know">
-      {% for u in sharing.add_choices %}<option value="{{ u.id }}">{{ u.username }}</option>{% endfor %}
+    {% for g in (sharing.add_choices | groupby("household") | sort(attribute="grouper", reverse=true)) %}
+    {% if g.grouper %}<optgroup label="Your household">{% elif g.list | length < sharing.add_choices | length %}<optgroup label="Others">{% endif %}
+    {% for u in g.list %}<option value="{{ u.id }}">{{ u.username }}</option>{% endfor %}
+    {% if g.grouper or g.list | length < sharing.add_choices | length %}</optgroup>{% endif %}
+    {% endfor %}
     </select>
     <button class="btn" type="submit">Share for viewing</button>
   </form>

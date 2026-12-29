@@ -34,7 +34,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import authn, households, scope, second_step
+from app import authn, household_sharing, households, scope, second_step
 from app import account_deletion as deletion
 from app.auth import RateLimiter
 from app.config import settings
@@ -232,7 +232,8 @@ def create(session: Session, user, request, *, username: str, name: str = "", em
         raise Refused("That username is taken.") from None
     session.add(HouseholdMember(user_id=account.id, household_id=home_id, role=MEMBER,
                                 managed=True, managed_by=user.id, managed_with=word,
-                                managed_at=_now()))
+                                # Let in by them, for what the household shares (D-300).
+                                managed_at=_now(), invited_by=user.id, joined_with=word))
     if person is None:
         traveller = TravelerIdentity(display_name=name, kind="guest", owner_id=account.id)
         session.add(traveller)
@@ -253,6 +254,7 @@ def create(session: Session, user, request, *, username: str, name: str = "", em
     session.commit()
     _tell_managers(session, home_id, "An account was created in your household, which its managers "
                    "look after.", by=user.id)
+    households.tell_sharers(session, home_id, but=account_id)
     return account_id, code
 
 
@@ -418,6 +420,7 @@ def turn_off(session: Session, user, user_id: str) -> None:
         return
     account.is_active, them.turned_off = False, True
     drop_links(session, HouseholdMember.user_id == user_id)
+    household_sharing.account_closed(session, user_id)      # turned on, it doesn't come back
     authn.end_sessions(session, account)
     _done(session, user, them, "household_account_off", "turned your account off",
           "turned an account your household manages off")
@@ -513,6 +516,8 @@ def let_go(session: Session, them: HouseholdMember, by: str | None, *,
     if account is not None:
         if not settled and _is(session, them, scope.managed_in_doubt(session)):
             account.is_active = False
+            them.shares_since = them.shares_with = None
+            household_sharing.end(session, account.id)
             authn.end_sessions(session, account)
         elif them.turned_off:
             account.is_active = True
@@ -565,6 +570,9 @@ def hold_back(session: Session, made, entered, ids: set[str]) -> None:
                            (M.entered_by, M.entered_with, entered)):
         session.query(M).filter(M.managed.is_(True), by.in_(ids), how.is_(None), since).update(
             {how.key: PAUSED}, synchronize_session="fetch")
+    session.query(M).filter(M.managed.is_(True), M.managed_with == PAUSED,
+                            M.joined_with.is_(None)).update(
+        {"joined_with": PAUSED}, synchronize_session="fetch")
     drop_links(session, M.link_by.in_(ids), func.coalesce(M.link_with, "") != STEP)
 
 
@@ -578,7 +586,8 @@ def settle(session: Session, household_id: str) -> None:
     """Whoever runs the server says who manages the household, so its accounts are right."""
     M = HouseholdMember
     here = (M.household_id == household_id, M.managed.is_(True))
-    session.query(M).filter(*here).update({"managed_with": STEP}, synchronize_session="fetch")
+    session.query(M).filter(*here).update({"managed_with": STEP, "joined_with": STEP},
+                                          synchronize_session="fetch")
     session.query(M).filter(*here, M.entered_at.isnot(None)).update(
         {"entered_with": STEP}, synchronize_session="fetch")
 
@@ -651,7 +660,7 @@ def stand_by(session: Session, user, user_id: str) -> None:
     me = _member(session, user.id)
     word = STEP if _is(session, me, scope.sure_managers(session)) else None
     if _is(session, them, scope.making_in_doubt(session)):
-        them.managed_with = word
+        them.managed_with = them.joined_with = word
     if them.entered_at is not None and them.entered_with != STEP:
         them.entered_with = word
     _log(session, user_id, user.id, "household_account_confirmed")

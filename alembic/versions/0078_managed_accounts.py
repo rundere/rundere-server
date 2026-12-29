@@ -13,13 +13,13 @@ No existing account is managed, so nothing is filled in. Safe to run again, and 
 fresh database (the baseline is built from the current models, which have all this).
 
 Revision ID: 0078
-Revises: 0077
+Revises: 0080
 """
 import sqlalchemy as sa
 from alembic import op
 
 revision = "0078"
-down_revision = "0077"
+down_revision = "0080"
 branch_labels = None
 depends_on = None
 
