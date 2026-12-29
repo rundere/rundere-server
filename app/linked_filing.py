@@ -134,9 +134,13 @@ def sent_elsewhere(session: Session, item: TravelItem) -> bool:
     joining again nothing tells whether it is still there but the person."""
     live = {row[0] for row in session.query(LinkedTrip.id).filter(
         LinkedTrip.user_id == item.owner_id, LinkedTrip.trip_id.isnot(None))}
-    return any(a.response_status in (None, 200)
-               and (a.request_payload or {}).get("link_id") not in live
-               for a in _attempts(session, item))
+    tried = [a for a in _attempts(session, item) if a.response_status in (None, 200)
+             and (a.request_payload or {}).get("link_id") not in live]
+    # One that is still in the copy is known: a new invitation kept it.
+    kept = {row[0] for row in session.query(TripActivity.id).filter(
+        TripActivity.trip_id == item.trip_id, TripActivity.id.in_(
+            {a.response_body for a in tried if a.response_status == 200}))} if tried else set()
+    return any(a.response_body not in kept for a in tried)
 
 
 def batches_tried(session: Session, item_ids: list[str]) -> set[str]:
@@ -193,6 +197,11 @@ def _add(session: Session, user, trip_id: str, link_id: str, item_id: str, host:
             raise
         if why.why == linked_edits.REUSED and why.there:
             there, exact = why.there, False      # another tab's, or another capture's
+        elif why.why == linked_edits.REUSED and not why.gone:
+            # A host that doesn't say which item: it stays open, and nothing is concluded.
+            raise NotSaved(linked_edits.UNSURE, text=(
+                f"An earlier try did reach {host}. Look at the trip to see whether the booking "
+                "is on it.")) from None
         elif why.why in (linked_edits.REUSED, linked_edits.MISSING):
             _answer(kept[0], link_id, GONE, why.why)
             raise NotSaved(linked_edits.MISSING, text=(
@@ -253,8 +262,9 @@ def send(session: Session, user, item_id: str, trip_id: str, first: int | None =
     kind, values = what(item)
     cancelled = cancels(item)
     here = {row[0] for row in session.query(TripActivity.id).filter_by(trip_id=trip.id)}
-    tried = _over(_attempts(session, item), link.id)
-    there = next((a.response_body for a in reversed(tried)
+    tried = _over(every := _attempts(session, item), link.id)
+    # Over an earlier link of this copy too: a new invitation keeps the copy and its items.
+    there = next((a.response_body for a in reversed(every)
                   if a.response_status == 200 and a.response_body in here), None)
     link_id, people = link.id, _for(session, item, trip)
     request_id = _request_id(item, link_id, tried, here)

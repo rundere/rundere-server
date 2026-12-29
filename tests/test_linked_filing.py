@@ -619,6 +619,41 @@ def test_a_newer_capture_warns_after_joining_again(me, host, inbox):      # noqa
     assert "sent before" in _pick(me, second, again)
 
 
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_new_invitation_keeps_what_was_sent(me, host, inbox, cancelled):      # noqa: F811
+    """After a refused link the copy carries on under a new one, with its items."""
+    from test_linked_trips import CODE
+    trip_id = _join(me, host)
+    first = inbox(_stay())
+    _pick(me, first, trip_id)
+    _send(me, first, trip_id)
+    with SessionLocal() as s:
+        s.query(m.LinkedTrip).filter_by(trip_id=trip_id).update({"state": linked_trips.REFUSED})
+        s.commit()
+    host.credentials.clear()
+    assert _join(me, host, "Z" + CODE[1:]) == trip_id
+    second = inbox(_stay(status="cancelled") if cancelled else _later(), at=60)
+    assert "sent before" not in _pick(me, second, trip_id)
+    _send(me, second, trip_id)
+    assert len(_hotels(host)) == 1 and _bucket(second) == "logged"
+    assert (host.sent[-1]["item"].get("cancelled") is True) == cancelled
+
+
+def test_a_host_that_does_not_say_which_item_an_id_was_for(me, host, inbox, monkeypatch):   # noqa: F811
+    """Then nothing is concluded: not that it was deleted, and no second one is made."""
+    trip_id = _join(me, host)
+    item = inbox(_stay())
+    _pick(me, item, trip_id)
+    _strict(host, monkeypatch, lose=1)
+    _send(me, item, trip_id)
+    host.answers[EDITS] = lambda h: h.say(409, {"version": 1, "code": "reused", "trip": host.doc},
+                                          ETag=f'"{host.etag}"')
+    for _ in range(2):
+        page = _send(me, item, trip_id)
+        assert "Look at the trip" in page and "deleted it" not in page
+    assert _open_tries(item) == 1 and len(_hotels(host)) == 1
+
+
 def test_the_page_says_that_a_position_goes_too(me, host, inbox):      # noqa: F811
     trip_id = _join(me, host)
     page = _pick(me, inbox(_stay()), trip_id)

@@ -73,13 +73,14 @@ _WAIT = "This trip is being updated. Nothing was changed. Try again in a moment.
 
 class NotSaved(Exception):
     """Told to the person. The copy is as the host last sent it. `unsure`: the host may have
-    made the change all the same. `there`: the item an id was used for before (REUSED)."""
+    made the change all the same. `there`: the item an id was used for before (REUSED).
+    `gone`: that item isn't on the trip any more."""
 
     def __init__(self, why: str, host: str = "", text: str | None = None, *,
                  there: str | None = None):
         super().__init__(text or _SAYS[why].format(host=host))
         self.why, self.status, self.there = why, STATUS[why], there
-        self.unsure = why == UNSURE
+        self.unsure, self.gone = why == UNSURE, False
 
 
 # --------------------------------------------------------------------------- may they
@@ -427,6 +428,7 @@ def send(session: Session, user, trip_id: str, change: Change,
     if said.refused is not None:
         why = NotSaved(said.refused, host, there=local.local_id if local is not None else None)
         why.unsure = said.lost and said.refused != REUSED
+        why.gone = said.refused == REUSED and said.ref is not None and local is None
         raise why
     if local is None:                    # made, and deleted on the host since
         raise NotSaved(MISSING, host)
