@@ -310,7 +310,7 @@
   <p class="bp-muted">People who can view this trip but aren't travelling on it (read-only):</p>
   <ul class="yn-share-list" style="list-style:none;padding:0;margin:6px 0;display:flex;flex-direction:column;gap:6px">
     {% for m in sharing.members %}
-    <li style="display:flex;align-items:center;gap:8px">
+    <li style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <span>{{ icon('lock', 14) }} {{ m.username }} · can view{% if m.via_household %}, through the household{% endif %}</span>
       {% if sharing.can_share and m.via_household %}
       <form method="post" action="/trips/{{ trip.id }}/share" style="margin:0">
