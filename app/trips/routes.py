@@ -3149,7 +3149,8 @@ def _theme_choice(session: Session, trip: Trip, request: Request) -> dict:
     """The edit form's Theme field (D-259): every theme, and the proposal's name.
     Asking for a missing or stale proposal starts it in the background."""
     from app import themes, trip_themes
-    trip_themes.ensure(session, trip, getattr(scope.user_of(request), "id", None))
+    if scope.can_edit_trip(session, scope.user_of(request), trip):     # else it's only looked at
+        trip_themes.ensure(session, trip, getattr(scope.user_of(request), "id", None))
     names = {t["id"]: t["name"] for t in themes.picker()}
     return {"theme_options": themes.picker(),
             "suggestion": names.get(trip.theme_suggestion or "")}
