@@ -83,7 +83,7 @@
           <td class="yn-item-actions">
             {% if i.on_timeline %}
             <a class="yn-on-tl" href="#timeline" data-action="tab" data-tab="timeline">On timeline{% if i.on_timeline.when %} · {{ i.on_timeline.when }}{% endif %}</a>
-            {% elif not i.hidden and not i.heads_up and not read_only %}
+            {% elif not i.hidden and not i.heads_up and not read_only and not discovery_stays %}
             <button class="btn btn-secondary bp-sm"
                     hx-get="/trips/{{ trip.id }}/discovery-item/{{ i.id }}/to-timeline"
                     hx-target="#modal-root">Add to timeline</button>

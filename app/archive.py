@@ -76,7 +76,8 @@ NOT_INCLUDED = (
     "Server-wide data: the packing catalogue, the phrasebook, rules and settings.",
     "Who your trips are shared with.",
     "Trips on other servers that you joined. They belong to the people who shared them. "
-    "Your own journal entries about them are in journal.json.",
+    "Your own journal entries about them are in journal.json. Your own Discover research and "
+    "packing lists for them are not in here.",
     "Who else has an account in your household.",
     "Other people's data. On a trip shared with you, only what you added; other "
     "travellers appear as names. Costs on your own trips that you can't see are "

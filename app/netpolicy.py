@@ -214,6 +214,12 @@ class Deadline:
     def __exit__(self, *exc) -> None:
         self._timer.cancel()
 
+    @property
+    def connected(self) -> bool:
+        """Was there ever a connection? Without one nothing was sent."""
+        with self._lock:
+            return bool(self._socks)
+
     def left(self) -> float:
         """Seconds until the end, or TimeoutError when there are none."""
         left = self._end - time.monotonic()

@@ -328,7 +328,8 @@ def edit(request: Request, link_id: str = Depends(_editor), raw: bytes = Depends
                                                costs=link_payload.COSTS in _asked(request))
     except link_edits.Refused as why:
         session.rollback()
-        return _answer(link_edits.STATUS[why.code], why.current, why.etag, code=why.code)
+        return _answer(link_edits.STATUS[why.code], why.current, why.etag, code=why.code,
+                       **({"ref": why.ref} if why.ref else {}))
     except link_edits.Ended:
         raise _gone() from None
     except link_edits.Paused:
