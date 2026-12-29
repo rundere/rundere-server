@@ -29,6 +29,7 @@ import logging
 import re
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from sqlalchemy.orm import Session
@@ -209,6 +210,8 @@ class Change:
     version: str | None = None           # what the person was looking at
     request_id: str | None = None
     item: dict = field(default_factory=dict)          # filled in here: what is sent
+    again: dict | None = None            # a request as it was sent before, for its answer
+    before_asking: Callable[[dict], object] | None = None    # gets the request
 
 
 def _tags(session: Session, link: LinkedTrip, trip, ids: list, a) -> list[str] | None:
@@ -362,7 +365,9 @@ def send(session: Session, user, trip_id: str, change: Change,
         if a is None or a.trip_id != trip.id or origin is None or not origin.version:
             raise NotSaved(MISSING, host)
         body |= {"ref": origin.origin_id, "version": origin.version}
-    if change.action in ("add", "change"):
+    if change.again is not None:
+        body = change.again
+    elif change.action in ("add", "change"):
         old, kind = _prepare(session, link, trip, a, change)
         change.item.setdefault("values", {}) if a is None else None
         if not change.item:
@@ -387,6 +392,8 @@ def send(session: Session, user, trip_id: str, change: Change,
             if points:
                 change.item["points"] = points
         body["item"] = change.item
+    if change.before_asking is not None:
+        change.before_asking(body)
     token = _claim(link_id)
     try:
         said = _in_turn(user_id, host_url, credential, body)

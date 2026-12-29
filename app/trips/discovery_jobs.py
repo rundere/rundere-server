@@ -21,8 +21,10 @@ from __future__ import annotations
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date, datetime, timezone
 
+from app import linked_places
 from app.db import SessionLocal
 from app.trips import proposals
 from app.models import DiscoveryRun, Trip, TripActivity
@@ -140,8 +142,10 @@ def _execute(run_id: str, trip_id: str, *, resolve_airport, geocoder,
             # D-252: planning uses firm items; a pure proposal counts for nothing.
             acts = proposals.counting(s.query(TripActivity).filter(
                 TripActivity.trip_id == trip_id).all())
-            derived = derive_locations(acts, resolve_airport=resolve_airport,
-                                       geocoder=geocoder)
+            # On a trip on another server, where the person says they are going (D-297).
+            chosen = linked_places.derived(s, trip)
+            derived = chosen or derive_locations(acts, resolve_airport=resolve_airport,
+                                                 geocoder=geocoder)
             if excluded:
                 derived.places = [p for p in derived.places
                                   if p.place_key not in excluded]
@@ -170,13 +174,21 @@ def _execute(run_id: str, trip_id: str, *, resolve_airport, geocoder,
                 phrasebook=langdata.phrasebook(s), regional_map=langdata.regional_map(s),
                 generated_languages=langdata.generated_languages(s))
 
+            # What a model or a web search is told holds nothing the host wrote, its dates
+            # included: only those the person gave.
+            asked = ctx
+            if chosen is not None:
+                start, end = linked_places.dates(s, trip)
+                asked = replace(ctx, start_date=start, end_date=end)
+
             done = 0
-            for resolver, place in [*det_tasks, *llm_tasks]:
+            for resolver, place, told in [*((*t, ctx) for t in det_tasks),
+                                          *((*t, asked) for t in llm_tasks)]:
                 run.phase = f"{resolver.topic} · {place.label}"
                 run.done = done
                 s.commit()
                 try:
-                    finding = resolver.resolve(place, ctx)
+                    finding = resolver.resolve(place, told)
                 except Exception:
                     log.exception("discovery: %s failed for %s on trip %s",
                                   resolver.topic, place.label, trip_id)

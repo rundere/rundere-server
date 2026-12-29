@@ -257,7 +257,8 @@ def _ended(session: Session, link: LinkedTrip) -> None:
     trip = session.get(Trip, link.trip_id) if link.trip_id else None
     link.trip_id = None                  # first, or purge_trip takes the link too
     link.credential_ct = link.invite_hash = link.etag = link.next_at = link.last_error = None
-    link.costs, link.state, link.tried_at = None, ENDED, _now()
+    link.costs = link.places = None
+    link.state, link.tried_at = ENDED, _now()
     session.flush()
     if trip is not None and scope.is_linked(trip):
         purge_trip(session, trip, link_id=link.id)
@@ -299,6 +300,7 @@ def _copy(session: Session, link: LinkedTrip, ref: str) -> Trip:
         # with the journal entries that point at it.
         session.query(TravelerIdentity).filter(TravelerIdentity.link_id == other.id).update(
             {"link_id": link.id}, synchronize_session=False)
+        link.places = other.places
         session.query(LinkedTrip).filter(LinkedTrip.id == other.id).delete(
             synchronize_session=False)
         session.expunge(other)
@@ -1002,7 +1004,8 @@ def notices(session: Session, user) -> list[dict]:
     if user is None:
         return []
     return [{"id": r.id, "name": r.name or "A trip", "host": link_client.host_name(r.host_url),
-             "ended": r.state == ENDED, "arrived": r.refreshed_at is not None}
+             "ended": r.state == ENDED, "arrived": r.refreshed_at is not None,
+             "planned": r.role == "traveller"}
             for r in session.query(LinkedTrip).filter(
                 LinkedTrip.user_id == user.id, LinkedTrip.trip_id.is_(None),
                 or_(LinkedTrip.state == ENDED, LinkedTrip.host_server_id.isnot(None)))

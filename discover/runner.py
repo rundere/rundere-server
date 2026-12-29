@@ -191,8 +191,9 @@ def rerun_finding(session: Session, finding, *, resolve_airport, geocoder,
     # D-252: planning uses firm items; a pure proposal counts for nothing.
     acts = proposals.counting(session.query(TripActivity).filter(
         TripActivity.trip_id == trip.id).all())
-    derived = derive_locations(acts, resolve_airport=resolve_airport,
-                               geocoder=geocoder)
+    from app import linked_places                # on a linked trip, the person's own (D-297)
+    derived = linked_places.derived(session, trip) or derive_locations(
+        acts, resolve_airport=resolve_airport, geocoder=geocoder)
     place = _find_place(derived, finding.scope, finding.place_key)
     if place is None:
         return None
@@ -240,8 +241,9 @@ def run_discovery(session: Session, trip, *, resolve_airport, geocoder,
         # D-252: planning uses firm items; a pure proposal counts for nothing.
         acts = proposals.counting(session.query(TripActivity).filter(
             TripActivity.trip_id == trip.id).all())
-        derived = derive_locations(acts, resolve_airport=resolve_airport,
-                                   geocoder=geocoder)
+        from app import linked_places            # on a linked trip, the person's own (D-297)
+        derived = linked_places.derived(session, trip) or derive_locations(
+            acts, resolve_airport=resolve_airport, geocoder=geocoder)
         # Drop operator-excluded places before anything is planned or counted.
         if excluded:
             derived.places = [p for p in derived.places

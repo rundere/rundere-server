@@ -52,7 +52,7 @@ a{color:var(--accent)}
 .stage.blocked b{color:var(--warn)}
 .stage.muted b{color:var(--ink-3)}
 .frame{display:grid;grid-template-columns:180px minmax(0,1fr)}
-@media (max-width:820px){.frame{grid-template-columns:1fr}}
+@media (max-width:820px){.frame{grid-template-columns:minmax(0,1fr)}}
 .rail{border-right:1px solid var(--line);padding:12px 0;background:var(--surface-sunk)}
 .rail-label{font-size:12px;text-transform:uppercase;letter-spacing:.08em;
   color:var(--ink-3);padding:0 14px 6px}

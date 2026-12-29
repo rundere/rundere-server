@@ -318,8 +318,13 @@ def generate_plan(session: Session, trip, *, resolve_airport, geocoder,
         # D-252: planning uses firm items; a pure proposal counts for nothing.
         acts = proposals.counting(session.query(TripActivity).filter(
             TripActivity.trip_id == trip.id).all())
-        derived = derive_locations(acts, resolve_airport=resolve_airport,
-                                   geocoder=geocoder)
+        from app import linked_places
+        chosen = linked_places.derived(session, trip)
+        text = f"{trip.name or ''} {trip.notes or ''}"
+        if chosen is not None:       # a trip on another server: none of its words (D-297)
+            acts, text = linked_places.bare(acts), ""
+        derived = chosen or derive_locations(acts, resolve_airport=resolve_airport,
+                                             geocoder=geocoder)
         # Weather is the same for everyone on the trip, so use this person's own
         # weather findings, else any traveller's (4.1: Discover is per person) —
         # a companion shouldn't have to run Discover before packing.
@@ -335,7 +340,7 @@ def generate_plan(session: Session, trip, *, resolve_airport, geocoder,
                              profile=load_profile(session, traveler_id, owner=owner,
                                                   account=user_id),
                              home_countries=home_countries,
-                             trip_text=f"{trip.name or ''} {trip.notes or ''}")
+                             trip_text=text)
         # Customs are a destination's: home's never make the list's notes.
         ctx.culture = culture.summarise([c for c in ctx.countries
                                          if c.upper() not in home_countries])

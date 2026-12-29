@@ -152,6 +152,40 @@ port. The host must be reachable from it.
     guest's server.
   - **Only the owner is shown that somebody is on another server.** Editors see who changed
     an item, and an assistant that somebody else wrote some of it.
+- **D-297 — A traveller files captures on a linked trip by hand, and researches and packs for it
+  at home.** Settled while building it.
+  - **A capture goes there only when the person sends it.** Never by matching, the trip picked
+    while capturing, **Log approved**, or an approval, whoever approves. In review they pick the
+    trip, which sends nothing; the page then names the server and lists what it will get; the
+    button sends it. On the web only for now. Not with an assistant's or a personal token.
+  - **What goes** is the timeline item: its fields, booking reference and notes included, and who
+    it is for. What doesn't: the captured email, page or file, its subject or address (the item's
+    Source stays empty), its price, and any passenger's name.
+  - **Never two.** The request's id is made from the capture. The request is written down before
+    it is sent, and one whose answer was lost is sent again word for word, also when the capture
+    was corrected since or a newer capture of the booking came; the difference follows as a
+    change. A capture that was sent, or may have been, is left out of **Reprocess all**.
+  - **All or nothing here.** The capture is logged once the host has said yes. If the host is down
+    or refuses, it stays in review as it was, with the reason.
+  - **A later version** of the booking waits in review like the first. Sent, it changes the item
+    there, and leaves what others wrote in fields the booking doesn't have. A cancellation marks
+    it cancelled, because a link can't delete (D-296).
+  - **There is no undo of sending.** The item is cancelled on the trip's page. When the copy goes,
+    the capture stays logged and is no longer on a trip. After joining again nothing here can tell
+    whether the item is still there, so review warns before the same capture is sent again.
+  - **Not the person's own AirTrail or AdventureLog.** Those still wait for their approval.
+  - **The capture is kept** by its own dates (D-196), not by the trip's, which the host sets.
+  - **Own Discover and packing** are the ordinary ones, on this server, own-only, never sent to the
+    host and deleted with the copy, however it goes. The page says so before they leave. Nothing in
+    Discover can be put on the host's timeline from there.
+  - **The person says where they are going**, because the host's text is looked up nowhere (§7).
+    They type a place, or tap a suggestion: that is offered only where a text of the host's is an
+    airport code or city in the bundled table, letter for letter, and what is used is the table's
+    entry. An assistant can't choose places, because it has read the host's text.
+  - **A model and a web search get no date of the host's either**, only the ones the person saves
+    beside the places. Weather uses the trip's dates.
+  - **Packing** goes by the places, the trip's dates, and each item's type and times. No name,
+    note, pin or kind of hotel, and not the trip's name.
 - **D-298 — A traveller reads the costs they are part of, as the host has them.** Settled
   while building it. For a traveller whose server takes part in editing, and reads costs (§8).
   - **Which costs:** the ones they paid or have a share in, by the same function as a local
@@ -410,7 +444,8 @@ can sign in.
 `created_at`. For joining: `invite_hash`, so that the same invitation finds the same row
 after a lost answer or a double click. For a changed host: `seen_server_id`. For
 editing (§9): `editing`, whether the host takes changes, and `you`, its reference for the
-person who joined. `costs`: what the host sent of their costs (D-298), or null. For refreshing: `tried_at`, `next_at`, `failures`, and `claim` with `claim_until`, which let one
+person who joined. `costs`: what the host sent of their costs (D-298), or null. `places`: where the person says they are going, and
+the dates a model may be told (D-297). A new invitation after a refused link keeps them. For refreshing: `tried_at`, `next_at`, `failures`, and `claim` with `claim_until`, which let one
 process at a time ask the host and write.
 
 | `state` | Means | Refreshed |
@@ -453,13 +488,13 @@ username, and this server's id and address. The page says so before they press J
 | `can_edit_trip`, `can_manage_trip`, sharing | No, for a traveller too |
 | Adding, changing, moving and cancelling timeline items | Asked of the host for a traveller (`scope.edits_through_host`, `app/linked_edits.py`). Otherwise no |
 | Deleting an item, locking everything at once, undoing a lock, and an item from Discover or a saved place | No |
-| `filing_trip_filter` | Leaves it out. A booking filed into a copy would be lost at the next refresh. Review says why |
+| `filing_trip_filter` | Leaves it out, so no rule, batch, app or assistant files there. The person can pick it in review and send the capture themself (D-297), where the host takes their changes. Otherwise review says why it isn't offered |
 | Home, Next up, countdowns, trip lists, map, PDF, calendar-like views | Included |
 | Matching the next trip's theme (D-259) | Included |
 | Journal | Allowed, attached by the soft link. Removing the trip unlinks entries and never deletes them |
 | Costs | Theirs, read-only, when the host sends them (D-298): a Costs tab without a plan, and the API's and MCP's ordinary reads, where `plan` is null. Every way to add, change, settle or comment refuses. Gone once the host says that they are a viewer, or sends none |
-| Discover and packing | Not yet. Later for a traveller: their own, kept on their server |
-| Archive (D-241) | Left out, except the person's own journal entries. The README says so |
+| Discover and packing | A traveller's own, kept on their server and never sent (D-297). For the places they chose. A viewer has none; a traveller made a viewer has theirs again if they are made a traveller again |
+| Archive (D-241) | Left out, their own Discover and packing for it included, except the person's own journal entries. The README and the question before leaving say so |
 | Deleting the account (D-242) | Tells the host, deletes the copy and the credential. A host that can't be reached doesn't stop it |
 | Deleting the trip | The button reads **Leave trip** |
 | Support access (D-211), sharing on to others | Not available on a linked trip |
@@ -549,8 +584,8 @@ leaving, inviting and removing are recorded there without them.
 ## 9. Editing (5.4)
 
 A traveller changes the timeline of a linked trip from their own server, and reads the costs
-they are part of (D-298). Discover and packing of their own, and filing captures (logging sends
-the item to the host, the capture never leaves the guest's server) come after it. Entering costs across servers
+they are part of (D-298). They send captures there by hand, and have their own Discover and packing at
+home (D-297). Entering costs across servers
 is a later decision, because a balance must not depend on a server being up.
 
 **A change goes through.** Ben's app writes to his server as now. His server sends the change
@@ -629,6 +664,9 @@ The first is `scripts/check_links.py`: two real servers, one on Postgres when gi
   journal, documents, packing, costs and proposals.
 - The balances a guest reads are the ones a local traveller in their place reads. A cost they
   aren't part of changes nothing in the document, its `ETag` included.
+- A capture sent from two tabs at once, or again after a lost answer, is on the trip once. No rule,
+  batch, app or assistant sends one.
+- Discover and packing with every service recorded: no request holds a word of the host's.
 - Another account on either server, and an admin, can't see the link or the copy.
 - Every write route refuses a linked trip (§6.2).
 - A lost answer to **Join** can be retried. A second person can't use the same code.
@@ -653,5 +691,6 @@ The first is `scripts/check_links.py`: two real servers, one on Postgres when gi
 Migrations: 0065 (`trip_share_requests`, D-285), 0066 (`origins`), then one each for the
 host side (`trip_links`) and the guest side (`linked_trips`,
 `traveler_identities.link_id`), and 0073 (after 0076) for editing (`trip_link_edits`,
-`linked_trips.editing` and `you`, `origins.version`), and 0077 for costs (`linked_trips.costs`).
+`linked_trips.editing` and `you`, `origins.version`), 0077 for costs (`linked_trips.costs`)
+and 0079 for places (`linked_trips.places`).
 Re-check the numbers after merging `main`.

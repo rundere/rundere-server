@@ -264,10 +264,13 @@ def approve(session: Session, item: TravelItem, *, resolved_by: str = "review-ui
     judges the item as it stands NOW — e.g. a hotel deferred before its trip
     existed, then linked to it (YONDER-222). Returns whether it was approved
     (False = still needs attention; see its reasons)."""
+    from app import linked_filing
     from app.review.routes import _reresolve
     if (item.status or {}).get("resolve") != "ok":
         _reresolve(session, item)
         session.refresh(item)
+    if linked_filing.waits(session, item):     # D-297: the person sends it, nobody else
+        return False
     if (item.status or {}).get("resolve") != "ok":
         return False
     review = dict(item.review or {})
