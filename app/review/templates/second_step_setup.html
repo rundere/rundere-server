@@ -27,9 +27,16 @@
     </form>
     <div class="links"><a href="/second-step/link">Paste the link instead</a></div>
     {% else %}
+    {% if managed %}
+    <p class="sub">To check it's really you, this takes a one-time link too, and no email from this
+      server reaches you. <b>Ask a manager of your household for a new sign-in link.</b> With it you
+      choose a password again and set this up right after.</p>
+    <div class="links"><a href="/login">Start again</a></div>
+    {% else %}
     <p class="sub">To check it's really you, this takes a one-time link too, and no email from this
       server reaches you. Ask an admin for a <b>setup link</b> and open it in this browser.</p>
     <div class="links"><a href="/second-step/link">Paste the link</a></div>
+    {% endif %}
     {% endif %}
   {% elif key %}
     {% include "_second_step_key.html" %}

@@ -10,8 +10,8 @@
   <p class="sub">{{ closed }}</p>
   <div class="links"><a href="/login">Sign in</a></div>
   {% elif code %}
-  <p class="sub">This link is for <strong style="overflow-wrap:anywhere">{{ username }}</strong>, an account your household looks
-    after. Choose a password only you know.{% if signed_in %} You're signed in here as
+  <p class="sub">This link is for <strong style="overflow-wrap:anywhere">{{ username }}</strong>{% if managed %}, an account your household looks
+    after{% endif %}. Choose a password only you know.{% if signed_in %} You're signed in here as
     <strong>{{ signed_in }}</strong>: continuing signs this browser in as {{ username }} instead.{% endif %}</p>
   <input type="hidden" name="code" value="{{ code }}">
   <input type="hidden" name="username" value="{{ username }}" autocomplete="username">
@@ -21,8 +21,14 @@
   <input id="repeat" name="repeat" type="password" autocomplete="new-password" required>
   <label for="email">Your own email, if you have one</label>
   <input id="email" name="email" type="email" maxlength="255" autocomplete="email" value="{{ email }}">
-  <p class="sub" style="margin:8px 0 0">Links to reset your password go there, so change it if it isn't yours.
-    Leave it empty to have none, and ask your household's manager for a new link instead.</p>
+  {% if keeps %}
+  <label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13px"><input type="checkbox" name="keep" value="1" checked style="width:auto"> Keep the address on the account</label>
+  {% elif typed %}
+  <label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13px"><input type="checkbox" name="typed" value="1" style="width:auto"> Use the one your manager gave: {{ typed }}</label>
+  {% endif %}
+  <p class="sub" style="margin:8px 0 0">Links to reset your password go there. With none, a manager of your
+    household can make you a new link{{ "" if managed else ", if you are in one" }}. An address that another account here
+    uses can't be saved: look under Account afterwards.</p>
   <button type="submit">Save and sign in</button>
   {% else %}
   <p class="sub">Someone who looks after your account made this link, so that you can choose a password.</p>

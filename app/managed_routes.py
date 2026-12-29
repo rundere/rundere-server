@@ -6,8 +6,10 @@
 - **/household/sign-in**       where the link lands (public). Its secret is after the
                                `#`, so the browser doesn't send it; it reaches the server
                                only in the body of the forms.
-- **/users/household-accounts**, **/users/{id}/release**   the two things an admin decides:
-                               whether managers can create accounts, and releasing one.
+- **/users/household-accounts**, **/users/{id}/release**, **…/open-again**, **…/allow-sso**
+                               what an admin decides: whether managers can create accounts;
+                               releasing one; opening one that waits; and that somebody at
+                               the sign-in provider is its person.
 
 Web only (`confirm.web_user`), like the rest of the household. What lets somebody into
 an account, or can't be undone, also takes a fresh confirmation of who is asking
@@ -158,16 +160,17 @@ def account_release(request: Request, account_id: str, user: User = Depends(web_
 
 # ------------------------------------------------------------------ whoever has the link
 def _sign_in_page(request: Request, session: Session, *, code: str = "", error: str = "",
-                  email: str | None = None, status: int = 200) -> HTMLResponse:
+                  email: str = "", status: int = 200) -> HTMLResponse:
     account = managed.link_opens(session, request, code) if code else None
     here = authn.web_session_user(session, request)
     resp = templates.TemplateResponse(request, "managed_sign_in.html", {
         "closed": managed.closed_here(request), "error": error, "code": code if account else "",
         "username": account.username if account else "",
-        # Whoever has the link can sign in as them anyway. One changed with only the
-        # password isn't offered: it may be somebody else's (SPEC-17 §3.1).
-        "email": email if email is not None else (
-            account.email or "" if account and not second_step.email_doubted(account) else ""),
+        "managed": bool(account and managed.managed(session, account.id)),
+        # Only what was typed just now: whoever has the link may be a manager, who never
+        # learns the person's address.
+        "email": email, "keeps": bool(account and managed.keeps_address(account)),
+        "typed": managed.typed_address(session, account) if account else None,
         "signed_in": here.username if here is not None else ""}, status_code=status)
     resp.headers["Cache-Control"] = "no-store"
     return resp
@@ -195,8 +198,8 @@ def sign_in_link_open(request: Request, code: str = Form(""),
 
 @router.post(LINK + "/finish")
 def sign_in_link_finish(request: Request, code: str = Form(""), password: str = Form(""),
-                        repeat: str = Form(""), email: str = Form(""),
-                        session: Session = Depends(get_session)):
+                        repeat: str = Form(""), email: str = Form(""), typed: str = Form(""),
+                        keep: str = Form(""), session: Session = Depends(get_session)):
     from app.second_step_routes import sign_in
     if not managed.available():
         raise HTTPException(status_code=404, detail="not found")
@@ -204,12 +207,14 @@ def sign_in_link_finish(request: Request, code: str = Form(""), password: str = 
         return _sign_in_page(request, session, code=code, email=email, status=400,
                              error="The passwords did not match.")
     try:
-        account = managed.use_link(session, request, code, password, email)
+        account = managed.use_link(session, request, code, password, email=email,
+                                   typed=typed == "1", keep=keep == "1")
     except managed.Refused as why:
         session.rollback()
         return _sign_in_page(request, session, code=code, email=email, error=str(why), status=400)
     # A password is only the first step: a code, or setting one up, still comes next.
-    return sign_in(request, session, account, "/")
+    return sign_in(request, session, account, "/account?msg=" + quote_plus(
+        "Password saved. Look below which email address is on your account."))
 
 
 # ------------------------------------------------------------------ admin: Users
@@ -248,3 +253,48 @@ def users_release(request: Request, user_id: str, admin: User = Depends(authn.re
     session.commit()
     managed.tell_released(session, [user_id])
     return _users(msg=f"Released {name}." + (" It is turned off." if off else ""))
+
+
+def _admin_first(request: Request, session: Session, user_id: str, admin: User) -> RedirectResponse | None:
+    """What lets somebody into an account takes an admin's own proven step (SPEC-17 §3.1)."""
+    if session.get(User, user_id) is None or user_id == admin.id:
+        raise HTTPException(status_code=404, detail="not found")
+    if not confirm.is_fresh(request, admin):
+        return RedirectResponse(confirm.page_url("/users"), status_code=303)
+    if problem := second_step.not_proven(session, admin, need_step=True):
+        return _users(err=problem)
+    return None
+
+
+@router.post("/users/{user_id}/open-again", response_class=HTMLResponse)
+def users_open_again(request: Request, user_id: str, admin: User = Depends(authn.require_admin),
+                     session: Session = Depends(get_session)):
+    """An account that waits, and nobody else can open: a link to hand to its person, shown
+    in this answer. They choose a new password and address with it."""
+    if (first := _admin_first(request, session, user_id, admin)) is not None:
+        return first
+    if closed := managed.closed_here(request):
+        return _users(err=closed)
+    deletion.lock_admins(session)
+    try:
+        code = managed.open_again(session, user_id, session.get(User, admin.id))
+    except managed.Refused as why:
+        return _users(err=str(why))
+    resp = templates.TemplateResponse(request, "managed_open_again.html", {
+        "u": session.get(User, user_id), "link": _link_url(request, code),
+        "hours": managed.LINK_HOURS})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@router.post("/users/{user_id}/allow-sso")
+def users_allow_sso(request: Request, user_id: str, admin: User = Depends(authn.require_admin),
+                    session: Session = Depends(get_session)):
+    if (first := _admin_first(request, session, user_id, admin)) is not None:
+        return first
+    deletion.lock_admins(session)
+    try:
+        managed.allow_sso(session, admin, user_id)
+    except managed.Refused as why:
+        return _users(err=str(why))
+    return _users(msg="The next single sign-on by that username opens this account.")

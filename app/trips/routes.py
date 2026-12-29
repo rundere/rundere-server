@@ -240,6 +240,8 @@ def _list_context(session: Session, q: str, status: str, user=None,
 
     acts_by_trip: dict[str, list] = {}
     loaded = scope.Loaded(session, user, trips)
+    if managed:
+        scope.note_managed_list(user, trips, loaded)
     if trips:
         for a in (session.query(TripActivity)
                   .filter(TripActivity.trip_id.in_([t.id for t in trips])).all()):

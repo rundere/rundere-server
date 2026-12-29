@@ -1,13 +1,11 @@
 """Run·dere — accounts a household's managers look after (SPEC-16 §4.1, D-286, D-299).
 
-On `household_members`, whose `managed` has been there since 0067 and was never set:
-
-- `managed_by`/`managed_with`/`managed_at`: who made the account, how sure that is
-  (as `made_with`, SPEC-17 §3.2) and when.
-- `link_hash`/`link_by`/`link_with`/`link_at`/`link_expires_at`: the sign-in link
-  that waits to be used, if there is one.
-- `entered_by`/`entered_with`/`entered_at`: the last one that was used.
-- `turned_off`: a manager turned the account off, so a manager can turn it on.
+- `account_marks`: for each account a manager made, who made it, who made the sign-in link
+  it was last opened with, and who released it, how sure each is (SPEC-17 §3.2) and when;
+  the link that waits to be used; an address a manager typed. Of the account and not of its
+  membership, so that nothing done to that washes it out.
+- `household_members.turned_off`: a manager turned the account off, so a manager can turn
+  it on. (`managed` has been there since 0067 and was never set.)
 
 No existing account is managed, so nothing is filled in. Safe to run again, and on a
 fresh database (the baseline is built from the current models, which have all this).
@@ -23,30 +21,36 @@ down_revision = "0080"
 branch_labels = None
 depends_on = None
 
-TABLE, INDEX = "household_members", "ix_household_members_link_hash"
 _AT = sa.DateTime(timezone=True)
-COLUMNS = (("managed_by", sa.String(36)), ("managed_with", sa.String(8)), ("managed_at", _AT),
-           ("link_hash", sa.String(64)), ("link_by", sa.String(36)), ("link_with", sa.String(8)),
-           ("link_at", _AT), ("link_expires_at", _AT),
-           ("entered_by", sa.String(36)), ("entered_with", sa.String(8)), ("entered_at", _AT))
+
+
+def _four(what: str) -> list:
+    return [sa.Column(f"{what}_by", sa.String(36)), sa.Column(f"{what}_under", sa.String(36)),
+            sa.Column(f"{what}_with", sa.String(8)), sa.Column(f"{what}_at", _AT)]
 
 
 def upgrade() -> None:
     insp = sa.inspect(op.get_bind())
-    have = {c["name"] for c in insp.get_columns(TABLE)}
-    for name, kind in COLUMNS:
-        if name not in have:
-            op.add_column(TABLE, sa.Column(name, kind))
-    if "turned_off" not in have:
-        op.add_column(TABLE, sa.Column("turned_off", sa.Boolean(), nullable=False,
-                                       server_default=sa.false()))
-    if INDEX not in {i["name"] for i in insp.get_indexes(TABLE)}:
-        op.create_index(INDEX, TABLE, ["link_hash"], unique=True)
+    if "turned_off" not in {c["name"] for c in insp.get_columns("household_members")}:
+        op.add_column("household_members", sa.Column(
+            "turned_off", sa.Boolean(), nullable=False, server_default=sa.false()))
+    if not insp.has_table("account_marks"):
+        op.create_table(
+            "account_marks",
+            sa.Column("user_id", sa.String(36), primary_key=True),
+            *_four("made"), *_four("entered"), *_four("released"),
+            sa.Column("link_hash", sa.String(64)),
+            sa.Column("link_by", sa.String(36)),
+            sa.Column("link_with", sa.String(8)),
+            sa.Column("link_at", _AT),
+            sa.Column("link_expires_at", _AT),
+            sa.Column("typed_email", sa.String(255)),
+            sa.Column("sso_ok", sa.Boolean(), nullable=False, server_default=sa.false()),
+        )
+        op.create_index("ix_account_marks_link_hash", "account_marks", ["link_hash"], unique=True)
 
 
 def downgrade() -> None:
-    op.drop_index(INDEX, table_name=TABLE)
-    with op.batch_alter_table(TABLE) as batch:
+    op.drop_table("account_marks")
+    with op.batch_alter_table("household_members") as batch:
         batch.drop_column("turned_off")
-        for name, _ in reversed(COLUMNS):
-            batch.drop_column(name)

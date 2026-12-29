@@ -212,6 +212,10 @@
 
     {% if not read_only %}
     <h3 style="margin-top:28px">Leave</h3>
+    {% if i_am_managed %}
+    <p class="why">This household manages your account, so you can't leave by yourself. Ask a manager to release
+      your account first: it is then yours alone.</p>
+    {% else %}
     <p class="why">Trips you are on, and shares made by hand, stay as they are. Trips shared with the household
       end both ways: they can't view yours, and you can't view theirs. Nothing of yours is deleted.
       {% if is_manager %}The only manager has to name another one first, or close the household.{% endif %}
@@ -256,6 +260,7 @@
       {% endif %}
       {% endif %}
     </div>
+    {% endif %}
     {% endif %}
   {% endif %}
   </div>

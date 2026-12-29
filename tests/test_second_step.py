@@ -227,7 +227,7 @@ _PRIMITIVES = {
     "create_code", "create_pat", "create_reset_token", "make_link", "generate_key",
     "RefreshToken", "OAuthCode", "OAuthGrant", "PersonalApiToken", "PasswordResetToken", "ApiKey",
     "TripLink", "trip_links.invite", "trip_links.join",
-    "_new_link", "make_sign_in_link", "managed.create", "use_link"}
+    "_new_link", "make_sign_in_link", "managed.create", "use_link", "open_again"}
 WEB, API = "Web password", "`/api/v1/auth/login`"
 OAUTH, STORED = "App or connected assistant (`/oauth/authorize`)", \
     "App refresh token, connected-app grant"
@@ -265,6 +265,8 @@ ISSUERS = {
     "managed_accounts.create": NEW, "managed_accounts.make_sign_in_link": NEW,
     "managed_routes.account_create": NEW, "managed_routes.account_link": NEW,
     "managed_routes.sign_in_link_finish": NEW,
+    "managed_accounts.open_again": NEW, "managed_routes.users_open_again": NEW,
+    "accounts_routes.account_sign_out_everywhere": KEEPS,
 }
 _NO_ISSUER = {"Demo server"}                      # nothing in the code to walk; tested below
 

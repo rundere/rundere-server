@@ -18,8 +18,12 @@ request came to and `takes_password` by the account. Both are asked when a link 
 and again when it is used, whoever asks: being an admin changes neither.
 
 **What only a password did waits** for the manager's second step, as managers and people
-brought in do (SPEC-17 §3.2): `scope.managed_in_doubt`, asked for every credential by
-`second_step.passes`.
+brought in do (SPEC-17 §3.2). That is written on the account (`AccountMark`), which keeps
+it when it is released, when its household closes and wherever it goes next, and
+`second_step.passes` asks about it for every credential (`scope.account_waits`). The one
+in whose name it was done answers, wherever they are by then. Saying no closes the
+account and gives them no power over it: only an admin or the operator opens it again
+(`open_again`), unless a manager who is sure still manages it.
 
 Every change holds the accounts, then the household (`_theirs`), and reads afresh. The
 link's secret is shown once, kept only as a hash, and is never in a log line, an account
@@ -38,10 +42,11 @@ from app import authn, household_sharing, households, scope, second_step
 from app import account_deletion as deletion
 from app.auth import RateLimiter
 from app.config import settings
-from app.households import (MEMBER, PAUSED, REFUSED, STEP, NotFound, NotManager, Refused, _hold_account,
-                            _is, _lock, _log, _member, _now, _tell, _tell_managers)
-from app.models import (AccountDeletion, AccountEvent, HouseholdMember, PasswordResetToken,
-                        ServerSetting, TravelerIdentity, User)
+from app.households import (MEMBER, PAUSED, REFUSED, STEP, NotFound, Refused, _hold_account, _is,
+                            _lock, _log, _member, _now, _tell, _tell_managers)
+from app.models import (AccountDeletion, AccountEvent, AccountMark, HouseholdMember, MfaRecoveryCode,
+                        PasswordResetToken, ServerSetting, TravelerIdentity, User, UserIntegration,
+                        UserMfa)
 
 MAX_ACCOUNTS = 10                 # in a household, and made in 30 days (`_room`)
 LINK_HOURS = 24                   # as a setup link an admin hands over
@@ -49,10 +54,17 @@ MAX_USERNAME = 64                 # users.username
 SETTING = "household_accounts"
 
 _tries = RateLimiter(settings.login_rate_limit, settings.login_rate_window_seconds)
-_links = RateLimiter(10, 24 * 3600)      # links a manager makes: each one is mailed
+_DAY = 24 * 3600
+_links = RateLimiter(10, _DAY)           # links a manager makes: each one is mailed
+_links_for = RateLimiter(3, _DAY)        # …and for one account
+_uses = RateLimiter(10, 900)             # tries at one link
+_addresses = RateLimiter(3, _DAY)        # links that name one address
+_deletions = RateLimiter(2, _DAY)        # requests for one account
+_quiet = RateLimiter(5, _DAY)            # all other changes to one account that are mailed
 
 _CONFIRM_FIRST = ("That account waits until a manager has said it's right. See Account, "
                   "Who can reach your trips.")
+ADMIN = "admin"                   # `link_with` of a link that opens an account again
 BAD_LINK = "That link doesn't work any more. Ask a manager of your household for a new one."
 
 
@@ -131,6 +143,37 @@ def _hold(session: Session, user, *ids: str) -> None:
         _hold_account(session, i)
 
 
+def _mark(session: Session, user_id: str) -> AccountMark | None:
+    session.flush()
+    return session.get(AccountMark, user_id, populate_existing=True)
+
+
+def _in_doubt(session: Session, user_id: str, *whats: str) -> bool:
+    session.flush()
+    return session.query(AccountMark.user_id).filter(
+        AccountMark.user_id == user_id, scope.mark_in_doubt(session, *whats)).first() is not None
+
+
+def _whose(session: Session, user, me: HouseholdMember) -> dict:
+    """Whose doing something is, as the four columns of a mark say it: this manager's, and
+    when nobody is sure of a manager made lately, whoever made them answers for it. That
+    is written down now, because their place in the household can be gone by then."""
+    return {"by": user.id, "under": _under(me), "with": households._sure_word(session, user, me),
+            "at": _now()}
+
+
+def _under(me: HouseholdMember) -> str | None:
+    at = deletion._aware(me.manager_at)
+    planted = (me.made_with != STEP and me.manager_by not in (None, me.user_id)
+               and at is not None and at >= _now() - second_step.IN_DOUBT)
+    return me.manager_by if planted else None
+
+
+def _write(mark: AccountMark, what: str, how: dict) -> None:
+    for column, value in how.items():
+        setattr(mark, f"{what}_{column}", value)
+
+
 def _theirs(session: Session, user, user_id: str) -> tuple[HouseholdMember, User]:
     """An account this person manages, with both and the household held. An account that
     joined by invitation is as missing here as a stranger's."""
@@ -188,8 +231,7 @@ def create(session: Session, user, request, *, username: str, name: str = "", em
     and the secret of its first sign-in link.
 
     A username that is taken has to be said (D-250), and nothing else about other
-    accounts is: an address somebody has is left off without a word, and the page says
-    beforehand that this can happen."""
+    accounts is."""
     if not available():
         raise NotFound
     username, email = _username(username), (email or "").strip()
@@ -218,22 +260,22 @@ def create(session: Session, user, request, *, username: str, name: str = "", em
                       "from the list, or choose another name.")
     if session.query(User.id).filter(func.lower(User.username) == username.lower()).first():
         raise Refused("That username is taken.")
-    word = households._sure_word(session, user, me)
-    if authn.email_in_use(session, email):
-        email = ""
-    account = User(username=username, email=email or None, auth_source="local",
-                   share_with_admins=False,                       # private (D-220)
-                   # As one an admin types: a thief's, until somebody sure stands by it.
-                   email_unproven_at=_now() if email and word != STEP else None)
+    how = _whose(session, user, me)
+    account = User(username=username, auth_source="local",
+                   share_with_admins=False)                       # private (D-220)
     try:
         with session.begin_nested():
             session.add(account)
     except IntegrityError:                          # taken this very moment
         raise Refused("That username is taken.") from None
     session.add(HouseholdMember(user_id=account.id, household_id=home_id, role=MEMBER,
-                                managed=True, managed_by=user.id, managed_with=word,
                                 # Let in by them, for what the household shares (D-300).
-                                managed_at=_now(), invited_by=user.id, joined_with=word))
+                                managed=True, invited_by=user.id, joined_with=how["with"]))
+    # The address stays here, and not on the account, until the person takes it: nothing is
+    # sent to what a manager typed, and nobody learns whether another account has it.
+    mark = AccountMark(user_id=account.id, typed_email=email or None)
+    _write(mark, "made", how)
+    session.add(mark)
     if person is None:
         traveller = TravelerIdentity(display_name=name, kind="guest", owner_id=account.id)
         session.add(traveller)
@@ -247,8 +289,7 @@ def create(session: Session, user, request, *, username: str, name: str = "", em
             session.rollback()
             raise NotFound from None
         households.login_given(session, user, person, account.id, askers)
-    them = _member(session, account.id)
-    code = _new_link(them, user.id, word)
+    code = _new_link(mark, user.id, how["with"])
     account_id = account.id
     _log(session, account_id, user.id, "household_account_created", f"household:{home_id}")
     session.commit()
@@ -258,20 +299,20 @@ def create(session: Session, user, request, *, username: str, name: str = "", em
 
 
 # ------------------------------------------------------------------ the sign-in link
-def _new_link(them: HouseholdMember, by: str, word: str | None) -> str:
+def _new_link(mark: AccountMark, by: str | None, word: str | None) -> str:
     code = "yhl_" + secrets.token_urlsafe(32)
     now = _now()
-    them.link_hash, them.link_by, them.link_with = households._hash(code), by, word
-    them.link_at, them.link_expires_at = now, now + timedelta(hours=LINK_HOURS)
+    mark.link_hash, mark.link_by, mark.link_with = households._hash(code), by, word
+    mark.link_at, mark.link_expires_at = now, now + timedelta(hours=LINK_HOURS)
     return code
 
 
-def _no_link(them: HouseholdMember) -> None:
-    them.link_hash = them.link_by = them.link_with = them.link_at = them.link_expires_at = None
+def _no_link(mark: AccountMark) -> None:
+    mark.link_hash = mark.link_by = mark.link_with = mark.link_at = mark.link_expires_at = None
 
 
 def drop_links(session: Session, *where) -> None:
-    session.query(HouseholdMember).filter(HouseholdMember.link_hash.isnot(None), *where).update(
+    session.query(AccountMark).filter(AccountMark.link_hash.isnot(None), *where).update(
         {c: None for c in ("link_hash", "link_by", "link_with", "link_at", "link_expires_at")},
         synchronize_session="fetch")
 
@@ -293,7 +334,7 @@ def no_link_for(session: Session, them: HouseholdMember, account: User) -> str:
     if not account.is_active:
         return ("The account is turned off. Turn it on first." if them.turned_off
                 else "The account is turned off by whoever looks after this server.")
-    if _is(session, them, scope.making_in_doubt(session)):
+    if _in_doubt(session, account.id, "made"):
         return _CONFIRM_FIRST
     return ""
 
@@ -308,11 +349,11 @@ def make_sign_in_link(session: Session, user, request, user_id: str) -> str:
         raise Refused(problem)
     _shows_its_them(session, user)
     word = households._sure_word(session, user, _member(session, user.id))
-    if word != STEP and _is(session, them, scope.managed_in_doubt(session)):
+    if word != STEP and _in_doubt(session, user_id):
         raise Refused(_CONFIRM_FIRST)
-    if not _links.allow(user.id):
+    if not (_links_for.allow(user_id) and _links.allow(user.id)):
         raise Refused("That's enough sign-in links for today. Try again tomorrow.")
-    code = _new_link(them, user.id, word)
+    code = _new_link(_mark(session, user_id), user.id, word)
     _end_resets(session, user_id)
     authn.end_sessions(session, account)
     _log(session, user_id, user.id, "household_sign_in_link")
@@ -327,24 +368,29 @@ def make_sign_in_link(session: Session, user, request, user_id: str) -> str:
     return code
 
 
-def _behind(session: Session, code: str) -> tuple[HouseholdMember, User] | None:
+def _behind(session: Session, code: str) -> tuple[AccountMark, User] | None:
     """Whose link this is, if it works now: unused, not expired, for an account Run·dere
-    signs in and that may be signed in to, made by someone who still manages it, and not
-    in doubt."""
-    M = HouseholdMember
-    them = session.query(M).filter(
-        M.link_hash == households._hash((code or "").strip()[:200]), M.managed.is_(True),
-        M.link_expires_at > _now(), ~scope.link_in_doubt(session)).one_or_none()
-    if them is None or session.query(M.user_id).join(User, User.id == M.user_id).filter(
-            M.user_id == them.link_by, M.household_id == them.household_id,
+    signs in and that may be signed in to. A manager's: made by someone who still manages
+    the account, and not in doubt. An admin's opens what waits, and nothing managed."""
+    M, H = AccountMark, HouseholdMember
+    mark = session.query(M).filter(
+        M.link_hash == households._hash((code or "").strip()[:200]),
+        M.link_expires_at > _now(), ~scope.link_in_doubt(session)).populate_existing().one_or_none()
+    account = session.get(User, mark.user_id) if mark is not None else None
+    if account is None:
+        return None
+    them = managed(session, account.id)
+    if mark.link_with == ADMIN:
+        usable = takes_password(account) and account.is_active and not deletion.pending(account)
+        return (mark, account) if usable and them is None else None
+    if them is None or no_link_for(session, them, account) or session.query(H.user_id).join(
+            User, User.id == H.user_id).filter(
+            H.user_id == mark.link_by, H.household_id == them.household_id,
             scope.acting_managers(session), scope.usable_account()).first() is None:
         return None
-    account = session.get(User, them.user_id)
-    if account is None or no_link_for(session, them, account):
+    if mark.link_with != STEP and _in_doubt(session, account.id):
         return None
-    if them.link_with != STEP and _is(session, them, scope.managed_in_doubt(session)):
-        return None
-    return them, account
+    return mark, account
 
 
 def link_opens(session: Session, request, code: str) -> User | None:
@@ -353,45 +399,89 @@ def link_opens(session: Session, request, code: str) -> User | None:
     return found[1] if found else None
 
 
-def use_link(session: Session, request, code: str, password: str, email: str) -> User:
+def typed_address(session: Session, account: User) -> str | None:
+    """What a manager typed as their address, masked, for whoever opens the link."""
+    mark = _mark(session, account.id)
+    return authn.mask_email(mark.typed_email) if mark is not None else None
+
+
+def keeps_address(account: User) -> bool:
+    """May the address on the account stay as it is? Only one the person gave and signed
+    in with, and not one that a password alone changed (SPEC-17 §3.1)."""
+    return bool(account.email and account.last_login_at is not None
+                and not second_step.email_doubted(account))
+
+
+def use_link(session: Session, request, code: str, password: str, *, email: str = "",
+             typed: bool = False, keep: bool = False) -> User:
     """Whoever holds the link chooses the password, and says which address resets go to:
-    a manager, or whoever had the account before, may have set the one it has. Signs
-    nobody in: the caller goes through `second_step_routes.sign_in`. Commits."""
+    another one (`email`), the one the manager typed (`typed`), the one there is (`keep`),
+    or none. Signs nobody in: the caller goes through `second_step_routes.sign_in`.
+    Commits.
+
+    An address another account has is left off, and the answer doesn't say so: the link's
+    holder may be a manager finding out who is here. Under Account they see what is saved,
+    so each link gives one try, and each address few."""
     if closed := closed_here(request):
         raise Refused(closed)
+    if not _uses.allow(households._hash((code or "")[:200])):
+        raise Refused("That's too many tries. Wait a while, then try again.")
     if not password:
         raise Refused("Choose a password.")
     email = (email or "").strip()
+    if email and (problem := authn.email_problem(email)) is not None:
+        raise Refused(problem)
     found = _behind(session, code)
     if found is None:
         raise Refused(BAD_LINK)
     _hold_account(session, found[0].user_id)
-    if not _lock(session, found[0].household_id) or (found := _behind(session, code)) is None:
+    if (them := managed(session, found[0].user_id)) is not None:
+        _lock(session, them.household_id)
+    if (found := _behind(session, code)) is None or not _take(session, found[0], code):
         raise Refused(BAD_LINK)
-    them, account = found
-    if email and email != account.email:
-        if (problem := authn.email_problem(email)) is not None:
-            raise Refused(problem)
-        if authn.email_in_use(session, email, exclude_id=account.id):
-            raise Refused("That email is already used by another account.")
-    sure, old = them.link_with == STEP, account.email
-    them.entered_by, them.entered_with, them.entered_at = them.link_by, them.link_with, _now()
-    _no_link(them)
+    mark, account = found
+    how = {"by": mark.link_by, "under": None, "with": mark.link_with, "at": _now()}
+    if mark.link_with == ADMIN:
+        # Everything before this is behind them: the password, the step and the address went
+        # when the link was made.
+        for what in scope.MARKS:
+            if _in_doubt(session, account.id, what):
+                setattr(mark, f"{what}_with", STEP)
+        how["with"] = STEP
+    elif them is not None and (maker := _member(session, mark.link_by)) is not None:
+        how["under"] = _under(maker)
+    _write(mark, "entered", how)
+    sure, old = how["with"] == STEP, account.email
+    wanted = email or (typed and mark.typed_email) or ""
+    # Counted whether or not somebody has it, or waiting for it to be free would tell.
+    free = _addresses.allow(wanted.lower()) if wanted else False
+    if not authn.email_in_use(session, wanted, exclude_id=account.id) and free:
+        account.email, account.email_unproven_at = wanted, None if sure else _now()
+    elif not (keeps_address(account) and (keep or wanted)):
+        # Said out loud on the page: one left standing without a word could be the one
+        # somebody else put there, and resets would go to them.
+        account.email = account.email_unproven_at = None
+    mark.typed_email = None
+    _no_link(mark)
     _end_resets(session, account.id)
-    # What the form says, nothing included: an address left standing without a word could
-    # be the one somebody else put there, and resets would go to them.
-    account.email = email or None
-    account.email_unproven_at = _now() if email and not sure else None
     if account.email != old:
         session.add(AccountEvent(user_id=account.id, actor_id=account.id, action="email_changed",
-                                 detail=authn.mask_email(email)))
-    authn.set_own_password(session, account, password, "household_password_set")
+                                 detail=authn.mask_email(account.email)))
+    authn.set_own_password(session, account, password, "household_password_set", tell=old)
     if old and account.email != old:
         authn.tell_old_address(old, account)
     # Setting up a second step now needs no other link, as for an account just made, and
     # counts as proven, so only where a sure manager handed this one over (SPEC-17 §3.1).
     account.just_created = sure
     return account
+
+
+def _take(session: Session, mark: AccountMark, code: str) -> bool:
+    """Of two who use it at once, one gets it."""
+    return session.query(AccountMark).filter(
+        AccountMark.user_id == mark.user_id,
+        AccountMark.link_hash == households._hash(code.strip()[:200])).update(
+        {"link_expires_at": _now()}, synchronize_session=False) == 1
 
 
 # ------------------------------------------------------------------ looking after one
@@ -408,6 +498,8 @@ def _done(session: Session, user, them: HouseholdMember, action: str, yours: str
     user_id, home_id = them.user_id, them.household_id
     _log(session, user_id, user.id, action)
     session.commit()
+    if not _quiet.allow(user_id):                 # it is in the log all the same
+        return
     _tell_account(session, user_id, f"A manager of your household {yours}.")
     _tell_managers(session, home_id, f"A manager {theirs}.", by=user.id)
 
@@ -418,7 +510,7 @@ def turn_off(session: Session, user, user_id: str) -> None:
         session.rollback()
         return
     account.is_active, them.turned_off = False, True
-    drop_links(session, HouseholdMember.user_id == user_id)
+    drop_links(session, AccountMark.user_id == user_id)
     household_sharing.account_closed(session, user_id)      # turned on, it doesn't come back
     authn.end_sessions(session, account)
     _done(session, user, them, "household_account_off", "turned your account off",
@@ -465,8 +557,10 @@ def delete(session: Session, user, user_id: str, base_url: str = "") -> None:
         raise NotFound
     deletion.lock_admins(session)                  # `request` takes them first
     them, account = _theirs(session, user, user_id)
+    if not deletion.pending(account) and not _deletions.allow(user_id):
+        raise Refused("That was asked for twice today already. Try again tomorrow.")
     home_id = them.household_id
-    drop_links(session, HouseholdMember.user_id == user_id)
+    drop_links(session, AccountMark.user_id == user_id)
     try:
         deletion.request(session, account, actor=session.get(User, user.id), by_manager=True,
                          base_url=base_url)
@@ -495,43 +589,48 @@ def release(session: Session, user, user_id: str) -> None:
     """It is an ordinary member from now on, for good. The caller has a fresh
     confirmation. One that waits is answered for or deleted instead."""
     them, account = _theirs(session, user, user_id)
-    if _is(session, them, scope.managed_in_doubt(session)):
+    if _in_doubt(session, user_id):
         raise Refused(_CONFIRM_FIRST)
     home_id = them.household_id
-    let_go(session, them, user.id)
+    let_go(session, them, user.id, _whose(session, user, _member(session, user.id)))
     session.commit()
     tell_released(session, [user_id])
     _tell_managers(session, home_id, "An account your household managed was released. It is an "
                    "ordinary member now, and only its owner looks after it.", by=user.id)
 
 
-def let_go(session: Session, them: HouseholdMember, by: str | None, *,
-           action: str = "household_released", settled: bool = False) -> None:
-    """The one way an account stops being managed. What a manager turned off is on again,
-    since no manager could do it any more. One in doubt is turned off instead, for an
-    admin to look at: it must not get out by its household closing. `settled`: whoever
-    runs the server says it is right."""
+def let_go(session: Session, them: HouseholdMember, by: str | None, how: dict | None = None, *,
+           action: str = "household_released") -> None:
+    """The one way an account stops being managed. Its marks stay, with who did this
+    (`how`; None when an admin did, or nobody in particular), so one that waits goes on
+    waiting. What a manager turned off is on again, since no manager could do it any more.
+    Whoever came in with a manager's link signs in again."""
     account = session.get(User, them.user_id)
     if account is not None:
-        if not settled and _is(session, them, scope.managed_in_doubt(session)):
-            account.is_active = False
-            them.shares_since = them.shares_with = None
-            household_sharing.end(session, account.id)
-            authn.end_sessions(session, account)
-        elif them.turned_off:
+        if them.turned_off:
             account.is_active = True
+        authn.end_sessions(session, account)
     them.managed = them.turned_off = False
-    them.managed_by = them.managed_with = them.managed_at = None
-    them.entered_by = them.entered_with = them.entered_at = None
-    _no_link(them)
+    if (mark := _mark(session, them.user_id)) is not None:
+        if how is not None:
+            _write(mark, "released", how)
+        mark.typed_email = None
+        _no_link(mark)
     _log(session, them.user_id, by, action)
     session.flush()
 
 
+def closing(session: Session, user) -> dict | None:
+    """Whose doing it is that every account is released, before anybody's place goes."""
+    me = _member(session, user.id)
+    return _whose(session, user, me) if me is not None else None
+
+
 def tell_released(session: Session, ids: list[str]) -> None:
     for user_id in ids:
-        _tell_account(session, user_id, "Your account isn't managed any more. Your household's "
-                      "managers can't see your trips by managing it, or help you sign in.")
+        _tell_account(session, user_id, "Your account isn't managed any more, so sign in again. Your "
+                      "household's managers can't see your trips by managing it, or help you sign "
+                      "in.")
 
 
 # ------------------------------------------------------------------ from outside the household
@@ -540,7 +639,7 @@ def managed(session: Session, user_id: str) -> HouseholdMember | None:
     return them if them is not None and them.managed else None
 
 
-def by_admin(session: Session, user_id: str, by: str | None, *, settled: bool = False) -> bool:
+def by_admin(session: Session, user_id: str, by: str | None) -> bool:
     """An admin releases an account, or it is given admin rights, which releases it: the
     one thing an admin has a say in here. The caller holds the account, and commits."""
     them = managed(session, user_id)
@@ -549,8 +648,59 @@ def by_admin(session: Session, user_id: str, by: str | None, *, settled: bool = 
     them = managed(session, user_id)
     if them is None:
         return False
-    let_go(session, them, by, action="released_from_household", settled=settled)
+    let_go(session, them, by, action="released_from_household")
     return True
+
+
+def open_again(session: Session, user_id: str, actor: User | None) -> str:
+    """An admin, or the operator (None), opens an account that waits, whoever was asked or
+    said no: a one-time link to choose a new password with, to hand to the person. What
+    whoever had it before could come back with goes first: the password, the second step,
+    the address, a provider's link, and everything connected. The caller holds the admins
+    and has checked that it's the admin. It is released, so nobody else opens it. Commits."""
+    _hold_account(session, user_id)
+    by_admin(session, user_id, actor.id if actor else None)
+    account, mark = session.get(User, user_id), _mark(session, user_id)
+    if account is None or mark is None or not scope.account_waits(session, user_id):
+        session.rollback()
+        raise Refused("That account isn't waiting for anybody.")
+    if deletion.pending(account) or not account.is_active:
+        session.rollback()
+        raise Refused("That account is turned off, or waiting to be deleted.")
+    old = account.email
+    _shut(session, account)
+    account.password_hash = account.password_chosen_by = None
+    account.auth_source, account.external_subject, account.password_kept = "local", None, False
+    account.email = account.email_unproven_at = None
+    for model in (UserMfa, MfaRecoveryCode):
+        session.query(model).filter(model.user_id == user_id).delete(synchronize_session=False)
+    code = _new_link(mark, actor.id if actor else None, ADMIN)
+    _log(session, user_id, actor.id if actor else None, "account_opened_again")
+    session.commit()
+    if old:
+        authn.tell_old_address(old, account)
+    return code
+
+
+def _shut(session: Session, account: User) -> None:
+    """Nobody is in it any more, and nothing of theirs acts for it."""
+    from app import oauth
+    authn.end_sessions(session, account)
+    oauth.end_all(session, account)
+    _end_resets(session, account.id)
+    session.query(UserIntegration).filter(UserIntegration.user_id == account.id).delete(
+        synchronize_session=False)
+
+
+def allow_sso(session: Session, admin: User, user_id: str) -> None:
+    """An admin says that whoever signs in at the provider by this username is its person
+    (`authn.named_by_a_manager`). Every session ends when they first do. Commits."""
+    account, mark = session.get(User, user_id), _mark(session, user_id)
+    if account is None or mark is None or account.external_subject or mark.sso_ok:
+        raise Refused("That account can already be opened with single sign-on, or never needed it.")
+    mark.sso_ok = True
+    _log(session, user_id, admin.id, "sso_allowed")
+    session.commit()
 
 
 def admin_switched(session: Session, user_id: str) -> None:
@@ -560,35 +710,48 @@ def admin_switched(session: Session, user_id: str) -> None:
 
 
 # ------------------------------------------------------------------ what only a password did
-def hold_back(session: Session, made, entered, ids: set[str]) -> None:
-    """These managers' accounts, and those entered with a link of theirs, wait until a
-    sure manager says they are right; links that weren't used end. `made` and `entered`:
-    since when. What a sure session did stays."""
-    M = HouseholdMember
-    for by, how, since in ((M.managed_by, M.managed_with, made),
-                           (M.entered_by, M.entered_with, entered)):
-        session.query(M).filter(M.managed.is_(True), by.in_(ids), how.is_(None), since).update(
+def hold_back(session: Session, since: datetime, ids: set[str]) -> None:
+    """What these managers' passwords alone did to accounts since then waits, wherever the
+    accounts are now, and links that weren't used end. What a sure session did stays."""
+    M = AccountMark
+    for what in scope.MARKS:
+        by, under, how, at = (getattr(M, f"{what}_{c}") for c in ("by", "under", "with", "at"))
+        session.query(M).filter(or_(by.in_(ids), under.in_(ids)), how.is_(None), at >= since).update(
             {how.key: PAUSED}, synchronize_session="fetch")
-    session.query(M).filter(M.managed.is_(True), M.managed_with == PAUSED,
-                            M.joined_with.is_(None)).update(
+    H = HouseholdMember
+    session.query(H).filter(H.managed.is_(True), H.joined_with.is_(None), H.user_id.in_(
+        session.query(M.user_id).filter(M.made_with == PAUSED))).update(
         {"joined_with": PAUSED}, synchronize_session="fetch")
-    drop_links(session, M.link_by.in_(ids), func.coalesce(M.link_with, "") != STEP)
+    drop_links(session, M.link_by.in_(ids), func.coalesce(M.link_with, "").notin_((STEP, ADMIN)))
 
 
 def homes_of(session: Session, ids: set[str]) -> set[str]:
-    M = HouseholdMember
-    return {h for (h,) in session.query(M.household_id).filter(
-        M.managed.is_(True), or_(M.managed_by.in_(ids), M.entered_by.in_(ids), M.link_by.in_(ids)))}
+    """Where the accounts are that these managers did something to, while managed."""
+    M, H = AccountMark, HouseholdMember
+    theirs = [getattr(M, f"{what}_{c}").in_(ids) for what in scope.MARKS for c in ("by", "under")]
+    return {h for (h,) in session.query(H.household_id).join(M, M.user_id == H.user_id).filter(
+        H.managed.is_(True), or_(M.link_by.in_(ids), *theirs))}
 
 
-def settle(session: Session, household_id: str) -> None:
-    """Whoever runs the server says who manages the household, so its accounts are right."""
-    M = HouseholdMember
-    here = (M.household_id == household_id, M.managed.is_(True))
-    session.query(M).filter(*here).update({"managed_with": STEP, "joined_with": STEP},
-                                          synchronize_session="fetch")
-    session.query(M).filter(*here, M.entered_at.isnot(None)).update(
-        {"entered_with": STEP}, synchronize_session="fetch")
+def hand_up(session: Session, user_id: str, to: str | None) -> None:
+    """A manager nobody was sure of goes: whoever made them answers for those they made."""
+    for what in scope.MARKS:
+        under = getattr(AccountMark, f"{what}_under")
+        session.query(AccountMark).filter(under == user_id).update(
+            {under.key: to or ""}, synchronize_session="fetch")
+
+
+def account_gone(session: Session, user_id: str) -> None:
+    """An account is deleted: its own marks go. What it did to others stays marked, without
+    it, and for what it answered for there is nobody left but an admin."""
+    M = AccountMark
+    session.query(M).filter(M.user_id == user_id).delete(synchronize_session="fetch")
+    for what in scope.MARKS:
+        by, under = getattr(M, f"{what}_by"), getattr(M, f"{what}_under")
+        session.query(M).filter(by == user_id).update({by.key: None}, synchronize_session="fetch")
+        session.query(M).filter(under == user_id).update({under.key: ""}, synchronize_session="fetch")
+    session.query(M).filter(M.link_by == user_id).update(
+        {"link_by": None}, synchronize_session="fetch")
 
 
 def drop_deletions(session: Session, ids: set[str] | None = None) -> None:
@@ -622,58 +785,83 @@ def _asked_surely(session: Session, rec: AccountDeletion) -> bool:
                 scope.acting_managers(session)).first() is not None)
 
 
-def to_answer(session: Session, user) -> list[dict]:
-    """The accounts that wait for this person to say they are right: a sure manager of the
-    household, or whoever's name it was done in while they manage it."""
-    me = scope.household_of(session, user)
-    if me is None or not scope.is_household_manager(session, user):
-        return []
-    sure = _is(session, me, scope.sure_managers(session))
-    M = HouseholdMember
-    rows = session.query(M, User.username).join(User, User.id == M.user_id).filter(
-        M.household_id == me.household_id, scope.managed_in_doubt(session)).order_by(User.username)
-    out = []
-    for them, username in rows:
-        made = _is(session, them, scope.making_in_doubt(session))
-        if sure or user.id == (them.managed_by if made else them.entered_by):
-            out.append({"id": them.user_id, "username": username, "made": made,
-                        "at": them.managed_at if made else them.entered_at,
-                        "refused": REFUSED in (them.managed_with, them.entered_with)})
+def _asked(mark: AccountMark, what: str) -> str | None:
+    """Who is asked about it: whoever made the manager who did it, when nobody was sure of
+    that one, or else that one."""
+    under = getattr(mark, f"{what}_under")
+    return getattr(mark, f"{what}_by") if under is None else under or None
+
+
+def _open_questions(session: Session, user, user_id: str | None = None) -> dict[str, list[str]]:
+    """{account: what of it waits for this person's word}. The one in whose name it was done
+    is asked, whether or not they still manage it or are in the household. While it is
+    managed, any manager of it who is sure can answer too."""
+    M, H = AccountMark, HouseholdMember
+    session.flush()
+    me = scope.household_of(session, user) if scope.is_household_manager(session, user) else None
+    mine = set() if me is None or not _is(session, me, scope.sure_managers(session)) else {
+        i for (i,) in session.query(H.user_id).filter(
+            H.household_id == me.household_id, H.managed.is_(True))}
+    rows = session.query(M).filter(scope.mark_in_doubt(session), or_(M.user_id.in_(mine), *(
+        getattr(M, f"{what}_{c}") == user.id for what in scope.MARKS for c in ("by", "under"))))
+    if user_id is not None:
+        rows = rows.filter(M.user_id == user_id)
+    out: dict[str, list[str]] = {}
+    for mark in rows.all():
+        for what in scope.MARKS:
+            if (mark.user_id in mine or _asked(mark, what) == user.id) and _in_doubt(
+                    session, mark.user_id, what) and getattr(mark, f"{what}_with") != REFUSED:
+                out.setdefault(mark.user_id, []).append(what)
     return out
 
 
-def _answering(session: Session, user, user_id: str) -> HouseholdMember:
-    _hold_account(session, user.id)
-    me = _member(session, user.id)
-    if me is None or not _lock(session, me.household_id):
+def to_answer(session: Session, user) -> list[dict]:
+    """The accounts that wait for this person to say they are right."""
+    asked = _open_questions(session, user)
+    names = dict(session.query(User.id, User.username).filter(User.id.in_(asked)).all())
+    out = []
+    for user_id in sorted(set(asked) & set(names), key=lambda i: names[i]):
+        whats, mark = asked[user_id], _mark(session, user_id)
+        out.append({"id": user_id, "username": names[user_id], "whats": whats,
+                    "managed": managed(session, user_id) is not None,
+                    "at": max(getattr(mark, f"{w}_at") for w in whats)})
+    return out
+
+
+def _answering(session: Session, user, user_id: str) -> tuple[AccountMark, list[str]]:
+    _hold(session, user, user_id)
+    if (them := managed(session, user_id)) is not None:
+        _lock(session, them.household_id)
+    whats = _open_questions(session, user, user_id).get(user_id)
+    if not whats:
         raise NotFound
-    if user_id not in {a["id"] for a in to_answer(session, user) if not a["refused"]}:
-        raise NotFound
-    return _member(session, user_id)
+    return _mark(session, user_id), whats
 
 
 def stand_by(session: Session, user, user_id: str) -> None:
     """The account is right. The caller has checked that the session shows it's them
-    (`second_step.proven_session`), and commits. Never surer than who says so."""
-    them = _answering(session, user, user_id)
-    me = _member(session, user.id)
-    word = STEP if _is(session, me, scope.sure_managers(session)) else None
-    if _is(session, them, scope.making_in_doubt(session)):
-        them.managed_with = them.joined_with = word
-    if them.entered_at is not None and them.entered_with != STEP:
-        them.entered_with = word
+    (`second_step.proven_session`), and commits. For one still managed, never surer than
+    who says so."""
+    mark, whats = _answering(session, user, user_id)
+    me, them = _member(session, user.id), managed(session, user_id)
+    sure = them is None or me is None or _is(session, me, scope.sure_managers(session))
+    for what in whats:
+        setattr(mark, f"{what}_with", STEP if sure else None)
+    if them is not None and "made" in whats:
+        them.joined_with = STEP if sure else None
     _log(session, user_id, user.id, "household_account_confirmed")
 
 
 def take_back(session: Session, user, user_id: str) -> None:
-    """It isn't. Nobody can sign in to it: one somebody else made is a manager's to
-    delete, and one whose sign-in link somebody else used opens with a new link."""
-    them = _answering(session, user, user_id)
-    if _is(session, them, scope.making_in_doubt(session)):
-        them.managed_with = REFUSED
-    else:
-        them.entered_with = REFUSED
-    drop_links(session, HouseholdMember.user_id == user_id)
+    """It isn't. Nobody is in the account from now on, and nothing connected to it acts. It
+    gives whoever says so no power over it (SPEC-17 §3.2): while it is managed, a sure
+    manager can make its person a new link, or delete one somebody else made; otherwise
+    only an admin or the operator opens it (`open_again`)."""
+    mark, whats = _answering(session, user, user_id)
+    for what in whats:
+        setattr(mark, f"{what}_with", REFUSED)
+    _no_link(mark)
+    _shut(session, session.get(User, user_id))
     _log(session, user_id, user.id, "household_account_refused")
     session.commit()
 
@@ -693,22 +881,23 @@ def listed(session: Session, user) -> list[dict]:
     steps = _with_step(session, [u.id for _, u, _ in rows])
     out = []
     for them, u, name in rows:
+        mark = _mark(session, u.id)
         rec = deletion.record(session, u) if deletion.pending(u) else None
         out.append({
             "id": u.id, "username": u.username, "name": name, "sign_in": u.auth_source,
             "active": bool(u.is_active), "turned_off": bool(them.turned_off),
-            "waits": _is(session, them, scope.managed_in_doubt(session)),
-            "refused": them.managed_with == REFUSED,
+            "waits": scope.account_waits(session, u.id),
+            "refused": mark.made_with == REFUSED,
             "second_step": u.id in steps, "entered": u.last_login_at is not None,
-            "link_until": _until(them), "no_link": no_link_for(session, them, u),
+            "link_until": _until(mark), "no_link": no_link_for(session, them, u),
             "deletion_due_at": u.deletion_due_at,
             "can_keep": rec is not None and deletion.asked_by_manager(rec)})
     return out
 
 
-def _until(them: HouseholdMember) -> datetime | None:
-    at = deletion._aware(them.link_expires_at)
-    return at if them.link_hash is not None and at is not None and at > _now() else None
+def _until(mark: AccountMark) -> datetime | None:
+    at = deletion._aware(mark.link_expires_at)
+    return at if mark.link_hash is not None and at is not None and at > _now() else None
 
 
 def _with_step(session: Session, ids: list[str]) -> set[str]:

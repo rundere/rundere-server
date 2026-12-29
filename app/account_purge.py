@@ -91,7 +91,7 @@ _STEPS: dict[str, str] = {
     "packing_profiles": "traveller", "discovery_profiles": "traveller",
     # the household
     "households": "household", "household_members": "household",
-    "household_invites": "household",
+    "household_invites": "household", "account_marks": "household",
     # sign-in rows
     "refresh_tokens": "sign_in", "password_reset_tokens": "sign_in",
     "oauth_codes": "sign_in", "oauth_grants": "sign_in", "personal_api_tokens": "sign_in",

@@ -40,9 +40,10 @@ from app import account_deletion as deletion
 from app import authn, household_sharing, households, managed_accounts, scope
 from app.auth import RateLimiter, client_ip
 from app.config import settings
+from app.confirm import web_user
 from app.db import get_session
 from app.email import deliver, email_configured, send_email, smtp_summary
-from app.models import AccountEvent, HouseholdMember, TravelerIdentity, User
+from app.models import AccountEvent, AccountMark, HouseholdMember, TravelerIdentity, User
 
 log = logging.getLogger("rundere.accounts")
 router = APIRouter()
@@ -460,7 +461,7 @@ def reset_submit(request: Request, token: str, password: str = Form(...),
 _SIGN_IN_EVENTS = {
     "account_created": "account created", "email_changed": "email address changed",
     "email_set": "email address set", "password_changed": "password changed",
-    "password_set": "password set", "password_reset": "password reset",
+    "password_set": "password set", "password_reset": "password reset with a link sent to the email address",
     "sso_linked": "single sign-on linked", "mfa_set_up": "second step set up",
     "mfa_replaced": "second step replaced", "mfa_removed": "second step removed",
     "mfa_cleared": "second step cleared", "mfa_confirmed": "second step or address confirmed",
@@ -482,6 +483,9 @@ _SIGN_IN_EVENTS = {
     "household_account_refused": "account said to be somebody else's",
     "household_deletion_asked": "deletion asked for",
     "household_deletion_off": "deletion cancelled",
+    "sso_allowed": "single sign-on allowed by username",
+    "account_opened_again": "account opened again with a one-time link",
+    "signed_out_everywhere": "signed out everywhere",
     "household_released": "account released: it isn't managed any more",
     "released_from_household": "account released: it isn't managed any more"}
 
@@ -497,7 +501,7 @@ def _sign_in_log(session: Session, user: User) -> list[dict]:
     for e in (session.query(AccountEvent)
               .filter(AccountEvent.user_id == user.id, AccountEvent.action.in_(_SIGN_IN_EVENTS))
               .order_by(AccountEvent.at.desc())):
-        by = ("" if e.action.startswith("mfa_codes") or e.action == "household_password_set"
+        by = ("" if e.action.startswith("mfa_codes") or e.action in ("household_password_set", "password_reset")
               else "you" if e.actor_id == user.id
               else "on the server" if not e.actor_id
               else "a household manager" if e.action.startswith("household_") else "an admin")
@@ -717,6 +721,20 @@ def account_set_password(request: Request, current_password: str = Form(""),
     return resp
 
 
+@router.post("/account/sign-out-everywhere")
+def account_sign_out_everywhere(user: User = Depends(web_user),
+                                session: Session = Depends(get_session)):
+    """Every other browser, the apps, connected apps and API tokens; not this browser."""
+    passed = user.passed_second_step
+    user = session.get(User, user.id)
+    authn.end_sessions(session, user)
+    _audit(session, user, user, "signed_out_everywhere")
+    session.commit()
+    resp = RedirectResponse("/account?msg=Signed+out+everywhere+else", status_code=303)
+    authn.set_session_cookie(resp, authn.issue_web_token(user, mfa=passed))
+    return resp
+
+
 @router.get("/account/email-required", response_class=HTMLResponse)
 def email_required_page(request: Request, next: str = "/",
                         user: User = Depends(authn.current_user),
@@ -931,6 +949,10 @@ def users_page(request: Request, msg: str = "", err: str = "", link: str = "",
         "step_without": [u for u in users if u.is_active and u.id not in steps],
         "step_waiting": second_step.waiting(session),
         # SPEC-16 §4.1: that an account is managed, and never by whom.
+        "waits": {i for (i,) in session.query(AccountMark.user_id)
+                  .filter(scope.mark_in_doubt(session)).all()},
+        "sso_named": ({u.id for u in users if authn.named_by_a_manager(session, u)}
+                      if settings.oidc_enabled or settings.auth_proxy_header_trust else set()),
         "managed": {i for (i,) in session.query(HouseholdMember.user_id)
                     .filter(HouseholdMember.managed.is_(True)).all()},
         "household_accounts": managed_accounts.server_allows(session),
@@ -1138,8 +1160,8 @@ def users_toggle_admin(user_id: str, admin: User = Depends(authn.require_admin),
         return RedirectResponse("/users?err=Can%27t+remove+the+last+admin", status_code=303)
     if not user.is_admin and scope.looked_after(session, user)[1]:
         return RedirectResponse("/users?err=" + quote_plus(
-            f"{user.username} is a managed account that waits for its household. Release it first, "
-            "and look at whose it is."), status_code=303)
+            f"{user.username} can't sign in: only a manager's password made or opened that account. "
+            "Find out whose it is, and open it again first."), status_code=303)
     if not user.is_admin:                      # an admin is never managed (D-286)
         managed_accounts.by_admin(session, user.id, admin.id)
     user.is_admin = not user.is_admin

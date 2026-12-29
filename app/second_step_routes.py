@@ -251,6 +251,7 @@ def _setup_page(request: Request, session: Session, user: User, nxt: str, link, 
                 error: str = "",                key: dict | None = None, status: int = 200):
     return _page(request, "second_step_setup.html", {
         "u": user, "next": _safe_next(nxt), "error": error, "key": key,
+        "managed": scope.looked_after(session, user)[0],
         "link_ok": link is not None, "emailed": second_step.link_reaches(user),
         "held": link is None and second_step.held(session, user),
         "key_problem": secretbox.problem()}, status)

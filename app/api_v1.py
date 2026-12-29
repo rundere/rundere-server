@@ -1159,6 +1159,8 @@ def api_trips(support: bool = False, managed: bool = False, user=Depends(authn.c
                                                           managed=managed))
              .order_by(Trip.start_date.desc()).all())
     loaded = scope.Loaded(session, user, trips)
+    if managed:
+        scope.note_managed_list(user, trips, loaded)
     acts: dict[str, list] = {t.id: [] for t in trips}
     if trips:
         for a in session.query(TripActivity).filter(TripActivity.trip_id.in_(list(acts))).all():

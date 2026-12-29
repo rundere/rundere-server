@@ -1946,25 +1946,51 @@ class HouseholdMember(Base):
     shares_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     shares_with: Mapped[str | None] = mapped_column(String(8))
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
-    # D-299, only for a managed account: who made it, how sure that is (as `made_with`,
-    # and "refused" when somebody said it wasn't them) and when.
-    managed_by: Mapped[str | None] = mapped_column(String(36))
-    managed_with: Mapped[str | None] = mapped_column(String(8))
-    managed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # The sign-in link that waits to be used, by its hash; and the last one that was
-    # used, because whoever used it chose the password. Two sets: making a new link
-    # must not hide who used the one before.
+    # A manager turned the account off, so a manager may turn it on again. Never set
+    # for one an admin closed.
+    turned_off: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+
+
+class AccountMark(Base):
+    """What a household's managers did that let somebody into an account they made
+    (SPEC-16 §4.1, D-299). It belongs to the account, not to its place in a household: it
+    outlives release, closing, leaving and joining another, or those would wash out what
+    somebody did with only a manager's password. A row for each account a manager made,
+    for as long as the account lives.
+
+    Three times the same four: `_by`, whose name it was done in; `_under`, whoever made
+    that manager, when nobody was sure of them, so it is theirs to answer for ("" once
+    that account is gone: nobody's); `_with`, how sure it is, as
+    `HouseholdMember.made_with`, and "refused" once somebody said it wasn't them; `_at`."""
+    __tablename__ = "account_marks"
+
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    made_by: Mapped[str | None] = mapped_column(String(36))
+    made_under: Mapped[str | None] = mapped_column(String(36))
+    made_with: Mapped[str | None] = mapped_column(String(8))
+    made_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The last sign-in link that was used: whoever used it chose the password.
+    entered_by: Mapped[str | None] = mapped_column(String(36))
+    entered_under: Mapped[str | None] = mapped_column(String(36))
+    entered_with: Mapped[str | None] = mapped_column(String(8))
+    entered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    released_by: Mapped[str | None] = mapped_column(String(36))
+    released_under: Mapped[str | None] = mapped_column(String(36))
+    released_with: Mapped[str | None] = mapped_column(String(8))
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The sign-in link that waits to be used, by its hash. Apart from the last used one,
+    # or making a new one would hide who used that. `link_with` "admin": one an admin or
+    # the operator made to open an account again that somebody said wasn't theirs.
     link_hash: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
     link_by: Mapped[str | None] = mapped_column(String(36))
     link_with: Mapped[str | None] = mapped_column(String(8))
     link_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     link_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    entered_by: Mapped[str | None] = mapped_column(String(36))
-    entered_with: Mapped[str | None] = mapped_column(String(8))
-    entered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # A manager turned the account off, so a manager may turn it on again. Never set
-    # for one an admin closed.
-    turned_off: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # An address a manager typed. Not the account's until the person says so: nothing is
+    # sent to it, and no password reset.
+    typed_email: Mapped[str | None] = mapped_column(String(255))
+    # An admin said that whoever signs in by this username at the provider is its person.
+    sso_ok: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class HouseholdInvite(Base):

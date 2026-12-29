@@ -28,6 +28,9 @@
                                                       # D-287: this person manages their household,
                                                       # when nobody there can say so. --with: puts
                                                       # someone in no household into that member's
+    python -m app.cli open-account <username>         # D-299: an account that waits because only a
+                                                      # manager's password made, opened or
+                                                      # released it: a link for its person
     python -m app.cli household-manager --unclaimed   # people without a login who have nobody
     python -m app.cli household-manager <username> --person <number>
                                                       # give one of them to this account
@@ -217,6 +220,9 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
         session.commit()
         print(f"password updated for {username!r} (existing sessions signed out); they choose "
               "their own at the next sign-in")
+        from app import scope
+        if scope.account_waits(session, user.id):
+            print("nobody can sign in to it yet: see open-account")
         return 0
 
     if cmd == "set-email":
@@ -246,7 +252,7 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
             return 1
         if "--revoke" not in args:
             from app import managed_accounts          # an admin is never managed (D-286)
-            managed_accounts.by_admin(session, user.id, None, settled=True)
+            managed_accounts.by_admin(session, user.id, None)
         user.is_admin = "--revoke" not in args
         from app.models import AccountEvent
         session.add(AccountEvent(user_id=user.id, actor_id=None, detail="cli",
@@ -256,6 +262,21 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
             from app import second_step
             second_step.admin_made(session, user, None)
         print(f"{username!r} is now {'a regular user' if '--revoke' in args else 'an admin'}")
+        return 0
+
+    if cmd == "open-account":
+        # SPEC-16 §4.1: when nobody who is asked can say it is right, or somebody said no.
+        from app import managed_accounts
+        from app.config import settings
+        try:
+            code = managed_accounts.open_again(session, user.id, None)
+        except managed_accounts.Refused as why:
+            print(why)
+            return 1
+        base = (settings.public_base_url or "http://<this server>").rstrip("/")
+        print("the old password, second step, address and connections are gone. One-time link for its "
+              f"person to choose a new password, for {managed_accounts.LINK_HOURS} hours, on an "
+              f"address where passwords are used:\n  {base}/household/sign-in#{code}")
         return 0
 
     if cmd == "link-traveler":
@@ -505,7 +526,8 @@ def main(argv: list[str]) -> int:
                 who = session.get(User, r.user_id).username if r.user_id else "—(open)"
                 print(f"{r.client_name:30} {state:8} user={who:16} last_used={r.last_used_at}")
         elif cmd in ("create-user", "set-password", "set-email", "make-admin", "list-users",
-                     "mfa-clear", "mfa-link", "mfa-confirm", "link-traveler"):
+                     "mfa-clear", "mfa-link", "mfa-confirm", "link-traveler",
+                     "open-account"):
             return _user_cmd(session, cmd, args)
         elif cmd == "delete-account":
             return _delete_account_cmd(session, args)

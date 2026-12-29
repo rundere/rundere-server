@@ -133,13 +133,19 @@ _ENTRIES: tuple[Entry, ...] = (
           deletion_note="stays for the others; closed when nobody is left who can manage it "
                         "(SPEC-16 §6)"),
     Entry("household_members", ACCOUNT, EXPORT_OWN, DELETE,
-          _u("user_id", "manager_by", "invited_by", "managed_by", "link_by", "entered_by"),
+          _u("user_id", "manager_by", "invited_by"),
           export_note="the person's own role, and whether the account is managed; never who "
                       "else is in it",
           deletion_note="when they were the last manager, the longest-standing member "
                         "becomes one (SPEC-16 §6); manager_by and invited_by are cleared "
-                        "where they made someone a manager or let them in, and managed_by, "
-                        "link_by and entered_by where they made an account or a sign-in link"),
+                        "where they made someone a manager or let them in"),
+    Entry("account_marks", ACCOUNT, EXPORT_NO, DELETE,
+          _u("user_id", "made_by", "made_under", "entered_by", "entered_under", "released_by",
+             "released_under", "link_by"),
+          export_note="which managers made, opened and released the account, and a link's hash "
+                      "(D-299); the person's account log says what was done and when",
+          deletion_note="where they did it to another account, their id is cleared and the "
+                        "mark stays: it still says how sure that was"),
     Entry("household_invites", ACCOUNT, EXPORT_NO, CONDITIONAL, _u("created_by", "user_id"),
           export_note="names other accounts, and ends within 7 days",
           deletion_note="the ones they sent are cancelled and pass to another manager, "

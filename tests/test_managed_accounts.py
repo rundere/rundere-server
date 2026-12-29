@@ -18,9 +18,10 @@ from app import (access_review, account_deletion, account_purge, archive, authn,
                  household_sharing, households, managed_accounts, mcp_server, oauth, scope, second_step)
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
-from app.models import (AccountDeletion, AccountEvent, HouseholdMember, JournalEntry,  # noqa: E402
-                        PasswordResetToken, ServerSetting, TravelerIdentity, Trip, TripActivity,
-                        TripExpense, TripMember, TripTraveler, User)
+from app.models import (AccountDeletion, AccountEvent, AccountMark, HouseholdMember, JournalEntry,  # noqa: E402
+                        PasswordResetToken, PersonalApiToken, ServerSetting, TravelerIdentity, Trip,
+                        TripActivity,
+                        TripExpense, TripMember, TripTraveler, User, UserIntegration)
 from tests.test_household_second_step import home  # noqa: E402, F401  (St family, Ana manages)
 from tests.test_two_accounts import _operations  # noqa: E402
 from tests.test_second_step import (PW, _access, _all_right, _bearer, _browser, _code,  # noqa: E402
@@ -40,10 +41,16 @@ def _allow(on=True):
         s.commit()
 
 
+def _forget():
+    for limiter in (managed_accounts._tries, managed_accounts._links, managed_accounts._links_for,
+                    managed_accounts._uses, managed_accounts._addresses, managed_accounts._deletions,
+                    managed_accounts._quiet):
+        limiter._hits.clear()
+
+
 @pytest.fixture(autouse=True)
 def allowed(home):  # noqa: F811
-    managed_accounts._tries._hits.clear()
-    managed_accounts._links._hits.clear()
+    _forget()
     _allow()
     yield
     with SessionLocal() as s:
@@ -53,6 +60,7 @@ def allowed(home):  # noqa: F811
             s.query(model).filter(model.trip_id.in_(trips)).delete(synchronize_session=False)
         s.query(JournalEntry).filter(JournalEntry.owner_id.in_(ids)).delete()
         s.query(AccountDeletion).filter(AccountDeletion.user_id.in_(ids)).delete()
+        s.query(AccountMark).filter(AccountMark.user_id.in_(ids)).delete()
         s.query(AccountEvent).filter(AccountEvent.actor_id.in_(ids)).delete()
         s.query(Trip).filter(Trip.id.in_(trips)).delete(synchronize_session=False)
         s.query(ServerSetting).filter_by(key=managed_accounts.SETTING).delete()
@@ -78,9 +86,9 @@ def _uid(username="st-kid"):
         return s.query(User.id).filter_by(username=username).scalar()
 
 
-def _use(code, password=NEW_PW, email="", c=None):
+def _use(code, password=NEW_PW, email="", c=None, **data):
     return (c or _browser()).post(LINK + "/finish", data={
-        "code": code, "password": password, "repeat": password, "email": email})
+        "code": code, "password": password, "repeat": password, "email": email, **data})
 
 
 def _kid(ids, by="ana", key=None, **data):
@@ -89,7 +97,7 @@ def _kid(ids, by="ana", key=None, **data):
     code = _secret(_new(c, **data))
     kid = _browser()
     r = _use(code, email="st-kid@example.test", c=kid)
-    assert r.status_code == 303 and r.headers["location"] == "/", r.headers
+    assert r.status_code == 303 and r.headers["location"].startswith("/account?msg="), r.headers
     return _uid(data.get("username", "st-kid")), kid
 
 
@@ -99,6 +107,18 @@ def _row(uid):
         if m is not None:
             s.expunge(m)
         return m
+
+
+def _mark(uid):
+    with SessionLocal() as s:
+        m = s.get(AccountMark, uid)
+        s.expunge(m)
+        return m
+
+
+def _waits(uid):
+    with SessionLocal() as s:
+        return scope.account_waits(s, uid)
 
 
 def _account(uid):
@@ -138,14 +158,14 @@ def test_a_manager_makes_one_and_the_person_chooses_the_password(home, mail):  #
     row, account = _row(uid), _account(uid)
     assert (row.managed, row.role, row.household_id) == (True, "member", home["home"])
     assert account.password_hash is None and not account.is_admin and not account.share_with_admins
-    assert code not in str([getattr(row, c.key) for c in row.__table__.columns])     # only its hash
+    assert code not in str([getattr(_mark(uid), c.key) for c in AccountMark.__table__.columns])     # only its hash
     assert code not in ana.get(PAGE).text                       # shown once
     # Opening it uses nothing up, and says whose it is.
     for _ in range(2):
         shown = _browser().post(LINK, data={"code": f"https://x.example/household/sign-in#{code}"})
         assert "st-kid" in shown.text and "New password" in shown.text
     kid = _browser()
-    assert _use(code, c=kid).headers["location"] == "/"
+    assert _use(code, c=kid).headers["location"].startswith("/account")
     assert kid.get("/account").status_code == 200               # no email is asked for
     assert _signs_in()
     # Once.
@@ -200,7 +220,7 @@ def test_only_a_taken_username_is_told(home):  # noqa: F811
     assert "username+is+taken" in _new(ana, "ST-Ben").headers["location"]
     a = _new(ana, "st-kid1", "Kim st", email="st-ben@example.test")            # somebody's
     b = _new(ana, "st-kid2", "Kay st", email="st-new@example.test")            # nobody's
-    assert _account(_uid("st-kid1")).email is None
+    assert _account(_uid("st-kid1")).email is None and _account(_uid("st-kid2")).email is None
 
     def plain(r):
         text = re.sub(r"yhl_[\w-]+|[0-9a-f-]{36}|st-kid\d|K(im|ay) st", "", r.text)
@@ -275,7 +295,7 @@ def test_no_path_makes_an_existing_account_managed(home):  # noqa: F811
     """Only `create` writes the mark, on a row it adds. Joining, asking to be linked and
     its approval, and an archive's claim all leave it alone."""
     source = "\n".join(p.read_text() for p in (Path(households.__file__).parent).rglob("*.py"))
-    assert len(re.findall(r"^ +managed=True, managed_by=", source, re.M)) == 1
+    assert len(re.findall(r"^ +managed=True, invited_by=", source, re.M)) == 1
     assert not re.search(r"\.managed\s*=\s*True|[\"']managed[\"']\s*:\s*True", source)
     ana, out = _signed_in(home["ana"], mfa=False), _user("st-out")
     ana.post(PAGE + "/invite", data={"who": "st-out"})
@@ -503,10 +523,10 @@ def test_using_up_other_mail_does_not_hide_a_link(home, mail):  # noqa: F811
 def test_links_are_few_and_end(home):  # noqa: F811
     uid, _ = _kid(home)
     ana = _confirmed(home["ana"], "st-ana")
-    codes = [_secret(ana.post(f"{ACCOUNTS}/{uid}/link")) for _ in range(10)]
+    codes = [_secret(ana.post(f"{ACCOUNTS}/{uid}/link")) for _ in range(3)]
     assert _err(ana.post(f"{ACCOUNTS}/{uid}/link"))
     with SessionLocal() as s:
-        s.get(HouseholdMember, uid).link_expires_at = second_step._now() - timedelta(seconds=1)
+        s.get(AccountMark, uid).link_expires_at = second_step._now() - timedelta(seconds=1)
         s.commit()
     assert _use(codes[-1]).status_code == 400
 
@@ -516,7 +536,7 @@ def test_a_link_stops_with_the_manager_who_made_it(home):  # noqa: F811
     _signed_in(home["ana"], mfa=False).post(f"{PAGE}/members/{home['ben']}/manager")
     code = _secret(_confirmed(home["ben"], "st-ben").post(f"{ACCOUNTS}/{uid}/link"))
     _signed_in(home["ben"], mfa=False).post(f"{PAGE}/step-down")
-    assert _use(code).status_code == 400 and _row(uid).link_hash is None
+    assert _use(code).status_code == 400 and _mark(uid).link_hash is None
 
 
 def test_a_link_works_once_for_two_at_the_same_moment(home):  # noqa: F811
@@ -657,6 +677,8 @@ def test_a_name_a_manager_chose_does_not_catch_somebody_from_sso(home, monkeypat
     uid, kid = _kid(home)
     c, r = _sso(monkeypatch, "st-kid")
     assert r.headers["location"].startswith("/login?error") and c.get("/account").status_code == 303
+    page = c.get(r.headers["location"]).text
+    assert "already used here" in page and "household" not in page and "st-ana" not in page
     assert _account(uid).external_subject is None
     assert "/oidc/login?next=/account" in kid.get("/account").text
     _round_trip(kid, "/oidc/login?next=/account")
@@ -664,12 +686,24 @@ def test_a_name_a_manager_chose_does_not_catch_somebody_from_sso(home, monkeypat
     assert _err(_confirmed(home["ana"], "st-ana").post(f"{ACCOUNTS}/{uid}/link"))
 
 
-def test_nor_does_a_released_one_keep_its_maker_in(home, monkeypatch):  # noqa: F811
-    uid, kid = _kid(home)
-    _confirmed(home["ana"], "st-ana").post(f"{ACCOUNTS}/{uid}/release")
-    assert kid.get("/account").status_code == 200
-    c, _ = _sso(monkeypatch, "st-kid")
-    assert c.get("/account").status_code == 200 and kid.get("/account").status_code == 303
+@pytest.mark.parametrize("released", [False, True])
+def test_danas_first_sso_sign_in(home, monkeypatch, released):  # noqa: F811
+    """A manager makes st-dana before Dana ever signs in at the provider, and may release it.
+    Dana gets in only once an admin says it is hers, and whoever was in is out."""
+    uid, squatter = _kid(home, username="st-dana")
+    if released:
+        _confirmed(home["ana"], "st-ana").post(f"{ACCOUNTS}/{uid}/release")
+        squatter.post("/login", data={"username": "st-dana", "password": NEW_PW})
+    dana, r = _sso(monkeypatch, "st-dana")
+    assert "already+used" in r.headers["location"].replace("%20", "+")
+    assert _account(uid).external_subject is None and dana.get("/account").status_code == 303
+    bid = _user("st-boss", admin=True)
+    key, _ = _enrol(bid)
+    boss = _confirmed(bid, "st-boss", key)
+    assert "msg=" in boss.post(f"/users/{uid}/allow-sso").headers["location"]
+    dana, _ = _sso(monkeypatch, "st-dana")
+    assert dana.get("/account").status_code == 200 and squatter.get("/account").status_code == 303
+    assert not _signs_in("st-dana")
 
 
 # ------------------------------------------------------------------ looking after one
@@ -753,7 +787,8 @@ def test_release_is_for_good(home):  # noqa: F811
     ana.post(f"{ACCOUNTS}/{uid}/off")
     assert not _err(ana.post(f"{ACCOUNTS}/{uid}/release"))
     row = _row(uid)
-    assert (row.managed, row.role, row.link_hash, row.managed_by) == (False, "member", None, None)
+    assert (row.managed, row.role, _mark(uid).link_hash) == (False, "member", None)
+    assert _mark(uid).released_by == home["ana"] and kid.get("/account").status_code == 303
     assert _signs_in() and _use(waiting).status_code == 400
     for what in ("link", "off", "release"):
         assert ana.post(f"{ACCOUNTS}/{uid}/{what}").status_code == 404
@@ -849,9 +884,9 @@ def test_an_account_only_a_password_made_does_not_survive_the_step(home):  # noq
     ana = _confirmed(home["ana"], "st-ana", key)
     assert _err(ana.post(f"{ACCOUNTS}/{uid}/release"))
     page, _ = _access(ana)
-    assert "an account made in your household" in page
+    assert "an account was made" in page
     assert not _err(ana.post(PAGE + "/close"))
-    assert not _account(uid).is_active and not _signs_in()
+    assert _row(uid) is None and _waits(uid) and not _signs_in()
 
 
 @pytest.mark.parametrize("answer", ["ours", "not ours"])
@@ -863,11 +898,11 @@ def test_ana_says_whether_it_is_theirs(home, answer):  # noqa: F811
     ana = _signed_in(home["ana"], mfa=True)
     if answer == "ours":
         assert _all_right(ana).status_code == 303
-        assert _signs_in() and _row(uid).managed_with == "step"
+        assert _signs_in() and _mark(uid).made_with == "step"
         return
     assert "Removed" in ana.post("/account/access", data={"remove": f"account:{uid}"}).text
-    assert not _signs_in() and _row(uid).managed_with == "refused"
-    assert "an account made in your household" not in _access(ana)[0]
+    assert not _signs_in() and _mark(uid).made_with == "refused"
+    assert "an account was made" not in _access(ana)[0]
     ana = _confirmed(home["ana"], "st-ana", key)
     assert _err(ana.post(f"{ACCOUNTS}/{uid}/link"))
     assert not _err(ana.post(f"{ACCOUNTS}/{uid}/delete", data={"confirm_username": "st-kid"}))
@@ -877,8 +912,7 @@ def test_a_link_only_a_password_made_does_not_survive_either(home):  # noqa: F81
     """Kit's account is right, but a thief with Ana's password makes a link and takes it."""
     uid, _ = _kid(home)
     with SessionLocal() as s:
-        s.get(HouseholdMember, uid).managed_with = "step"
-        s.get(HouseholdMember, uid).entered_with = "step"
+        s.get(AccountMark, uid).made_with = s.get(AccountMark, uid).entered_with = "step"
         s.commit()
     thief = _confirmed(home["ana"], "st-ana")
     taken = _browser()
@@ -903,7 +937,7 @@ def test_what_a_planted_manager_did_goes_with_them(home):  # noqa: F811
     eve = _confirmed(home["eve"], "st-eve", key)
     _secret(_new(eve, "st-plant", "Plant st"))
     planted = _uid("st-plant")
-    assert _row(planted).managed_with is None and eve.get(f"/trips/{own}").status_code == 200
+    assert (_mark(planted).made_with, _mark(planted).made_under) == (None, home["ana"]) and eve.get(f"/trips/{own}").status_code == 200
     _enrol(home["ana"])
     assert eve.get(f"/trips/{own}").status_code == 404
     assert _new(eve, "st-plant2", "P").status_code == 403
@@ -914,7 +948,7 @@ def test_what_a_planted_manager_did_goes_with_them(home):  # noqa: F811
     ana.post("/account/access", data={"remove": f"manager:{home['eve']}"})
     with SessionLocal() as s:
         assert scope.looked_after(s, s.get(User, planted))[1]
-        assert _row(planted).managed_by == home["ana"]
+        assert _mark(planted).made_by == home["eve"]
 
 
 def test_it_waits_with_the_requirement_and_ends_with_it(home):  # noqa: F811
@@ -932,8 +966,8 @@ def test_it_waits_with_the_requirement_and_ends_with_it(home):  # noqa: F811
 def test_older_ones_do_not_wait(home):  # noqa: F811
     uid, _ = _kid(home)
     with SessionLocal() as s:
-        m = s.get(HouseholdMember, uid)
-        m.managed_at = m.entered_at = second_step._now() - timedelta(days=31)
+        m = s.get(AccountMark, uid)
+        m.made_at = m.entered_at = second_step._now() - timedelta(days=31)
         s.commit()
     _enrol(home["ana"])
     assert _signs_in()
@@ -942,7 +976,7 @@ def test_older_ones_do_not_wait(home):  # noqa: F811
 def test_one_made_with_the_step_waits_for_nobody(home):  # noqa: F811
     key, _ = _enrol(home["ana"])
     _kid(home, key=key)
-    assert _signs_in() and _row(_uid()).managed_with == "step"
+    assert _signs_in() and _mark(_uid()).made_with == "step"
 
 
 def test_once_there_is_a_step_a_password_makes_nothing(home):  # noqa: F811
@@ -970,12 +1004,337 @@ def test_a_deletion_only_a_password_asked_for_does_not_go_on(home, how):  # noqa
                                     mailbox=False) == 0 and _uid() == uid
 
 
-def test_the_operator_naming_a_manager_settles_the_accounts(home):  # noqa: F811
+def test_the_operator_naming_a_manager_says_nothing_about_accounts(home):  # noqa: F811
     uid, _ = _kid(home)
     _enrol(home["ana"])
     with SessionLocal() as s:
         assert households.by_operator(s, s.get(User, home["ana"])) == ""
-    assert _signs_in()
+    assert _waits(uid) and not _signs_in()
+
+
+# ------------------------------------------------------------------ the marks are the account's
+def _grown(ids):
+    """Kit's own account, made and first opened long ago."""
+    uid, kid = _kid(ids)
+    with SessionLocal() as s:
+        m = s.get(AccountMark, uid)
+        m.made_at = m.entered_at = second_step._now() - timedelta(days=90)
+        s.commit()
+    return uid, kid
+
+
+def _out(ids, how, uid, c):
+    """The ways an account stops being managed, or a manager stops being there."""
+    if how == "release":
+        assert not _err(c.post(f"{ACCOUNTS}/{uid}/release"))
+    elif how == "close":
+        assert not _err(c.post(PAGE + "/close"))
+    elif how == "admin releases":
+        boss = _confirmed(_user("st-boss", admin=True), "st-boss")
+        assert "msg=" in boss.post(f"/users/{uid}/release").headers["location"]
+    elif how == "admin off and on":
+        boss = _signed_in(_user("st-boss", admin=True), mfa=False)
+        boss.post(f"/users/{uid}/active")
+        boss.post(f"/users/{uid}/active")
+    elif how == "manager left":
+        c.post(f"{PAGE}/members/{ids['ben']}/manager")
+        assert not _err(c.post(PAGE + "/leave"))
+    elif how == "released and joined another":
+        _out(ids, "release", uid, c)
+        with SessionLocal() as s:
+            s.delete(s.get(HouseholdMember, uid))
+            s.commit()
+            other = _user("st-other")
+            households.create(s, s.get(User, other), "St others")
+            s.add(HouseholdMember(user_id=uid, role="member", joined_with="step",
+                                  household_id=s.get(HouseholdMember, other).household_id))
+            s.commit()
+    elif how == "unlinked":
+        with SessionLocal() as s:
+            authn.link_traveller(s, s.get(User, uid), None)
+            s.commit()
+    elif how == "own new password":
+        k = _browser()
+        k.post("/login", data={"username": "st-kid", "password": "thief's pw"})
+        k.post("/account/password", data={"current_password": "thief's pw", "password": "thief's 2",
+                                          "confirm": "thief's 2"})
+
+
+WAYS = ["release", "close", "admin releases", "admin off and on", "manager left",
+        "released and joined another", "unlinked", "own new password"]
+
+
+@pytest.mark.parametrize("how", WAYS)
+@pytest.mark.parametrize("stands", ["own step", "required"])
+def test_a_thiefs_link_is_not_washed_out(home, how, stands):  # noqa: F811
+    """With Ana's password: a link, a password chosen with it, and then the way out."""
+    uid, _ = _grown(home)
+    thief = _confirmed(home["ana"], "st-ana")
+    taken = _browser()
+    _use(_secret(thief.post(f"{ACCOUNTS}/{uid}/link")), "thief's pw", c=taken)
+    _out(home, how, uid, thief)
+    if stands == "own step":
+        _enrol(home["ana"])
+    else:
+        _require()
+    with SessionLocal() as s:
+        u = s.get(User, uid)
+        web = authn.issue_web_token(u, mfa=True)
+        access = _bearer(authn.issue_access_token(u, mfa=True))
+        pat = _bearer(oauth.create_pat(s, u, "st-t", mfa=True)[1])
+    c = _browser()
+    c.cookies.set(settings.auth_cookie_name, web)
+    assert c.get("/account").status_code == 303
+    for h in (access, pat):
+        assert _browser().get("/api/v1/auth/me", headers=h).status_code == 401
+    for pw in ("thief's pw", "thief's 2"):
+        assert not _signs_in(pw=pw)
+    if stands == "own step":                       # Ana is asked, wherever she and it are now
+        assert "with a sign-in link" in _access(_signed_in(home["ana"], mfa=True))[0]
+
+
+@pytest.mark.parametrize("how", ["release", "close"])
+def test_an_account_a_thief_made_and_let_go_waits_too(home, how):  # noqa: F811
+    thief = _confirmed(home["ana"], "st-ana")
+    _use(_secret(_new(thief)), "thief's pw")
+    uid = _uid()
+    _out(home, how, uid, thief)
+    assert _signs_in(pw="thief's pw")
+    _enrol(home["ana"])
+    r = _browser().post("/login", data={"username": "st-kid", "password": "thief's pw"})
+    assert r.status_code == 403 and "Ask them" in r.text
+
+
+def test_a_planted_managers_doing_stays_after_they_are_gone(home):  # noqa: F811
+    uid, _ = _grown(home)
+    ana = _signed_in(home["ana"], mfa=False)
+    ana.post(f"{PAGE}/members/{home['eve']}/manager")
+    key, _ = _enrol(home["eve"])
+    eve = _confirmed(home["eve"], "st-eve", key)
+    _use(_secret(eve.post(f"{ACCOUNTS}/{uid}/link")), "thief's pw")
+    assert not _err(eve.post(f"{ACCOUNTS}/{uid}/release"))
+    assert not _err(eve.post(PAGE + "/leave"))
+    _enrol(home["ana"])
+    assert not _signs_in(pw="thief's pw")
+    # Eve's own word counts for nothing.
+    eve = _signed_in(home["eve"], mfa=True)
+    assert "sign-in link" not in _access(eve)[0]
+    with SessionLocal() as s, pytest.raises(households.NotFound):
+        managed_accounts.stand_by(s, s.get(User, home["eve"]), uid)
+    assert _all_right(_signed_in(home["ana"], mfa=True)).status_code == 303 and not _waits(uid)
+
+
+def test_not_me_gives_no_power_over_a_released_account(home, monkeypatch, mail):  # noqa: F811
+    """Kit grew up and was released. Ana can close the account by saying it wasn't her, and
+    can do nothing else with it: only an admin or the operator opens it."""
+    uid, _ = _grown(home)
+    trip = _trip(uid)
+    ana = _confirmed(home["ana"], "st-ana")
+    ana.post(f"{ACCOUNTS}/{uid}/release")
+    with SessionLocal() as s:
+        oauth.create_pat(s, s.get(User, uid), "st-t", mfa=False)
+        s.add(UserIntegration(user_id=uid, kind="airtrail", base_url="https://x.example.test"))
+        s.commit()
+    key, _ = _enrol(home["ana"])
+    ana = _confirmed(home["ana"], "st-ana", key)
+    assert "only an admin can open it again" in _access(ana)[0]
+    assert "Removed" in ana.post("/account/access", data={"remove": f"account:{uid}"}).text
+    assert _mark(uid).released_with == "refused" and not _signs_in()
+    with SessionLocal() as s:
+        assert s.query(UserIntegration).filter_by(user_id=uid).count() == 0
+        assert s.query(PersonalApiToken).filter_by(user_id=uid, revoked_at=None).count() == 0
+        assert not scope.can_view_trip(s, s.get(User, home["ana"]), s.get(Trip, trip))
+    for what in ("link", "on", "off", "keep", "clear-step"):
+        assert ana.post(f"{ACCOUNTS}/{uid}/{what}").status_code == 404
+    assert "st-kid" not in "".join(r["title"] for r in _items(home["ana"]) if r["kind"] == "account")
+    # Resetting by mail changes the password and opens nothing.
+    with SessionLocal() as s:
+        reset = authn.create_reset_token(s, s.get(User, uid))
+    _browser().post(f"/reset/{reset}", data={"password": "q", "confirm": "q"})
+    assert not _signs_in(pw="q")
+    _opens_again(uid)
+
+
+def _items(uid):
+    with SessionLocal() as s:
+        return access_review.items(s, s.get(User, uid))
+
+
+def _opens_again(uid):
+    bid = _user("st-boss", admin=True)
+    weak = _confirmed(bid, "st-boss")
+    assert _err(weak.post(f"/users/{uid}/open-again"))                 # needs a proven step
+    key, _ = _enrol(bid)
+    boss = _confirmed(bid, "st-boss", key)
+    assert "Open again" in boss.get("/users").text
+    code = _secret(boss.post(f"/users/{uid}/open-again"))
+    assert _account(uid).email is None and _account(uid).password_hash is None and _waits(uid)
+    kid = _browser()
+    assert _use(code, "kit's own", email="st-kit@example.test", c=kid).status_code == 303
+    assert kid.get("/account").status_code == 200 and _signs_in(pw="kit's own")
+    assert "account_opened_again" in _log(uid)
+    assert _err(boss.post(f"/users/{uid}/open-again"))
+
+
+def test_the_operator_opens_one_too(home, capsys):  # noqa: F811
+    uid, _ = _kid(home)
+    assert cli.main(["open-account", "st-kid"]) == 1
+    _enrol(home["ana"])
+    capsys.readouterr()
+    assert cli.main(["open-account", "st-kid"]) == 0
+    code = re.search(r"#(yhl_[\w-]+)", capsys.readouterr().out).group(1)
+    assert not _row(uid).managed and _use(code, "kit's own").status_code == 303
+    assert _signs_in(pw="kit's own")
+
+
+def test_whoever_was_asked_is_gone(home):  # noqa: F811
+    """Ana's account is deleted. The mark stays, and nobody else is asked."""
+    uid, _ = _kid(home)
+    _enrol(home["ana"])
+    _signed_in(home["ana"], mfa=True).post(PAGE + "/close")
+    with SessionLocal() as s:
+        account_purge.purge(s, home["ana"])
+        s.commit()
+    assert _waits(uid) and _mark(uid).made_by is None
+    assert not any(r["kind"] == "account" for who in ("ben", "eve") for r in _items(home[who]))
+    _opens_again(uid)
+
+
+def test_saying_no_to_a_link_leaves_the_child_to_a_sure_manager(home):  # noqa: F811
+    uid, _ = _grown(home)
+    thief = _confirmed(home["ana"], "st-ana")
+    _use(_secret(thief.post(f"{ACCOUNTS}/{uid}/link")), "thief's pw")
+    key, _ = _enrol(home["ana"])
+    ana = _confirmed(home["ana"], "st-ana", key)
+    ana.post("/account/access", data={"remove": f"account:{uid}"})
+    assert _mark(uid).entered_with == "refused"
+    assert _use(_secret(ana.post(f"{ACCOUNTS}/{uid}/link")), "kit's own").status_code == 303
+    assert _signs_in(pw="kit's own")
+
+
+def test_releasing_asks_the_account_to_sign_in_again(home):  # noqa: F811
+    uid, kid = _kid(home)
+    with SessionLocal() as s:
+        pat = _bearer(oauth.create_pat(s, s.get(User, uid), "st-t", mfa=False)[1])
+    _confirmed(home["ana"], "st-ana").post(f"{ACCOUNTS}/{uid}/release")
+    assert kid.get("/account").status_code == 303
+    assert _browser().get("/api/v1/auth/me", headers=pat).status_code == 401 and _signs_in()
+
+
+# ------------------------------------------------------------------ addresses and mails
+def test_sixty_tries_at_an_address_tell_nothing(home):  # noqa: F811
+    """A manager with a link learns of no address whether somebody here has it."""
+    code = _secret(_new(_confirmed(home["ana"], "st-ana")))
+    said = set()
+    for n in range(60):
+        r = _use(code, "", email=("st-ben" if n % 2 else "st-nobody") + "@example.test")
+        said.add((r.status_code, "already" in r.text or "used by" in r.text))
+    assert said == {(400, False)}
+    managed_accounts._uses._hits.clear()
+    a = _use(code, email="st-ben@example.test")
+    uid = _uid()
+    assert _account(uid).email is None
+    b = _use(_secret(_confirmed(home["ana"], "st-ana").post(f"{ACCOUNTS}/{uid}/link")),
+             email="st-nobody@example.test")
+    assert (a.status_code, a.headers["location"]) == (b.status_code, b.headers["location"])
+
+
+def test_one_address_is_tried_few_times(home, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(managed_accounts, "MAX_ACCOUNTS", 20)
+    ana = _confirmed(home["ana"], "st-ana")
+    got = []
+    for n in range(4):
+        _use(_secret(_new(ana, f"st-kid{n}", f"Kid {n}")), email="st-ben@example.test")
+        got.append(_account(_uid(f"st-kid{n}")).email)
+    with SessionLocal() as s:
+        s.get(User, home["ben"]).email = "st-moved@example.test"
+        s.commit()
+    _use(_secret(_new(ana, "st-kid9", "Kid 9")), email="st-ben@example.test")
+    assert got == [None] * 4 and _account(_uid("st-kid9")).email is None
+
+
+def test_what_a_manager_typed_gets_nothing_until_the_person_takes_it(home, mail):  # noqa: F811
+    ana = _confirmed(home["ana"], "st-ana")
+    code = _secret(_new(ana, email="st-typed@example.test"))
+    uid = _uid()
+    _browser().post("/forgot", data={"identifier": "st-kid"})
+    _browser().post("/forgot", data={"identifier": "st-typed@example.test"})
+    ana.post(f"{ACCOUNTS}/{uid}/off")
+    ana.post(f"{ACCOUNTS}/{uid}/on")
+    code = _secret(ana.post(f"{ACCOUNTS}/{uid}/link"))
+    page = _browser().post(LINK, data={"code": code}).text
+    assert "st-typed@" not in page and "s…@e….test" in page
+    assert "st-typed@example.test" not in {to for to, *_ in mail}
+    _use(code, typed="1")
+    assert _account(uid).email == "st-typed@example.test" and _mark(uid).typed_email is None
+
+
+def test_an_address_of_the_persons_is_not_shown_and_can_stay(home):  # noqa: F811
+    uid, _ = _kid(home)
+    with SessionLocal() as s:
+        s.get(User, uid).email_unproven_at = None
+        s.commit()
+    code = _secret(_confirmed(home["ana"], "st-ana").post(f"{ACCOUNTS}/{uid}/link"))
+    page = _browser().post(LINK, data={"code": code}).text
+    assert "Keep the address on the account" in page and "example.test" not in page
+    _use(code, "second pw", keep="1")
+    assert _account(uid).email == "st-kid@example.test"
+
+
+def test_thirty_deletes_and_cancels_are_few_mails(home, mail, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(account_deletion, "send_email", lambda *a: mail.append(a))
+    uid, _ = _kid(home)
+    ana = _confirmed(home["ana"], "st-ana")
+    mail.clear()
+    for _ in range(30):
+        ana.post(f"{ACCOUNTS}/{uid}/delete", data={"confirm_username": "st-kid"})
+        ana.post(f"{ACCOUNTS}/{uid}/keep")
+        ana.post(f"{ACCOUNTS}/{uid}/off")
+        ana.post(f"{ACCOUNTS}/{uid}/on")
+        ana.post(f"{ACCOUNTS}/{uid}/sign-out")
+    kids = [subject for to, subject, _ in mail if to == "st-kid@example.test"]
+    assert sum("will be deleted" in s for s in kids) == 2 and len(kids) <= 9
+    assert _account(uid).deletion_due_at is None and _account(uid).is_active
+
+
+# ------------------------------------------------------------------ the small things
+def test_a_child_turned_off_is_told_after_the_right_password(home):  # noqa: F811
+    uid, _ = _kid(home)
+    _signed_in(home["ana"], mfa=False).post(f"{ACCOUNTS}/{uid}/off")
+
+    def says(pw):
+        return _browser().post("/login", data={"username": "st-kid", "password": pw}).text
+    assert "turned this account off" in says(NEW_PW) and "turned this account off" not in says("x")
+    api = _browser().post("/api/v1/auth/login", json={"username": "st-kid", "password": NEW_PW})
+    assert api.status_code == 403 and "manager" in api.json()["detail"]
+    _signed_in(_user("st-boss", admin=True), mfa=False).post(f"/users/{uid}/active")
+    _signed_in(_uid("st-boss"), mfa=False).post(f"/users/{uid}/active")       # now an admin's doing
+    assert "turned this account off" not in says(NEW_PW)
+
+
+def test_a_child_without_an_address_is_sent_to_a_manager_for_a_step(home):  # noqa: F811
+    key, _ = _enrol(home["ana"])
+    uid, _ = _kid(home, key=key)
+    with SessionLocal() as s:
+        s.get(User, uid).email = None
+        s.commit()
+    _require()
+    kid = _browser()
+    r = kid.post("/login", data={"username": "st-kid", "password": NEW_PW})
+    assert "Ask a manager of your household" in kid.get(r.headers["location"]).text
+
+
+def test_leaving_is_not_offered_to_a_managed_member(home):  # noqa: F811
+    _, kid = _kid(home)
+    page = kid.get(PAGE).text
+    assert "/settings/household/leave" not in page and "can't leave by yourself" in page
+    assert "/settings/household/leave" in _signed_in(home["ben"], mfa=False).get(PAGE).text
+
+
+def test_signing_out_everywhere_keeps_this_browser(home):  # noqa: F811
+    here, there = (_signed_in(home["ben"], mfa=False) for _ in range(2))
+    assert "msg=" in here.post("/account/sign-out-everywhere").headers["location"]
+    assert here.get("/account").status_code == 200 and there.get("/account").status_code == 303
 
 
 # ------------------------------------------------------------------ sharing new trips (D-300)

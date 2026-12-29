@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Open an account again{% endblock %}
+{% block content %}
+<div class="app">
+  <div class="ops"><div class="ops-row"><span class="pagetitle">Open {{ u.username }} again</span></div></div>
+  <div style="padding:16px;max-width:640px">
+    <div class="saved-note" role="status">Copy this link now. It won't be shown again. It works once, for {{ hours }} hours.<br>
+      <code style="user-select:all;overflow-wrap:anywhere;word-break:break-all">{{ link }}</code></div>
+    <p>Check who {{ u.username }} is, and give it to that person yourself: whoever opens it chooses the
+      password and signs in. Don't open it for them. Their account log says that you made it.</p>
+    <p class="why">The old password, second step, email address, single sign-on, tokens and connections are gone,
+      because somebody else may have set them. What is in the account is as it was.</p>
+    <p><a href="/users">Back to Users</a></p>
+  </div>
+</div>
+{% endblock %}

@@ -155,7 +155,17 @@
       <p class="why"><b>Who looked at your trips</b> (last 30 days):
         {% for v in manager_views %}{{ v.admin }} on {{ v.at.strftime("%Y-%m-%d") }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
     {% endif %}
-    <p class="why">Released, it is an ordinary account that only you look after. A manager can do that.</p>
+    <p class="why">Released, it is an ordinary account that only you look after. A manager can do that. Until
+      then you can't leave the household by yourself.</p>
+    {% endif %}
+
+    {% if step_available %}
+    <h3 style="margin-top:28px" id="sessions">Where you're signed in</h3>
+    <form method="post" action="/account/sign-out-everywhere"
+          data-confirm="Sign out everywhere else? The apps, connected apps and API tokens stop working too. Sign in again where you want to go on.">
+      <button class="act" type="submit">Sign out everywhere else</button></form>
+    <p class="why">Ends every other browser, the apps, connected apps and API tokens. If somebody may know your
+      password, change it as well.</p>
     {% endif %}
 
     {% if can_link_sso %}

@@ -202,7 +202,8 @@ class Person:
         # An account the household looks after (SPEC-16 §4.1).
         kid = add(m.User, username=f"{name}-kid", auth_source="local")
         add(m.HouseholdMember, user_id=kid.id, household_id=family.id, role="member",
-            managed=True, managed_by=uid, managed_at=NOW)
+            managed=True)
+        add(m.AccountMark, user_id=kid.id, made_by=uid, made_at=NOW)
         invited = add(m.HouseholdInvite, household_id=family.id, created_by=uid,
                       typed=f"{k}-cousin", expires_at=NOW + timedelta(days=5))
         # Someone without a login whom they look after there.

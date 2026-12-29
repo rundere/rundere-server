@@ -72,6 +72,7 @@ def _page(request: Request, session: Session, user: User, **extra) -> HTMLRespon
         "can_bring": households.can_bring(session, user) if manager else [],
         "link_requests": households.link_requests(session, user) if manager else [],
         # Those a password brought in are closed to the others (SPEC-17 §3.2).
+        "i_am_managed": me is not None and me.managed,
         "accounts": managed_accounts.listed(session, user),
         "cant_create": managed_accounts.cannot_create(session, user, request) if manager else "",
         "links_closed": managed_accounts.closed_here(request), "confirmed": confirm.is_fresh(request, user),

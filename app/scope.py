@@ -182,6 +182,12 @@ def managed_owner_name(session, user, trip, loaded=None) -> str | None:
     return session.query(User.username).filter(User.id == trip.owner_id).scalar()
 
 
+def note_managed_list(user, trips, loaded) -> None:
+    """A list that was asked to hold managed accounts' trips shows as much as opening one."""
+    for owner_id in sorted({t.owner_id for t in trips if t.owner_id in loaded.managed}):
+        _note_view(user, owner_id, "household_viewed")
+
+
 def _note_trip_view(session, user, trip) -> None:
     if _trip_by_support(session, user, trip):
         note_support_view(user, trip.owner_id)
@@ -533,36 +539,38 @@ def _doubted(session, how, at):
         how.is_(None), at.isnot(None), at >= start))
 
 
-def making_in_doubt(session):
-    """Managed accounts that only a manager's password made, for query(HouseholdMember)."""
-    from app.models import HouseholdMember as M
-    return and_(M.managed.is_(True), _doubted(session, M.managed_with, M.managed_at))
+MARKS = ("made", "entered", "released")          # of `AccountMark`, in the order they happen
 
 
-def managed_in_doubt(session):
-    """Managed accounts that nobody can sign in to until a sure manager has said they
-    are right, for query(HouseholdMember): the account, or the sign-in link its password
-    was chosen with, was made with only a manager's password (SPEC-17 §3.2)."""
-    from app.models import HouseholdMember as M
-    return or_(making_in_doubt(session), and_(
-        M.managed.is_(True), _doubted(session, M.entered_with, M.entered_at)))
+def mark_in_doubt(session, *whats):
+    """Accounts that a manager's password alone made, opened with a sign-in link, or
+    released, for query(AccountMark). Managed or not by now: the mark is the account's."""
+    from app.models import AccountMark as M
+    return or_(*(_doubted(session, getattr(M, f"{w}_with"), getattr(M, f"{w}_at"))
+                 for w in whats or MARKS))
 
 
 def link_in_doubt(session):
-    """A waiting sign-in link that only a password made, for query(HouseholdMember)."""
-    from app.models import HouseholdMember as M
+    """A waiting sign-in link that only a password made, for query(AccountMark)."""
+    from app.models import AccountMark as M
     return _doubted(session, M.link_with, M.link_at)
+
+
+def account_waits(session, user_id) -> bool:
+    """Can nobody sign in to this account until somebody has said it is right (SPEC-17
+    §3.2)?"""
+    from app.models import AccountMark
+    mine = session.query(AccountMark.user_id).filter(AccountMark.user_id == user_id)
+    return mine.first() is not None and mine.filter(mark_in_doubt(session)).first() is not None
 
 
 def looked_after(session, user) -> tuple[bool, bool]:
     """(is this a managed account, does it wait): asked for every credential
     (`second_step.passes`)."""
     from app.models import HouseholdMember
-    mine = session.query(HouseholdMember.user_id).filter(
-        HouseholdMember.user_id == user.id, HouseholdMember.managed.is_(True))
-    if mine.first() is None:
-        return False, False
-    return True, mine.filter(managed_in_doubt(session)).first() is not None
+    return (session.query(HouseholdMember.user_id).filter(
+        HouseholdMember.user_id == user.id, HouseholdMember.managed.is_(True)).first() is not None,
+        account_waits(session, user.id))
 
 
 def _viewable_owners():

@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from app import authn, household_sharing, scope, trip_sharing
 from app.auth import RateLimiter
-from app.models import (AccountEvent, DiscoveryProfile, HomeProfile, Household,
+from app.models import (AccountEvent, AccountMark, DiscoveryProfile, HomeProfile, Household,
                         HouseholdInvite, HouseholdMember, PackingProfile, RosterWait,
                         TravelerIdentity, Trip, TripTraveler, User)
 
@@ -240,8 +240,7 @@ def refuse_manager(session: Session, user, user_id: str) -> None:
     (`by_operator`)."""
     from app import managed_accounts
     member = _answering(session, user, user_id)
-    managed_accounts.hold_back(session, HouseholdMember.managed_at >= member.manager_at,
-                               HouseholdMember.entered_at >= member.manager_at, {user_id})
+    managed_accounts.hold_back(session, member.manager_at, {user_id})
     _no_manager(session, member)
     _log(session, user_id, user.id, "household_manager_off")
     session.commit()
@@ -282,10 +281,11 @@ def _hand_up(session: Session, member: HouseholdMember) -> None:
             HouseholdMember.manager_by == member.user_id,
             HouseholdMember.user_id != member.user_id).update(
             {"manager_by": member.manager_by}, synchronize_session="fetch")
-        for column in ("invited_by", "managed_by", "entered_by"):
-            session.query(HouseholdMember).filter(
-                getattr(HouseholdMember, column) == member.user_id).update(
-                {column: member.manager_by}, synchronize_session="fetch")
+        session.query(HouseholdMember).filter(
+            HouseholdMember.invited_by == member.user_id).update(
+            {"invited_by": member.manager_by}, synchronize_session="fetch")
+        from app import managed_accounts
+        managed_accounts.hand_up(session, member.user_id, member.manager_by)
 
 
 def _no_manager(session: Session, member: HouseholdMember) -> None:
@@ -413,8 +413,7 @@ def step_proven(session: Session, user) -> None:
         held |= homes
     session.query(HouseholdMember).filter(HouseholdMember.user_id.in_(made)).update(
         {"made_with": PAUSED}, synchronize_session="fetch")
-    managed_accounts.hold_back(session, HouseholdMember.managed_at >= start,
-                               HouseholdMember.entered_at >= start, made | {user.id})
+    managed_accounts.hold_back(session, start, made | {user.id})
     session.query(HouseholdMember).filter(
         HouseholdMember.invited_by.in_(made | {user.id}), HouseholdMember.joined_with.is_(None),
         HouseholdMember.joined_at >= start).update(
@@ -686,10 +685,12 @@ def leave(session: Session, user, copies=()) -> None:
     home_id, picked = me.household_id, _picked(session, user, me, copies)
     ids = [t.id for t in people(session, home_id)]
     before = {t.id for t in with_nobody(session, ids)}
+    from app import managed_accounts
+    how = managed_accounts.closing(session, user)
     _end(session, me)
     _pass_on(session, home_id, user.id)
     if _nobody_left(session, home_id):    # the last one who could, who waited
-        _close(session, home_id)
+        _close(session, home_id, how=how)
     _nobody_alone(session, ids, before)
     for person in picked:                 # after: the originals' names are free now
         _copy(session, person, user.id)
@@ -708,7 +709,7 @@ def close(session: Session, user, copies=()) -> None:
     for m in _all(session, me.household_id):
         _log(session, m.user_id, user.id, "household_closed")
     ids = [t.id for t in people(session, me.household_id)]
-    _close(session, me.household_id, by=user.id)
+    _close(session, me.household_id, by=user.id, how=managed_accounts.closing(session, user))
     _nobody_alone(session, ids, set())
     for person in picked:
         if person.owner_id != user.id:    # they get that one itself
@@ -729,24 +730,27 @@ def _all(session: Session, household_id: str) -> list[HouseholdMember]:
             .order_by(HouseholdMember.joined_at, HouseholdMember.user_id).all())
 
 
-def _close(session: Session, household_id: str, by: str | None = None) -> None:
+def _close(session: Session, household_id: str, by: str | None = None,
+           how: dict | None = None) -> None:
+    """`how`: whose doing it is, for the accounts it releases (`managed_accounts.closing`)."""
     for person in session.query(TravelerIdentity).filter(
             TravelerIdentity.household_id == household_id).order_by(TravelerIdentity.id).all():
         _hand_back(session, person, by)
     session.flush()
     for m in _all(session, household_id):
-        _end(session, m, by)
+        _end(session, m, by, how)
     # Kept until they expire, so a "no" also outlasts starting another household.
     _cancel(session, HouseholdInvite.household_id == household_id)
     session.query(Household).filter(Household.id == household_id).delete(
         synchronize_session=False)
 
 
-def _end(session: Session, member: HouseholdMember, by: str | None = None) -> None:
-    """The one way a membership ends, whoever ends it. `by`: who closed the household."""
+def _end(session: Session, member: HouseholdMember, by: str | None = None,
+         how: dict | None = None) -> None:
+    """The one way a membership ends, whoever ends it. `by`, `how`: who closed the household."""
     if member.managed:                    # closing it releases them all (§4.1)
         from app import managed_accounts
-        managed_accounts.let_go(session, member, by)
+        managed_accounts.let_go(session, member, by or (how or {}).get("by"), how)
     _hand_up(session, member)
     _cancel_sent(session, member)
     household_sharing.end(session, member.user_id)
@@ -1173,7 +1177,8 @@ def _cancel(session: Session, *where) -> int:
 def _cancel_sent(session: Session, member: HouseholdMember) -> None:
     """What a manager sent ends when they stop being one, sign-in links included."""
     from app import managed_accounts
-    managed_accounts.drop_links(session, HouseholdMember.link_by == member.user_id)
+    managed_accounts.drop_links(session, AccountMark.link_by == member.user_id,
+                                AccountMark.link_with.is_distinct_from(managed_accounts.ADMIN))
     _cancel(session, HouseholdInvite.household_id == member.household_id,
             HouseholdInvite.created_by == member.user_id)
 
@@ -1490,10 +1495,10 @@ def account_deleted(session: Session, user_id: str) -> dict[str, int]:
     session.query(HouseholdMember).filter(
         HouseholdMember.manager_by == user_id, HouseholdMember.user_id != user_id).update(
         {"manager_by": None}, synchronize_session=False)
-    for column in ("invited_by", "managed_by", "entered_by", "link_by"):
-        session.query(HouseholdMember).filter(
-            getattr(HouseholdMember, column) == user_id).update(
-            {column: None}, synchronize_session="fetch")
+    session.query(HouseholdMember).filter(HouseholdMember.invited_by == user_id).update(
+        {"invited_by": None}, synchronize_session="fetch")
+    from app import managed_accounts
+    managed_accounts.account_gone(session, user_id)
     session.query(TravelerIdentity).filter(TravelerIdentity.brought_by == user_id).update(
         {"brought_by": None}, synchronize_session="fetch")
     gone["household_invites"] = session.query(HouseholdInvite).filter(sent).delete(
@@ -1551,8 +1556,9 @@ def by_operator(session: Session, user, beside: str | None = None) -> str:
     """The way out when every manager waits and nobody is left to answer (SPEC-17
     §3.2): whoever runs the server says that this person manages the household.
     `beside`: for someone in none, the id of an account that is in it. No page does this:
-    a member may have been planted too. The household's people and managed
-    accounts in doubt are opened as well. Returns what is wrong, or ""."""
+    a member may have been planted too. The household's people in doubt are
+    opened as well. Accounts are not: who manages the household says nothing about who is in
+    one. They answer for each (`managed_accounts.to_answer`). Returns what is wrong, or ""."""
     _hold_account(session, user.id)
     if not _open_account(session, user):
         return f"{user.username}'s account is closed, or waiting to be deleted"
@@ -1574,8 +1580,6 @@ def by_operator(session: Session, user, beside: str | None = None) -> str:
     me.made_with = me.joined_with = STEP
     session.flush()
     _mark(session, STEP, TravelerIdentity.household_id == me.household_id)
-    from app import managed_accounts
-    managed_accounts.settle(session, me.household_id)
     _log(session, user.id, None, "household_manager_confirmed")
     session.commit()
     return ""

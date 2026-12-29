@@ -19,7 +19,7 @@
       <button type="submit" hidden></button>
       <input type="hidden" name="next" value="{{ next }}">
       <input type="hidden" name="seen" value="{{ seen }}">
-      {% set labels = {"manager": "Make a member", "person": "Not me", "login": "Not me", "account": "Not ours", "sharing": "Turn off"} %}
+      {% set labels = {"manager": "Make a member", "person": "Not me", "login": "Not me", "account": "Not us", "sharing": "Turn off"} %}
       {% for heading, kinds in [("People on this server", ("roster", "share", "request")),
                                 ("People on other servers", ("link",)),
                                 ("API tokens and connected apps", ("token", "app")),
