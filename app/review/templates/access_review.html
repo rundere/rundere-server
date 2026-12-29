@@ -19,12 +19,12 @@
       <button type="submit" hidden></button>
       <input type="hidden" name="next" value="{{ next }}">
       <input type="hidden" name="seen" value="{{ seen }}">
-      {% set labels = {"manager": "Make a member", "person": "Not me", "login": "Not me"} %}
+      {% set labels = {"manager": "Make a member", "person": "Not me", "login": "Not me", "account": "Not ours"} %}
       {% for heading, kinds in [("People on this server", ("roster", "share", "request")),
                                 ("People on other servers", ("link",)),
                                 ("API tokens and connected apps", ("token", "app")),
                                 ("Where your trips are sent", ("connection",)),
-                                ("Your household", ("manager", "person", "login", "invite", "done")),
+                                ("Your household", ("managed", "manager", "account", "person", "login", "invite", "done")),
                                 ("Support access", ("support",))] %}
       {% set rows = items | selectattr("kind", "in", kinds) | list %}
       {% if rows %}

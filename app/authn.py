@@ -350,6 +350,22 @@ class SSOLinkConflict(Exception):
     OIDC subject — refuse rather than sign the caller in as that account."""
 
 
+def named_by_a_manager(session, user: User) -> bool:
+    """A household manager chose this account's username, and no provider or proxy has
+    vouched for it: a matching name there says nothing about whose it is (SPEC-16 §4.1).
+    Otherwise a manager could look after whoever signs in by that name later."""
+    from app.models import HouseholdMember
+    return not user.external_subject and session.query(HouseholdMember.user_id).filter(
+        HouseholdMember.user_id == user.id, HouseholdMember.managed.is_(True)).first() is not None
+
+
+def made_by_a_manager(session, user: User) -> bool:
+    """`named_by_a_manager`, also after it was released."""
+    return session.query(AccountEvent.id).filter(
+        AccountEvent.user_id == user.id,
+        AccountEvent.action == "household_account_created").first() is not None
+
+
 def provision_oidc_user(session, *, sub: str, username: str, email: str | None = None,
                         is_admin: bool = False) -> User | None:
     """Find-or-provision the User for an OIDC subject (Phase 1b, D-118). Matches
@@ -404,6 +420,8 @@ def link_oidc_user(session, user: User, *, sub: str, email: str | None = None,
     # UP-grade to admin from the mapped group — never an automatic downgrade.
     # A proxy-header link came from the same IdP username, so SSO takes it over.
     if user.external_subject != subject:
+        if made_by_a_manager(session, user):
+            end_sessions(session, user)       # whoever chose its password may be in still
         user.external_subject = subject
         session.add(AccountEvent(user_id=user.id, actor_id=user.id, action="sso_linked"))
     # SPEC-17 §5 (D-287): this account signs in with SSO now, so the password it
@@ -416,6 +434,8 @@ def link_oidc_user(session, user: User, *, sub: str, email: str | None = None,
     if email and not user.email:
         user.email, user.email_unproven_at = email, None
     if named := is_admin and not user.is_admin:
+        from app import managed_accounts
+        managed_accounts.by_admin(session, user.id, None, settled=True)     # D-286
         user.is_admin = True
         session.add(AccountEvent(user_id=user.id, actor_id=None, action="admin_on", detail="sso"))
     session.commit()
@@ -464,6 +484,8 @@ def proxy_account(session, request, *, create: bool = True) -> User | None:
             from app import second_step
             second_step.admin_made(session, user, None)
         user.just_created = True
+    elif named_by_a_manager(session, user):
+        return None
     # A deactivated account stays out even when the proxy vouches for the name
     # (YONDER-293): every other sign-in path checks is_active too.
     return user if user.is_active else None
@@ -728,6 +750,8 @@ def needs_email(user) -> bool:
     their password with the provider, and the shared demo login is exempt."""
     if user is None or getattr(user, "auth_source", None) != "local" or user.email:
         return False
+    if getattr(user, "managed_account", False):      # its managers can help (D-286)
+        return False
     from app import demo
     return not (demo.enabled() and user.username == settings.demo_username.strip())
 
@@ -758,14 +782,18 @@ def set_user_email(session, user: User, email: str | None, *, actor: User | None
                              action="email_changed", detail=mask_email(email)))
     session.commit()
     if old:
-        from app.email import send_email
-        send_email(old, "Your Run·dere email address was changed",
-                   f"The email address of the account {user.username} was "
-                   f"{'changed' if email else 'removed'}. Password resets no longer come to "
-                   "this address.\n\nIf this wasn't you, someone may know your password. Tell "
-                   "whoever runs your server now: they can put your address back and sign "
-                   "everyone out of the account.")
+        tell_old_address(old, user)
     return None
+
+
+def tell_old_address(old: str, user: User) -> None:
+    from app.email import send_email
+    send_email(old, "Your Run·dere email address was changed",
+               f"The email address of the account {user.username} was "
+               f"{'changed' if user.email else 'removed'}. Password resets no longer come to "
+               "this address.\n\nIf this wasn't you, someone may know your password. Tell "
+               "whoever runs your server now: they can put your address back and sign "
+               "everyone out of the account.")
 
 
 def must_choose_password(user: User) -> bool:

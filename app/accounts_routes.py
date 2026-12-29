@@ -37,12 +37,12 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from app import account_deletion as deletion
-from app import authn, households, scope
+from app import authn, households, managed_accounts, scope
 from app.auth import RateLimiter, client_ip
 from app.config import settings
 from app.db import get_session
 from app.email import deliver, email_configured, send_email, smtp_summary
-from app.models import AccountEvent, TravelerIdentity, User
+from app.models import AccountEvent, HouseholdMember, TravelerIdentity, User
 
 log = logging.getLogger("rundere.accounts")
 router = APIRouter()
@@ -470,7 +470,20 @@ _SIGN_IN_EVENTS = {
     "mfa_codes_stopped": "codes paused after many wrong ones",
     "access_reviewed": "you looked through what can reach your trips",
     "password_sign_in_on": "password sign-in turned on",
-    "password_sign_in_off": "password sign-in turned off"}
+    "password_sign_in_off": "password sign-in turned off",
+    # What a household's managers do to an account they manage (SPEC-16 §4.1).
+    "household_account_created": "account created",
+    "household_sign_in_link": "sign-in link made, signed out everywhere",
+    "household_password_set": "password chosen by whoever had a manager's sign-in link",
+    "household_step_cleared": "second step cleared",
+    "household_signed_out": "signed out everywhere",
+    "household_account_off": "account turned off", "household_account_on": "account turned on",
+    "household_account_confirmed": "account confirmed",
+    "household_account_refused": "account said to be somebody else's",
+    "household_deletion_asked": "deletion asked for",
+    "household_deletion_off": "deletion cancelled",
+    "household_released": "account released: it isn't managed any more",
+    "released_from_household": "account released: it isn't managed any more"}
 
 
 # Those that happen in the ordinary course, listed after the rest.
@@ -484,8 +497,10 @@ def _sign_in_log(session: Session, user: User) -> list[dict]:
     for e in (session.query(AccountEvent)
               .filter(AccountEvent.user_id == user.id, AccountEvent.action.in_(_SIGN_IN_EVENTS))
               .order_by(AccountEvent.at.desc())):
-        by = ("you" if e.actor_id == user.id else "an admin" if e.actor_id
-              else "" if e.action.startswith("mfa_codes") else "on the server")
+        by = ("" if e.action.startswith("mfa_codes") or e.action == "household_password_set"
+              else "you" if e.actor_id == user.id
+              else "on the server" if not e.actor_id
+              else "a household manager" if e.action.startswith("household_") else "an admin")
         line = lines.setdefault((e.action, by), {
             "at": e.at, "by": by, "times": 0, "routine": e.action in _ROUTINE,
             "text": _SIGN_IN_EVENTS[e.action] + (
@@ -495,7 +510,7 @@ def _sign_in_log(session: Session, user: User) -> list[dict]:
     return sorted(lines.values(), key=lambda line: line["routine"])
 
 
-def _account_ctx(session: Session, user: User, **extra) -> dict:
+def _account_ctx(session: Session, user: User, *, sso_here: bool = False, **extra) -> dict:
     from app import demo, oauth, second_step, support, themes
     return {"u": user,
             # SPEC-17: is my own second step on, and may this page offer it?
@@ -505,6 +520,12 @@ def _account_ctx(session: Session, user: User, **extra) -> dict:
             "smtp": email_configured(), "reset_note": reset_note(user),
             "support_on": scope.support_live(user), "support_until": support.until(user),
             "support_views": support.recent_views(session, user),
+            # SPEC-16 §4.1: nothing about being managed is hidden from the person.
+            "managed": managed_accounts.managed(session, user.id) is not None,
+            "managers": [m.username for m in scope.managers_of(session, user.id)],
+            "manager_views": support.recent_views(session, user, action="household_viewed",
+                                                  otherwise="a manager"),
+            "can_link_sso": authn.named_by_a_manager(session, user) and sso_here,
             "apps": oauth.connected_apps(session, user),
             "pats": oauth.list_pats(session, user),
             # D-241: no export without accounts (sign-in off) or on a demo server.
@@ -530,8 +551,9 @@ def _export_available() -> bool:
 def account_page(request: Request, msg: str = "", err: str = "",
                  user: User = Depends(authn.current_user),
                  session: Session = Depends(get_session)):
-    return templates.TemplateResponse(request, "account.html",
-                                      _account_ctx(session, user, msg=msg, err=err))
+    from app import oidc
+    return templates.TemplateResponse(request, "account.html", _account_ctx(
+        session, user, msg=msg, err=err, sso_here=oidc.offered_on(request)))
 
 
 # --------------------------------------------------------------------------- connected apps + API tokens (YONDER-107)
@@ -908,6 +930,11 @@ def users_page(request: Request, msg: str = "", err: str = "", link: str = "",
                       for u in users},
         "step_without": [u for u in users if u.is_active and u.id not in steps],
         "step_waiting": second_step.waiting(session),
+        # SPEC-16 §4.1: that an account is managed, and never by whom.
+        "managed": {i for (i,) in session.query(HouseholdMember.user_id)
+                    .filter(HouseholdMember.managed.is_(True)).all()},
+        "household_accounts": managed_accounts.server_allows(session),
+        "household_accounts_closed": managed_accounts.closed_here(request),
         "users": users, "travelers": _travelers(session), "tmap": tmap,
         "requests": requests,
         "support": {u.id: scope.support_live(u) for u in users},
@@ -1109,6 +1136,12 @@ def users_toggle_admin(user_id: str, admin: User = Depends(authn.require_admin),
     deletion.lock_user(session, user.id)
     if user.is_admin and deletion.usable_admins(session, without=user.id) == 0:
         return RedirectResponse("/users?err=Can%27t+remove+the+last+admin", status_code=303)
+    if not user.is_admin and scope.looked_after(session, user)[1]:
+        return RedirectResponse("/users?err=" + quote_plus(
+            f"{user.username} is a managed account that waits for its household. Release it first, "
+            "and look at whose it is."), status_code=303)
+    if not user.is_admin:                      # an admin is never managed (D-286)
+        managed_accounts.by_admin(session, user.id, admin.id)
     user.is_admin = not user.is_admin
     _audit(session, user, admin, "admin_on" if user.is_admin else "admin_off")
     session.commit()
@@ -1132,6 +1165,7 @@ def users_toggle_active(user_id: str, admin: User = Depends(authn.require_admin)
         return RedirectResponse("/users?err=Can%27t+deactivate+the+last+active+admin",
                                 status_code=303)
     user.is_active = not user.is_active
+    managed_accounts.admin_switched(session, user.id)
     authn.end_sessions(session, user)          # kick out any live sessions on deactivate
     _audit(session, user, admin, "activated" if user.is_active else "deactivated")
     session.commit()

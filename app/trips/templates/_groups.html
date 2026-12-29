@@ -5,7 +5,7 @@
   <button type="button" role="tab" class="yn-tab{% if t.active %} active{% endif %}"
           aria-selected="{{ 'true' if t.active else 'false' }}"
           hx-get="/trips/list" hx-vals='{"status": "{{ t.key }}"}' hx-include="#trip-controls"
-          hx-target="#trip-groups" hx-replace-url="/trips?status={{ t.key }}{% if support %}&support=true{% endif %}">
+          hx-target="#trip-groups" hx-replace-url="/trips?status={{ t.key }}{{ asked }}">
     {{ t.label }} <span class="yn-tab-count">{{ t.count }}</span>
   </button>
   {% endfor %}
@@ -32,6 +32,7 @@
           {% endif %}
         </div>
         {% if trip.by_support %}<div class="yn-tcard-support">Shared for support · view only</div>{% endif %}
+        {% if trip.managed_by_me %}<div class="yn-tcard-support yn-any-text">{{ trip.managed_by_me }}'s trip · view only</div>{% endif %}
         {% if trip.hosted_on %}<div class="yn-tcard-support yn-any-text">On {{ trip.hosted_on }} · view only{% if trip.not_updating %} · not updating{% endif %}</div>{% endif %}
         {% if trip.cancelled and trip.cancel_reason %}<div class="yn-tcard-support">{{ trip.cancel_reason }}</div>{% endif %}
         <div class="yn-tcard-meta">
@@ -54,7 +55,7 @@
       {% if other_tab.count %}
       <button class="btn btn-ghost bp-sm" type="button"
               hx-get="/trips/list" hx-vals='{"status": "{{ other_tab.key }}"}' hx-include="#trip-controls"
-              hx-target="#trip-groups" hx-replace-url="/trips?status={{ other_tab.key }}{% if support %}&support=true{% endif %}">
+              hx-target="#trip-groups" hx-replace-url="/trips?status={{ other_tab.key }}{{ asked }}">
         {{ other_tab.count }} in {{ other_tab.label }} →</button>
       {% endif %}
     </div>

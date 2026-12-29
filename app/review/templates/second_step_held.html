@@ -1,12 +1,19 @@
 {% extends "authcard.html" %}
-{% block title %}An admin needs to confirm it's you{% endblock %}
+{% block title %}{{ "Your household needs to confirm this account" if why == "managed" else "An admin needs to confirm it's you" }}{% endblock %}
 {% block body %}
 <div class="card">
   <div class="brand"><h1><span class="rd-lockup-stacked" role="img" aria-label="Run·dere"></span></h1><span>one more check</span></div>
+  {% if why == "managed" %}
+  <p class="sub">A manager of your household looks after this account. It was made, or its last sign-in
+    link was, with only a manager's password, so a manager has to say that it's right.</p>
+  <p class="sub"><b>Ask them.</b> They'll find it under Account › Who can reach your trips. Then sign in
+    again.</p>
+  {% else %}
   <p class="sub">You've signed in so far, but this server now needs a second step from everyone, and
     yours was set up with only a password. An admin has to confirm it was you.</p>
   <p class="sub"><b>Ask an admin of this server.</b> They'll find your name under Users › Sign-in
     security. Then sign in again.</p>
+  {% endif %}
   <div class="links"><a href="/login">Start again</a></div>
 </div>
 {% endblock %}

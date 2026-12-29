@@ -43,7 +43,17 @@
               </div>
             </div>
             {% endif %}
+            {% if u.id in managed %}
+            {# SPEC-16 §4.1: all an admin is told, and the one thing they decide. #}
+            <p class="why" style="margin:4px 0 8px">A household manages this account. Releasing it, or making
+              it an admin, ends that for good.</p>
+            {% endif %}
             <div class="rowacts" style="flex-wrap:wrap;gap:8px">
+              {% if u.id in managed %}
+              <form method="post" action="/users/{{ u.id }}/release" style="display:inline"
+                    data-confirm="Release {{ u.username }}? Nobody in the household can look after the account any more. This can't be undone.">
+                <button class="act tiny" type="submit">Release from household</button></form>
+              {% endif %}
               <form method="post" action="/users/{{ u.id }}/admin" style="display:inline">
                 <button class="act tiny" type="submit">{{ "Revoke admin" if u.is_admin else "Make admin" }}</button></form>
               <form method="post" action="/users/{{ u.id }}/active" style="display:inline">
@@ -143,6 +153,16 @@
       </form>
       <p class="why" style="margin-top:12px">Each account maps to one traveller — pick who
         they are, or add a new person to the roster.</p>
+
+      <h3 style="margin-top:24px" id="household-accounts">Household accounts</h3>
+      <p class="why"><b>Household managers {{ "can" if household_accounts else "can't" }} create accounts.</b>
+        A manager can make up to 10, for people such as their children, and looks after only those. They
+        see no other account, and get no admin rights. Anyone can start a household, so turning this on
+        lets everyone here add people{% if not registration_open %}, although sign-up is closed{% endif %}. An admin who manages a household can always create them.</p>
+      {% if household_accounts_closed %}<p class="why">{{ household_accounts_closed }}</p>{% endif %}
+      <form method="post" action="/users/household-accounts">
+        <input type="hidden" name="on" value="{{ "0" if household_accounts else "1" }}">
+        <button class="act tiny" type="submit">{{ "Stop letting them" if household_accounts else "Let household managers create accounts" }}</button></form>
 
       <h3 style="margin-top:24px" id="sign-in-security">Sign-in security</h3>
       {% macro waiting_list() %}

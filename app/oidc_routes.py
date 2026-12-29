@@ -114,6 +114,13 @@ def oidc_callback(request: Request, code: str = "", state: str = "", error: str 
             return _fail("username linked to another SSO account")
         if user is None:
             return _fail("account not provisioned")
+        if sso and authn.named_by_a_manager(session, user):
+            # Only the username matches, and a household's manager chose it. Someone signed
+            # in to it here has shown that it is theirs (SPEC-16 §4.1).
+            here = authn.web_session_user(session, request)
+            if here is None or here.id != user.id:
+                return _fail("that username belongs to an account a household manages: sign in "
+                             "to it with its password and link it under Account, or ask an admin")
         # D-287: the provider's own second step counts when its token says one
         # was used, or an admin states it always asks. Otherwise Run·dere asks.
         from app.second_step import provider_used_one

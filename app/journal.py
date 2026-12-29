@@ -19,7 +19,7 @@ from datetime import date, datetime, timezone
 from sqlalchemy.orm import Session
 
 from app import scope
-from app.models import JournalEntry
+from app.models import JournalEntry, Trip
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _UNSET = object()  # "argument not supplied" sentinel, distinct from an explicit None
@@ -149,6 +149,16 @@ def _accuracy(value) -> float | None:
     return v
 
 
+def _attachable(session: Session, user, trip_id: str) -> None:
+    """View access; 404 if not visible. Nor to a trip seen only for managing its
+    owner's account: that is for looking (SPEC-16 §4.1)."""
+    trip = session.get(Trip, trip_id)
+    if trip is not None and scope.seen_as_manager(session, user, trip):
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail="trip not found")
+    scope.require_trip(session, user, trip_id)
+
+
 def create_entry(session: Session, user, *, entry_date=None, captured_at=None,
                  body: str = "", trip_id: str | None = None, values: dict | None = None,
                  place_lat: float | None = None, place_lon: float | None = None,
@@ -157,7 +167,7 @@ def create_entry(session: Session, user, *, entry_date=None, captured_at=None,
     """Create one entry owned by `user`. If `trip_id` is given it must be a trip
     the user can see (else 404) — attaching is never a way to discover trips."""
     if trip_id:
-        scope.require_trip(session, user, trip_id)  # view access; 404 if not visible
+        _attachable(session, user, trip_id)
     entry = JournalEntry(
         owner_id=_owner_id(user),
         entry_date=normalize_entry_date(entry_date),
@@ -212,7 +222,7 @@ def update_entry(session: Session, user, entry_id: str, *, entry_date=_UNSET,
         entry.body = body or ""
     if trip_id is not _UNSET:
         if trip_id:
-            scope.require_trip(session, user, trip_id)
+            _attachable(session, user, trip_id)
         entry.trip_id = trip_id or None
     if values is not _UNSET:
         entry.values = dict(values or {})
@@ -245,7 +255,7 @@ def duplicate_entry(session: Session, user, entry_id: str, *,
     orig = scope.require_journal(session, user, entry_id)
     new_trip = orig.trip_id if trip_id is _UNSET else trip_id
     if new_trip:
-        scope.require_trip(session, user, new_trip)
+        _attachable(session, user, new_trip)
     copy = JournalEntry(
         owner_id=orig.owner_id,
         entry_date=orig.entry_date,

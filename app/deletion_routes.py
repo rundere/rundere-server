@@ -61,6 +61,8 @@ def _page(request: Request, session: Session, user: User, err: str = "",
     ctx = {"u": person, "err": err, "pending": deletion.pending(person), "record": rec,
            "due": deletion._aware(person.deletion_due_at),
            "by_admin": bool(rec and rec.by_admin),
+           "by_manager": bool(rec and deletion.asked_by_manager(rec)
+                              and deletion.still_managed(session, person)),
            "grace_days": deletion.GRACE_DAYS,
            "smtp": email_configured(), "has_email": bool(person.email),
            "last_admin": deletion.last_admin(session, person),

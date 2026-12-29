@@ -114,6 +114,10 @@
             "manager",
             "member"
           ]
+        },
+        "managed": {
+          "description": "Do the household's managers look after this account (D-286)? For the person to know. An import never makes an account managed.",
+          "type": "boolean"
         }
       }
     },

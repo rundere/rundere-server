@@ -61,7 +61,7 @@
       <li style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 0;border-bottom:1px solid var(--line)">
         <span style="flex:1 1 200px;overflow-wrap:anywhere"><strong>{{ p.name or p.username }}</strong>{% if p.name %}
           <span class="why">{{ p.username }}</span>{% endif %}{% if p.user_id == me_id %} (you){% endif %}
-          <span class="why">· {{ ("manager, waiting to be confirmed" if p.waits else "manager") if p.manager else "member" }}</span></span>
+          <span class="why">· {{ ("manager, waiting to be confirmed" if p.waits else "manager") if p.manager else "managed account" if p.managed and (manager or p.user_id == me_id) else "member" }}</span></span>
         {% if p.waits and p.user_id in to_answer and not read_only %}
         <form method="post" action="/settings/household/members/{{ p.user_id }}/confirm" style="margin:0">
           <button class="act tiny" type="submit" aria-label="{{ p.username }} is a manager">They're a manager</button></form>
@@ -69,7 +69,8 @@
               data-confirm="Make {{ p.username }} a member? They can't manage the household any more.">
           <button class="act tiny danger" type="submit" aria-label="Make {{ p.username }} a member">Make member</button></form>
         {% endif %}
-        {% if manager and not p.manager and not read_only %}
+        {% if manager and p.managed %}<a class="act tiny" href="#accounts" aria-label="Look after {{ p.username }}">Look after</a>
+        {% elif manager and not p.manager and not read_only %}
         <form method="post" action="/settings/household/members/{{ p.user_id }}/manager" style="margin:0"
               data-confirm="Make {{ p.username }} a manager? They could then invite and remove people, and close the household. Only they could undo it.">
           <button class="act tiny" type="submit">Make manager</button></form>
@@ -80,6 +81,8 @@
       </li>
       {% endfor %}
     </ul>
+
+    {% if manager %}{% include "_household_accounts.html" %}{% endif %}
 
     {% if people or manager %}
     <h3 style="margin-top:28px" id="people">People without a login</h3>
@@ -146,8 +149,8 @@
     <p class="why" style="margin-top:8px">The household's other managers can then open and change
       everything entered for them.</p>
     {% endif %}
-    <p class="why" style="margin-top:8px">When they want their own login, they sign up and give their
-      name as it is here. You are then asked whether it's them.</p>
+    <p class="why" style="margin-top:8px">When they want their own login, {% if not cant_create %}create an account for them
+      above. Or {% endif %}they sign up and give their name as it is here, and you are asked whether it's them.</p>
     {% endif %}
 
     {% if manager and not read_only %}
@@ -196,7 +199,8 @@
     {% if not read_only %}
     <h3 style="margin-top:28px">Leave</h3>
     <p class="why">Trips you are on, and shares made by hand, stay as they are. Nothing of yours is deleted.
-      {% if is_manager %}The only manager has to name another one first, or close the household.{% endif %}</p>
+      {% if is_manager %}The only manager has to name another one first, or close the household.{% endif %}
+      {% if accounts %}Closing it releases every managed account for good.{% endif %}</p>
     {% if manager and people %}
     <p class="why">People without a login stay with the household when you leave. When it closes, each
       goes to the manager who added them. You can take a copy of their name, homes, travel details,

@@ -22,6 +22,11 @@ captures and batches, read-only, and never their journal. Admins edit only
 ownerless rows, which nobody else can clean up. This is an in-app policy, not
 encryption; the server operator can always read the database.
 
+**A managed account's trips** (SPEC-16 §4.1, D-286): the managers of its household may
+VIEW the trips it owns, and nothing else of its. `managed_owner_ids` is the one rule; a
+trip it only travels on or was shown belongs to other people. Being an admin has no part
+in it. Lists leave these trips out unless they are asked for.
+
 **A linked trip** (SPEC-14 §6.2, D-272) is the copy of a trip on another server.
 Only the person whose copy it is sees it: no roster place, share, household,
 ownerless rule or support access opens one. Nobody edits, deletes or shares it here,
@@ -124,9 +129,15 @@ def note_support_view(user, owner_id) -> None:
     """Log the first time each day an admin opens something of `owner_id`'s under
     support access (D-211), so the person can see who looked. The caller has
     decided the access is BY support access (not the admin's own row, a roster
-    place or an explicit share). Written in its own session, because a read
-    request never commits its own. Never raises."""
-    if not owner_id or user is None or not is_admin(user):
+    place or an explicit share)."""
+    if user is not None and is_admin(user):
+        _note_view(user, owner_id, "support_viewed")
+
+
+def _note_view(user, owner_id, action: str) -> None:
+    """Once a day for each person who looks. Written in its own session, because a
+    read request never commits its own. Never raises."""
+    if not owner_id:
         return
     try:
         from app.db import SessionLocal
@@ -135,15 +146,14 @@ def note_support_view(user, owner_id) -> None:
         with SessionLocal() as s:
             seen = (s.query(AccountEvent.id)
                     .filter(AccountEvent.user_id == owner_id, AccountEvent.actor_id == user.id,
-                            AccountEvent.action == "support_viewed", AccountEvent.at >= start)
+                            AccountEvent.action == action, AccountEvent.at >= start)
                     .first())
             if seen is None:
-                s.add(AccountEvent(user_id=owner_id, actor_id=user.id,
-                                   action="support_viewed"))
+                s.add(AccountEvent(user_id=owner_id, actor_id=user.id, action=action))
                 s.commit()
     except Exception:                              # logging must never block a read
         import logging
-        logging.getLogger(__name__).exception("could not log a support view")
+        logging.getLogger(__name__).exception("could not log a view")
 
 
 def _trip_by_support(session, user, trip, loaded=None) -> bool:
@@ -152,7 +162,31 @@ def _trip_by_support(session, user, trip, loaded=None) -> bool:
             or is_linked(trip)):
         return False
     return not (_is_traveller(session, user, trip, loaded)
-                or _is_member(session, user, trip, loaded))
+                or _is_member(session, user, trip, loaded)
+                or _looks_after(session, user, trip, loaded))
+
+
+def seen_as_manager(session, user, trip, loaded=None) -> bool:
+    """Does `user` see this trip only because they manage its owner's account
+    (SPEC-16 §4.1)? Such a view is logged, and is for looking: no export of the trip,
+    and nothing of the manager's own is attached to it."""
+    return (user is not None and _looks_after(session, user, trip, loaded)
+            and not _is_traveller(session, user, trip, loaded)
+            and not _is_member(session, user, trip, loaded))
+
+
+def managed_owner_name(session, user, trip, loaded=None) -> str | None:
+    """Whose trip it is, for one in `seen_as_manager`: it is marked with their name."""
+    if not seen_as_manager(session, user, trip, loaded):
+        return None
+    return session.query(User.username).filter(User.id == trip.owner_id).scalar()
+
+
+def _note_trip_view(session, user, trip) -> None:
+    if _trip_by_support(session, user, trip):
+        note_support_view(user, trip.owner_id)
+    elif seen_as_manager(session, user, trip):
+        _note_view(user, trip.owner_id, "household_viewed")
 
 
 # --------------------------------------------------------------------------- linked trips
@@ -224,8 +258,9 @@ def own_people():
 #   FULL (view + edit): owner, or a TRAVELLER on the trip who is a user
 #     (implicit — being on the roster shares the trip in); admins only for an
 #     ownerless trip.
-#   VIEW-ONLY (read):  an explicit TripMember share for a NON-traveller, or an
-#     admin under the owner's support access (D-211).
+#   VIEW-ONLY (read):  an explicit TripMember share for a NON-traveller, a manager of
+#     the owner's managed account (D-286), or an admin under the owner's support
+#     access (D-211).
 _READ_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
@@ -261,6 +296,7 @@ class Loaded:
     def __init__(self, session, user, trips):
         self.roster = _roster_trip_ids(session, user)
         self.member = _member_trip_ids(session, user)
+        self.managed = managed_owner_ids(session, user)
         self.through_host = set()
         if user is not None and any(is_linked(t) for t in trips):
             from app.models import LinkedTrip
@@ -289,8 +325,16 @@ def _is_member(session, user, trip, loaded=None) -> bool:
     return session.query(TripMember).filter_by(trip_id=trip.id, user_id=user.id).count() > 0
 
 
+def _looks_after(session, user, trip, loaded=None) -> bool:
+    """Does this person manage the account that owns the trip? Never a linked copy."""
+    if user is None or not trip.owner_id or is_linked(trip):
+        return False
+    return trip.owner_id in (loaded.managed if loaded is not None
+                             else managed_owner_ids(session, user))
+
+
 # --------------------------------------------------------------------------- trips
-def trip_filter(session, user, *, support: bool = True):
+def trip_filter(session, user, *, support: bool = True, managed: bool = False):
     """A predicate for `session.query(Trip).filter(...)` — VIEW visibility (own +
     traveller-on-roster + explicitly-shared; admins also ownerless trips and those
     of people with live support access, D-211). `true()` when unrestricted.
@@ -298,6 +342,9 @@ def trip_filter(session, user, *, support: bool = True):
     `support=False` is an admin's own LIST (D-267): trips seen only through
     support access stay out of it unless the admin asks for them, though each
     one still opens.
+
+    `managed=True` adds the trips of the accounts this person manages (D-286). They
+    are in no list unless somebody asks, though each one still opens.
 
     A linked trip is in it for the person whose copy it is, and nobody else."""
     if unrestricted(user):
@@ -309,6 +356,8 @@ def trip_filter(session, user, *, support: bool = True):
         others.append(Trip.owner_id.is_(None))
         if support:
             others.append(Trip.owner_id.in_(sharing_owner_ids()))
+    if managed:
+        others.append(Trip.owner_id.in_(managed_owner_ids(session, user)))
     extra = _member_trip_ids(session, user) | _roster_trip_ids(session, user)
     if extra:
         others.append(Trip.id.in_(extra))
@@ -415,12 +464,86 @@ def in_doubt(session):
     """People a manager brought into a household, or gave a login, with only a
     password, when a second step stands in between now (as `acting_managers`): for
     query(TravelerIdentity). True until the account it was done with says so."""
-    from app import second_step
     from app.models import TravelerIdentity as T
-    marked = func.coalesce(T.brought_with, "").in_(("paused", "refused"))
+    return _doubted(session, T.brought_with, T.brought_at)
+
+
+def _doubted(session, how, at):
+    """Was something done with only a password, when a second step stands in between
+    now? `how` and `at` are the columns that say how sure it is, and when."""
+    from app import second_step
+    marked = func.coalesce(how, "").in_(("paused", "refused"))
     start = second_step.doubt_from(session)
     return marked if start is None else or_(marked, and_(
-        T.brought_with.is_(None), T.brought_at.isnot(None), T.brought_at >= start))
+        how.is_(None), at.isnot(None), at >= start))
+
+
+def making_in_doubt(session):
+    """Managed accounts that only a manager's password made, for query(HouseholdMember)."""
+    from app.models import HouseholdMember as M
+    return and_(M.managed.is_(True), _doubted(session, M.managed_with, M.managed_at))
+
+
+def managed_in_doubt(session):
+    """Managed accounts that nobody can sign in to until a sure manager has said they
+    are right, for query(HouseholdMember): the account, or the sign-in link its password
+    was chosen with, was made with only a manager's password (SPEC-17 §3.2)."""
+    from app.models import HouseholdMember as M
+    return or_(making_in_doubt(session), and_(
+        M.managed.is_(True), _doubted(session, M.entered_with, M.entered_at)))
+
+
+def link_in_doubt(session):
+    """A waiting sign-in link that only a password made, for query(HouseholdMember)."""
+    from app.models import HouseholdMember as M
+    return _doubted(session, M.link_with, M.link_at)
+
+
+def looked_after(session, user) -> tuple[bool, bool]:
+    """(is this a managed account, does it wait): asked for every credential
+    (`second_step.passes`)."""
+    from app.models import HouseholdMember
+    mine = session.query(HouseholdMember.user_id).filter(
+        HouseholdMember.user_id == user.id, HouseholdMember.managed.is_(True))
+    if mine.first() is None:
+        return False, False
+    return True, mine.filter(managed_in_doubt(session)).first() is not None
+
+
+def _viewable_owners():
+    """Managed accounts whose own trips their managers may view, for query(User) joined
+    to its HouseholdMember. Turned off by a manager still counts; waiting to be deleted
+    doesn't, as for support access. An admin is never managed."""
+    from app.models import HouseholdMember
+    return and_(HouseholdMember.managed.is_(True), User.is_admin.is_(False),
+                User.deletion_due_at.is_(None))
+
+
+def managed_owner_ids(session, user) -> set[str]:
+    """The accounts whose own trips this person may view for managing them (SPEC-16
+    §4.1, D-286): the managed ones of the household they manage now. The one rule for
+    the web, the API and MCP. It never looks at `is_admin` of who asks."""
+    from app.models import HouseholdMember
+    if not is_household_manager(session, user):
+        return set()
+    return {i for (i,) in session.query(User.id).join(
+        HouseholdMember, HouseholdMember.user_id == User.id).filter(
+        HouseholdMember.household_id == household_of(session, user).household_id,
+        _viewable_owners())}
+
+
+def managers_of(session, owner_id) -> list:
+    """`managed_owner_ids` from the other side: the accounts that may view this one's
+    trips for managing it, by username. Empty for one that isn't managed."""
+    from app.models import HouseholdMember
+    home = session.query(HouseholdMember.household_id).join(
+        User, User.id == HouseholdMember.user_id).filter(
+        User.id == owner_id, _viewable_owners()).scalar() if owner_id else None
+    if home is None:
+        return []
+    return session.query(User).join(HouseholdMember, HouseholdMember.user_id == User.id).filter(
+        HouseholdMember.household_id == home, acting_managers(session),
+        usable_account()).order_by(User.username).all()
 
 
 def is_household_manager(session, user) -> bool:
@@ -589,7 +712,8 @@ def can_view_trip(session, user, trip) -> bool:
         return True
     if _admin_sees(session, user, trip.owner_id):         # ownerless, or support access
         return True
-    return _is_traveller(session, user, trip) or _is_member(session, user, trip)
+    return (_is_traveller(session, user, trip) or _is_member(session, user, trip)
+            or _looks_after(session, user, trip))
 
 
 def can_edit_trip(session, user, trip, loaded=None) -> bool:
@@ -619,8 +743,8 @@ def trip_role(session, user, trip, loaded=None) -> str | None:
     and the web's view-only page. owner | traveller | admin | viewer, or None
     without access. owner/traveller/admin are exactly the editors
     (`can_edit_trip`; admin = an ownerless trip); viewer is an explicit share for
-    a non-traveller or an admin under support access, both view-only (D-122,
-    D-211). Auth off: owner (the single user owns everything). A linked trip:
+    a non-traveller, a manager of the owner's managed account or an admin under
+    support access, all view-only (D-122, D-286, D-211). Auth off: owner (the single user owns everything). A linked trip:
     viewer for the person whose copy it is, or traveller when its host takes their
     changes, and nothing for anyone else (SPEC-14 §6.2, §9)."""
     if trip is None:
@@ -640,6 +764,7 @@ def trip_role(session, user, trip, loaded=None) -> str | None:
     if _admin_edits(user, trip.owner_id):
         return "admin"
     if (_is_member(session, user, trip, loaded)
+            or _looks_after(session, user, trip, loaded)
             or _admin_sees(session, user, trip.owner_id, loaded)):
         return "viewer"
     return None
@@ -737,8 +862,7 @@ def trip_or_none(session, request, trip_id):
         from fastapi import HTTPException
         raise HTTPException(status_code=403, detail=_refusal(
             session, user, trip, "you have view-only access to this trip"))
-    if _trip_by_support(session, user, trip):
-        note_support_view(user, trip.owner_id)
+    _note_trip_view(session, user, trip)
     return trip
 
 
@@ -753,8 +877,7 @@ def require_trip(session, user, trip_id, *, edit: bool = False):
     if edit and not can_edit_trip(session, user, trip):
         raise HTTPException(status_code=403,
                             detail=_refusal(session, user, trip, "view-only access"))
-    if _trip_by_support(session, user, trip):
-        note_support_view(user, trip.owner_id)
+    _note_trip_view(session, user, trip)
     return trip
 
 

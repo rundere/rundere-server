@@ -54,6 +54,8 @@ app.include_router(authn_router)
 app.include_router(accounts_router)
 app.include_router(settings_router)
 app.include_router(household_router)            # SPEC-16
+from app.managed_routes import router as managed_router  # noqa: E402
+app.include_router(managed_router)              # SPEC-16 §4.1
 app.include_router(oidc_router)
 app.include_router(oauth_router)
 app.include_router(server_identity.router)      # D-284: /.well-known/rundere
@@ -119,9 +121,11 @@ async def _packing_profile_required(request, exc: PackingProfileRequired):
 # take an invitation's code or a link's credential, and never look at who is signed in.
 # SPEC-16 §6: /household/join is where a one-time household link lands, before the
 # person has signed in or has an account. It shows no one's data and changes nothing.
+# SPEC-16 §4.1: /household/sign-in is the same for a managed account's sign-in link. Its
+# forms take the link's secret, and answer the same for every wrong one.
 _PUBLIC_EXACT = {"/health", "/login", "/logout", "/favicon.ico",
                  "/setup", "/register", "/forgot", "/mcp", "/about", "/capture/setup",
-                 "/join", "/household/join"}
+                 "/join", "/household/join", "/household/sign-in", "/household/sign-in/finish"}
 _PUBLIC_PREFIX = ("/ingest", "/review/static", "/trips/static", "/brand/",
                   "/api/v1/auth/", "/reset/", "/oidc/", "/second-step", "/oauth/", "/.well-known/",
                   "/link/")

@@ -141,6 +141,28 @@
     <p class="why" style="margin-top:8px">This controls what admins see in Run·dere; it isn't
       encryption — whoever runs the server can reach the database directly.</p>
 
+    {% if managed %}
+    {# SPEC-16 §4.1: nothing is hidden from the person. #}
+    <h3 style="margin-top:28px" id="managed">Your account is managed</h3>
+    <p class="why">{% if managers %}<b>{{ managers | join(", ") }}</b> look{{ "s" if managers | length == 1 }} after your account
+      for <a href="/settings/household">your household</a>.{% else %}Your household looks after your account, but nobody there can manage it now.{% endif %}
+      The household's managers can view the trips you own, make a sign-in link for you, sign you out,
+      turn your account off, clear your second step, delete the account, and release it.</p>
+    <p class="why">They can't see your Inbox, documents, journal, packing, preferences or costs, or trips
+      other people own. Whoever opens a sign-in link chooses your password, so if you didn't ask for one,
+      talk to them. Everything they do is under <b>Recent changes</b> below.</p>
+    {% if manager_views %}
+      <p class="why"><b>Who looked at your trips</b> (last 30 days):
+        {% for v in manager_views %}{{ v.admin }} on {{ v.at.strftime("%Y-%m-%d") }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    {% endif %}
+    <p class="why">Released, it is an ordinary account that only you look after. A manager can do that.</p>
+    {% endif %}
+
+    {% if can_link_sso %}
+    <p><a class="act" href="/oidc/login?next=/account">Sign in with single sign-on from now on</a></p>
+    <p class="why">Your Run·dere password then stops working.</p>
+    {% endif %}
+
     <h3 style="margin-top:28px" id="connected-apps">Connected apps</h3>
     <p class="why">Apps you've allowed to use Run·dere as you — e.g. Claude, via the
       connector, or the Run·dere app on a phone you signed in with. Disconnecting one

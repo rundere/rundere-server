@@ -77,6 +77,11 @@ def forced_on(request) -> bool:
     return enabled() and request_host(request) in _host_list(settings.oidc_force_hosts)
 
 
+def sso_only_host(host: str | None) -> bool:
+    """`forced_on` for an address nobody is on yet: one to put in a link."""
+    return enabled() and _plain_host(host) in _host_list(settings.oidc_force_hosts)
+
+
 def offered_on(request) -> bool:
     """Show / allow "Sign in with SSO" on this host. No TX_OIDC_HOSTS = everywhere."""
     if not enabled():

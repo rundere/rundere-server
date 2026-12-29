@@ -310,6 +310,8 @@ class User(Base):
     # copy loaded some other way says no to both.
     passed_second_step = False
     just_created = False
+    # …and whether a household's managers look after it (D-286), from the same place.
+    managed_account = False
 
 
 class UserMfa(Base):
@@ -1925,6 +1927,25 @@ class HouseholdMember(Base):
     made_with: Mapped[str | None] = mapped_column(String(8))
     manager_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # D-299, only for a managed account: who made it, how sure that is (as `made_with`,
+    # and "refused" when somebody said it wasn't them) and when.
+    managed_by: Mapped[str | None] = mapped_column(String(36))
+    managed_with: Mapped[str | None] = mapped_column(String(8))
+    managed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The sign-in link that waits to be used, by its hash; and the last one that was
+    # used, because whoever used it chose the password. Two sets: making a new link
+    # must not hide who used the one before.
+    link_hash: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
+    link_by: Mapped[str | None] = mapped_column(String(36))
+    link_with: Mapped[str | None] = mapped_column(String(8))
+    link_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    link_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    entered_by: Mapped[str | None] = mapped_column(String(36))
+    entered_with: Mapped[str | None] = mapped_column(String(8))
+    entered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A manager turned the account off, so a manager may turn it on again. Never set
+    # for one an admin closed.
+    turned_off: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class HouseholdInvite(Base):

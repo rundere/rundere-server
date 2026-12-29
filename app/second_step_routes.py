@@ -30,7 +30,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session
 
-from app import access_review, authn, confirm, households, secretbox, second_step
+from app import access_review, authn, confirm, households, scope, secretbox, second_step
 from app.authn_routes import _safe_next
 from app.config import settings
 from app.db import get_session
@@ -107,6 +107,10 @@ def sign_in(request: Request, session: Session, user: User, nxt: str, *,
     when one is still needed. `passed`: this sign-in already included one.
     `landing`: a page to show instead of `nxt` when the session starts now.
     `sso`: what this SSO sign-in changes on the account, once it is complete."""
+    if scope.looked_after(session, user)[1]:
+        # Made, or last opened, with only a manager's password (§3.2). Said only once the
+        # first step was right.
+        return _held_page(request, "managed")
     if sso and user.external_subject != f"oidc:{sso['s']}":
         # The first SSO sign-in to an account that was already here: only the
         # username matched, so the provider's second step says nothing about
@@ -516,7 +520,7 @@ def access_submit(request: Request, next: str = Form(ACCOUNT), seen: str = Form(
     _available()
     person, passed = session.get(User, user.id), user.passed_second_step
     if remove:
-        if (remove.startswith(("manager:", "person:", "login:"))
+        if (remove.startswith(("manager:", "person:", "login:", "account:"))
                 and not second_step.proven_session(session, person, passed)):
             return _access_page(request, session, person, next, passed=passed, status=403,
                                 error="Sign in with your second step to do this.")

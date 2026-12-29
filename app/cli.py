@@ -244,6 +244,9 @@ def _user_cmd(session, cmd: str, args: list[str]) -> int:
             print(f"refusing: no other usable admin would remain (the others are inactive "
                   f"or waiting to be deleted); use --force to revoke {username!r} anyway")
             return 1
+        if "--revoke" not in args:
+            from app import managed_accounts          # an admin is never managed (D-286)
+            managed_accounts.by_admin(session, user.id, None, settled=True)
         user.is_admin = "--revoke" not in args
         from app.models import AccountEvent
         session.add(AccountEvent(user_id=user.id, actor_id=None, detail="cli",

@@ -203,7 +203,7 @@ def _trip_display(t: Trip, activities=(), today: str | None = None, packing=None
 
 
 def _list_context(session: Session, q: str, status: str, user=None,
-                  support: bool = False) -> dict:
+                  support: bool = False, managed: bool = False) -> dict:
     from app import clock
     from app.trips import nextup
     now = nextup.now_key(clock.now_for(session, user))  # the viewer's own clock (D-187)
@@ -219,7 +219,11 @@ def _list_context(session: Session, q: str, status: str, user=None,
         exists().where(_User.id.in_(scope.sharing_owner_ids()),
                        _User.id != user.id)).scalar())
     support = support and support_offer
-    trips = session.query(Trip).filter(scope.trip_filter(session, user, support=support)).all()
+    # The same for the trips of the accounts they manage (SPEC-16 §4.1).
+    managed_offer = bool(scope.managed_owner_ids(session, user))
+    managed = managed and managed_offer
+    trips = session.query(Trip).filter(scope.trip_filter(session, user, support=support,
+                                                         managed=managed)).all()
     total = len(trips)
     ql = q.lower().strip()
     if ql:
@@ -258,6 +262,7 @@ def _list_context(session: Session, q: str, status: str, user=None,
         link = links.get(t.id)
         d["hosted_on"] = link_client.host_name(link.host_url) if link is not None else None
         d["not_updating"] = link is not None and link.state != linked_trips.OK
+        d["managed_by_me"] = scope.managed_owner_name(session, user, t, loaded)
         d["by_support"] = support and scope._trip_by_support(session, user, t, loaded)
         return d
 
@@ -290,6 +295,10 @@ def _list_context(session: Session, q: str, status: str, user=None,
         "search_no_results": total > 0 and not groups,
         "q": q, "status": tab,
         "support_offer": support_offer, "support": support,
+        "managed_offer": managed_offer, "managed": managed,
+        # What a tab's address keeps besides its own status.
+        "asked": "".join(f"&{k}=true" for k, on in (("support", support), ("managed", managed))
+                         if on),
         "tabs": [{"key": k, "label": l, "count": len(in_tab[k]), "active": k == tab}
                  for k, l in TRIP_TABS if k != "cancelled" or in_tab[k]],
         # When a search misses in this tab but hits in the other, say so.
@@ -445,6 +454,9 @@ def _sharing_context(session: Session, trip: Trip, user=None) -> dict:
         "is_open": trip.owner_id is None,
         "travellers": [u.username for u in traveller_users if u.id != trip.owner_id],
         "members": people(members),
+        # Everyone on it is told (SPEC-16 §4.1). Not again for one who travels on it.
+        "managers": [u.username for u in scope.managers_of(session, trip.owner_id)
+                     if u.id not in {t.id for t in traveller_users}],
         "can_share": can_share,
         # D-285: only people the owner knows; anyone else is asked, and the
         # requests are for whoever decides who sees the trip, nobody else.
@@ -523,6 +535,8 @@ def _detail_context(session: Session, trip: Trip, user=None) -> dict:
         # The copy of a trip on another server (SPEC-14 §6), or None.
         "linked": linked_trips.view(session, trip),
         "my_role": my_role,
+        # Whose trip it is, when they only see it for managing that account (D-286).
+        "managed_by_me": scope.managed_owner_name(session, user, trip),
         # On a linked trip only the timeline can change (§9): the rest of the page is as
         # for a viewer.
         "view_only": my_role == "viewer" or scope.is_linked(trip),
@@ -984,7 +998,7 @@ def decline_share_request(request_id: str, request: Request,
 @router.get("", response_class=HTMLResponse)
 @router.get("/", response_class=HTMLResponse)
 def index(request: Request, q: str = "", status: str = "upcoming", support: bool = False,
-          session: Session = Depends(get_session)):
+          managed: bool = False, session: Session = Depends(get_session)):
     from app import linked_trips
     ctx = {"request": request,
            # D-276: accounts only, like every page that takes in a file of data.
@@ -992,17 +1006,18 @@ def index(request: Request, q: str = "", status: str = "upcoming", support: bool
            "share_requests": share_requests(session, scope.user_of(request)),
            "linked_notices": linked_trips.notices(session, scope.user_of(request)),
            "can_join": linked_trips.joining(),
-           **_list_context(session, q, status, scope.user_of(request), support)}
+           **_list_context(session, q, status, scope.user_of(request), support, managed)}
     return templates.TemplateResponse(request, "list.html", ctx)
 
 
 @router.get("/list", response_class=HTMLResponse)
 def list_partial(request: Request, q: str = "", status: str = "upcoming",
-                 support: bool = False, session: Session = Depends(get_session)):
+                 support: bool = False, managed: bool = False,
+                 session: Session = Depends(get_session)):
     """Tabs + groups fragment for the live search, the Upcoming/Past tabs and
-    an admin's support toggle (D-267)."""
+    an admin's support toggle (D-267), or a household manager's (D-286)."""
     ctx = {"request": request,
-           **_list_context(session, q, status, scope.user_of(request), support)}
+           **_list_context(session, q, status, scope.user_of(request), support, managed)}
     return templates.TemplateResponse(request, "_groups.html", ctx)
 
 
