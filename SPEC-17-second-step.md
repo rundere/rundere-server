@@ -182,7 +182,7 @@ What was given away with only a password doesn't outlive the person's second ste
     and leave unless that leaves someone with nobody (below).
   - **If nobody is left who can manage it,** the household has no acting manager. Its people stay as
     they are, the household's page says so, and only whoever runs the server can name
-    one, which also settles its people who wait: `python -m app.cli household-manager <username>`, with `--with <member>` for someone who is
+    one, which also settles its people and accounts who wait: `python -m app.cli household-manager <username>`, with `--with <member>` for someone who is
     in no household. No page or admin can: a member may have been planted too. While somebody can
     still confirm one who waits, the page says that instead.
   - *(build)* **Nobody without a login is left with nobody.** Leaving or closing the household is
@@ -195,6 +195,12 @@ What was given away with only a password doesn't outlive the person's second ste
     can be opened again and keeps them. Someone the deleted account had been passed while it waited is kept in the same way.
   - Managers from before 5.3 count as made with only a password, by whoever the account log names
     and when it says.
+- **Managed accounts** (SPEC-16 §4.1, D-299) record the same twice: for who made the account, and
+  for the last sign-in link used, since whoever used it chose the password. `scope.managed_in_doubt`
+  decides, and every credential asks it with the rest (`second_step.passes`). One that waits is
+  closed until a sure manager, or whoever's name it was done in while they manage it, answers on this
+  page. Unused links of theirs end, and so do deletions they asked for. The page lists the accounts
+  made in the last 30 days, and shows a managed person who looks after their account.
 - **People brought into a household and logins approved** record the same
   (`traveler_identities.brought_by`, `brought_at`, `brought_with`). `scope.in_doubt` decides,
   inside `scope.can_act_for`. Whose words the homes and details are (D-294) is asked after that, so
@@ -302,6 +308,7 @@ What was given away with only a password doesn't outlive the person's second ste
   emailed to the person, who sets it up again with an emailed link. It gives the admin no
   way in: they still can't set or see that person's password (D-211).
 - A **household manager** can do the same for an account they manage (D-286), never another.
+  *(build)* After a fresh confirmation, and with their own proven step once they have one.
 - The **last admin** uses the command line on the server:
   `python -m app.cli mfa-clear <username>`. `mfa-link <username>` prints a setup link.
 
@@ -414,6 +421,8 @@ QR code.
 - An admin's stolen password vouches for nobody.
 - A link to another server that only a password made opens nothing once the person has a second
   step or one is required, until they say it stays. Nobody with only the password can say so.
+- An account a manager made with only a password, or let somebody into with a link, opens nothing once
+  a second step stands in between, by any credential, until a sure manager says so.
 - A household manager that only a password made has no manager's power on any page, API or profile
   once the person has a second step or one is required, and can't be confirmed by another such one.
 - Whatever household somebody with only a password brings a person into, its other managers can't open

@@ -513,6 +513,19 @@ def test_a_link_ends_a_reset_somebody_else_asked_for(home):  # noqa: F811
         assert s.query(PasswordResetToken).filter_by(user_id=uid, used_at=None).count() == 0
 
 
+def test_an_address_somebody_else_put_there_goes_with_the_new_link(home, mail):  # noqa: F811
+    uid, kid = _kid(home)
+    kid.post("/account/email", data={"email": "st-thief@example.test", "current_password": NEW_PW})
+    assert _account(uid).email == "st-thief@example.test"
+    code = _secret(_confirmed(home["ana"], "st-ana").post(f"{ACCOUNTS}/{uid}/link"))
+    assert "st-thief@" not in _browser().post(LINK, data={"code": code}).text
+    mail.clear()
+    assert _use(code, "kit's own").status_code == 303
+    assert _account(uid).email is None
+    _browser().post("/forgot", data={"identifier": "st-kid"})
+    assert not any("/reset/" in body for *_, body in mail)
+
+
 @pytest.mark.parametrize("code", ["", "yhl_", "yhl_" + "x" * 5000, "%00", "é" * 40, "' or 1=1 --"])
 def test_a_wrong_code_says_nothing(home, code):  # noqa: F811
     _new(_confirmed(home["ana"], "st-ana"))

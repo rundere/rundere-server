@@ -2,9 +2,9 @@
 
 Status: **agreed 2026-12-22; managed accounts (D-286) and what they change about sharing
 settled with the owner 2026-12-23.** Built so far: households, their managers and members,
-invitations, and people without a login (§3, §6, with their API). Not yet: managed
-accounts (§4.1), automatic sharing (§4), the order of the pickers, and the rest of the
-API (§9). Release: **5.3**, with
+invitations, people without a login (§3, §6, with their API), and managed accounts
+(§4.1, with §4.2 but for its row on automatic sharing). Not yet: automatic sharing (§4),
+the order of the pickers, and the rest of the API (§9). Release: **5.3**, with
 linked trips and import (SPEC-14, SPEC-13 §7).
 
 ## 1. Why
@@ -59,6 +59,17 @@ Families already plan together by being on the same trips. Two things are missin
     own profile instead.
   - After an account is deleted, a guest passed to another trip owner arrives as a name only.
     Someone who belongs to another account is never deleted with the leaver's trips.
+
+- **D-299 — What a manager may do to an account they made, and how that is kept from
+  growing.** Settled while building D-286; the rules are in §4.1.
+  - Only creating an account marks it managed. A provider's or proxy's user never lands in
+    one because the username matches.
+  - What a password alone did here waits for the manager's second step, as in SPEC-17 §3.2.
+  - Whatever lets somebody in, or can't be undone, takes a fresh confirmation, so it is on the
+    web only.
+  - A manager's view is for looking: such a trip can't be exported, nor have a journal entry of
+    the manager's attached.
+  - Ten accounts are made in 30 days at most, whatever became of them.
 
 This replaces the idea of a workspace that owns its members' data, which would have
 rewritten ownership on every personal table.
@@ -119,10 +130,22 @@ another server uses a linked trip (SPEC-14).
   can be for a person without a login who is already in the household: their traveller
   becomes the account's. The manager gets a one-time link where the person chooses a
   password. No manager ever sees or types a password.
+  - *(build)* **For a person already here** it is as when a manager approves a login (§6): what was
+    entered is theirs, it counts on a trip once they say yes (D-289), they are on the trips of the
+    manager who made the account, and every other trip waits for its owner.
+  - *(build)* **A taken username is told** (D-250), also when only its capitals differ, and nothing
+    else about other accounts. An email another account uses is left off without saying so; the page
+    says beforehand that this can happen. The email goes nowhere until somebody has signed in.
+    Tries are limited like sign-ins. A username is one word, without `@`, so that it can't pass
+    for somebody's address.
+  - *(build)* **Without an email** the account isn't asked for one at every visit (amends D-220):
+    its managers can make a new link. It is asked once it is released.
 - **The server decides.** Where Run·dere signs people in, an admin turns "Household managers
   can create accounts" on or off. It is **off** by default, because otherwise anyone with an account
   could make more on a server whose sign-up is closed. A household can have 10. A manager
   who is also an admin can always create one, and so can use this on day one.
+  *(build)* A household, or one manager, also makes no more than 10 in 30 days, counting those
+  released or deleted since. The switch is on the Users page, is logged, and every admin is told.
 - **Passwords only where Run·dere handles them** (owner, 2026-12-23). Where an identity
   provider decides who signs in, a manager can neither use that authority nor go around it.
   Each account is marked local, OIDC or proxy, and one server can have all three, so the
@@ -133,28 +156,73 @@ another server uses a linked trip (SPEC-14).
     sign-in link nor create an account, as registration and resets are refused there now.
     On an address of the same server that allows passwords, they can.
   - **On a server that trusts a proxy's sign-in header**, no manager can create an account.
+    *(build)* Nor make a link, for any account.
+  - *(build)* **It is asked again when a link is used,** so one made elsewhere, or before the account
+    moved to SSO, doesn't work there. An account a provider has vouched for gets no link either
+    when an admin turned its password back on (SPEC-17 §5).
+  - *(build)* **A manager chose the username, so a match proves nothing.** Someone who signs in with SSO
+    or through a proxy under the username of a managed account isn't taken into it. Its person moves
+    it to SSO from their Account page, signed in; or an admin releases it. After a release, the first
+    SSO sign-in ends every session there was.
   - All of this holds for a manager who is an admin too, and the page says why.
   - Turning an account off and on, ending its sessions, deleting and releasing it work for
     every kind, because Run·dere keeps its own sessions. If a managed account moves to SSO
     it stays managed, without sign-in links.
 - **A second step** (SPEC-17, D-287), where the server requires one, applies to managed
   accounts like any other. A manager can clear a lost one for an account they manage.
+  *(build)* A sign-in link replaces the password only: an account with a second step still asks for
+  its code, and one that needs a second step sets it up right after.
 - **What a manager can do to it:** make a new sign-in link, which ends its sessions; turn
   it off and on; delete it, through D-242's confirmation and 7 days; release it.
+  - *(build)* **The sign-in link** is `https://<server>/household/sign-in#<code>`: 256 random bits after
+    the `#`, shown once, stored as a hash, for 24 hours and one use. It says who it is for before it
+    is used. A newer one ends it; so does turning the account off, or its maker no longer being a
+    manager. Making or using one ends reset links already sent. Whoever uses it also says which email
+    resets go to, or that there is none, and one that was changed with only the password isn't filled in
+    for them. The old
+    password works until the link is used. A manager makes 10 a day at most, and mails about links
+    aren't among the 20 a day of the others, so nothing can use them up first.
+  - *(build)* **Turning on** is for an account a manager turned off. One an admin turned off is the
+    admins' to turn on.
+  - *(build)* **A deletion a manager asked for** can be cancelled by any manager and by an admin, and by
+    the person once the account is released. One the person or an admin asked for isn't a manager's
+    to cancel. Shared trips pass on as when an admin deletes an account (SPEC-13 §3.6).
+  - *(build)* **A fresh confirmation** (SPEC-13 §3.2) is asked for creating, a link, clearing a second
+    step, deleting and releasing. Once the manager has a second step, the first three also take a
+    session that passed it, and a step set up with only a password doesn't count (SPEC-17 §3.1).
+- *(build)* **What only a password did waits** (SPEC-17 §3.2). When a second step comes to stand between a
+  password and the household, accounts made with only that password in the 30 days before are closed:
+  nobody can sign in, and their sessions, apps and tokens stop. So are accounts whose last link was
+  made so and used. Links not used yet end, and so do deletions asked for. A manager who is sure says
+  on `/account/access` that an account is right, or that it isn't, which leaves it closed. An account
+  taken over with a link opens again with a new link from a sure manager. An account that waits can't
+  be released, and when its household closes it is turned off for an admin to look at. No manager
+  makes an account or a link surer than they are themself.
 - **What a manager can see:** the trips it **owns**, view-only. That is what a viewer
   sees: no proposals (D-252) and no costs (D-183). Not trips it only travels on or was
   shown, which belong to other people, and not a linked copy (D-273). These trips are
   marked with the person's name and stay out of the manager's own lists, Home and Next up
   unless they ask for them, as support access does (D-267).
+  *(build)* Only a manager who acts counts (SPEC-17 §3.2). The view ends while the account waits to be
+  deleted, as support access does, and not when a manager turns it off. A trip that passes to the
+  account is one it owns. The manager can't export such a trip, also not as a PDF, nor attach a
+  journal entry of their own to it. It makes nobody on the trip a person they know (D-265). An
+  assistant finds these trips only when it asks for them (`managed`).
 - **Never, even here:** its inbox, documents, journal, packing or preferences. A sign-in
   link would let a manager in as that person, so the page that makes one says so, the
   account is signed out everywhere, and it is written to the person's own account log.
 - **Nothing is hidden from the person.** Their account page says that the account is
   managed, by whom and what that allows. Each thing a manager does is in their account
   log. A trip's Sharing panel lists the managers who can see it, for everyone on it.
+  *(build)* Each manager's first look of a day is logged too. The account and the other managers are
+  mailed about what is done, without names. A new account's address isn't mailed until somebody has
+  signed in: until then it is only what a manager typed.
 - **Releasing** makes it an ordinary member, for good. A manager or a server admin can do
   it. Giving it admin rights releases it. Closing the household releases them all. A
   managed account is released or deleted before it can leave the household or be removed.
+  *(build)* One a manager had turned off is on again once released. The Users page tells an admin that
+  an account is managed, and not by whom or in which household. Deleting its own account is the
+  person's right, as anyone's.
 - **An existing account can't be made managed.** It joins as a member, whoever invites it.
 
 ### 4.2 Everyone who can see a trip
@@ -307,7 +375,7 @@ settles it per region before opening one.
 | Table | Columns |
 |---|---|
 | `households` | `id`, `name`, `created_at` |
-| `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `manager_by`, `manager_at` and `made_with` (who made them a manager, when, and how sure that is: SPEC-17 §3.2), `joined_at` |
+| `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `manager_by`, `manager_at` and `made_with` (who made them a manager, when, and how sure that is: SPEC-17 §3.2), `joined_at`. For a managed account (D-299), the same three as `managed_by`, `managed_at`, `managed_with` for who made it, `link_by`, `link_at`, `link_with` with `link_hash` and `link_expires_at` for a sign-in link that waits, and `entered_by`, `entered_at`, `entered_with` for the last one used; and `turned_off` |
 | `household_invites` | `household_id`, `created_by` (one row per manager who asked), `typed` (or `code_hash` for a link), `user_id` (the account it matched), `answer`, `cancelled_at`, `created_at`, `expires_at` |
 | `traveler_identities` | adds `household_id`: a person without a login who belongs to one. NULL once an account is linked. `brought_by`, `brought_at` and `brought_with`: who brought them in or approved their login, when, and how sure that is (SPEC-17 §3.2) |
 | `trip_travelers` | adds `awaiting_owner`: a child's new account waits for this trip's owner (§6) |
@@ -316,10 +384,11 @@ settles it per region before opening one.
 | `trip_members` | adds `via_household`: shares to remove when someone leaves |
 
 - **Scope:** new predicates in `app/scope.py`: `household_of`, `is_household_manager`,
-  `can_act_for`, `managed_owner_ids`. An automatic share is an ordinary share row, so it
+  `can_act_for`, `managed_owner_ids` (and `managers_of`, the same from the account's side). An automatic share is an ordinary share row, so it
   changes no predicate. A manager's view of a managed account's trips does: `trip_filter`,
   `can_view_trip` and `trip_role` gain §4.2's row.
-- **Export (SPEC-13 §7.2):** a member's archive holds the household's name and their role.
+- **Export (SPEC-13 §7.2):** a member's archive holds the household's name, their role and
+  whether their account is managed. An import never makes an account managed.
   A manager's also holds the people without a login, in full.
 - **Limits (SPEC-15 §3):** a limit can be set on a household and shared by its accounts.
   Run·dere holds no prices or plans.
@@ -336,6 +405,13 @@ nothing they use changes shape.
 `/me/packing-profile`. A `for` the caller can't act for is a 404. Capability:
 `household_people`. Answering a child's link request, and a trip owner's agreement to it, are
 on the web only.
+
+Managed accounts: `GET /me/household/accounts`, and `POST …/accounts/{id}/off`, `…/on` and
+`…/sign-out`, for the apps and not for an API token or a connected assistant. Creating one, a
+sign-in link, clearing a second step, deleting and releasing need a fresh confirmation, so they are
+on the web. `GET /trips?managed=true` adds the trips those accounts own, `managed_account` on a trip
+names whose it is, and `managers` on `/trips/{id}/shares` names who sees it so. In MCP only
+`list_trips` changed, with the same `managed`. Capability: `household_accounts`.
 
 ## 10. Tests the build must have
 
@@ -355,6 +431,8 @@ on the web only.
 - On an address that requires SSO: no account can be created and no sign-in link made, also
   by a manager who is an admin. On another address of that server, both work for a local
   account. An OIDC or proxy account never gets a link. A trusted proxy header stops creation.
+- What a manager with only a password made, or let somebody into, doesn't outlive a second step.
+- Someone from SSO or a proxy never lands in a managed account by its username.
 - For every row of §4.2: the role on the web, the API and MCP is the same.
 - A removed or deactivated account sees nothing through the household.
 

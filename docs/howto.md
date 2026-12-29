@@ -208,6 +208,18 @@ its plans. Until they say yes, the trip says "Not included" with their name.
 Others may have saved nothing, so ask everyone about allergies yourself. They can change their answer on the trip
 page, and nobody can answer for them.
 
+### Looking after a child's account
+
+Under **Settings › Household**, a manager of the household can create an account for someone, if whoever
+runs the server allows it. You get a link to give them. It works once, for 24 hours, and they choose
+their own password. Later you can make a new link, sign them out, turn the account off and on, clear a lost
+second step, delete it, or release it, which makes it an ordinary account for good.
+
+You can look at the trips the account owns: open **Trips** and tick **Accounts I manage**. You can't change
+them, and you don't see its Inbox, journal, documents, packing, preferences or costs. The person sees on
+their Account page who manages it, what was done and who looked, and everyone on those trips sees it on the
+**Sharing** tab. An account that already exists can join your household, and is never managed.
+
 ### Sharing with someone on another server
 
 If your server allows it (`TX_LINKS_HOST`), the trip's **Sharing** tab can invite

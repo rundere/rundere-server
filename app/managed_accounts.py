@@ -117,11 +117,16 @@ def _shows_its_them(session: Session, user) -> None:
 
 
 # ------------------------------------------------------------------ holding
-def _hold(session: Session, user, *ids: str) -> None:
-    """The accounts, in one order, before the household (as deleting one does)."""
+def _admins_first(session: Session, user) -> None:
+    """An admin's own row is held with the other admins', before any other account."""
     person = session.get(User, user.id)
     if person is not None and person.is_admin:
-        deletion.lock_admins(session)              # always before any other account
+        deletion.lock_admins(session)
+
+
+def _hold(session: Session, user, *ids: str) -> None:
+    """The accounts, in one order, before the household (as deleting one does)."""
+    _admins_first(session, user)
     for i in sorted({user.id, *ids}):
         _hold_account(session, i)
 
@@ -195,7 +200,7 @@ def create(session: Session, user, request, *, username: str, name: str = "", em
         name = households._person_name(name)
         _hold(session, user)
     else:
-        _hold(session, user)
+        _admins_first(session, user)
         askers = households._hold_askers(session, person_id, user.id)
     me = households._mine(session, user)
     home_id = me.household_id
@@ -372,14 +377,15 @@ def use_link(session: Session, request, code: str, password: str, email: str) ->
     them.entered_by, them.entered_with, them.entered_at = them.link_by, them.link_with, _now()
     _no_link(them)
     _end_resets(session, account.id)
-    if email and email != old:
-        account.email = email
+    # What the form says, nothing included: an address left standing without a word could
+    # be the one somebody else put there, and resets would go to them.
+    account.email = email or None
+    account.email_unproven_at = _now() if email and not sure else None
+    if account.email != old:
         session.add(AccountEvent(user_id=account.id, actor_id=account.id, action="email_changed",
                                  detail=authn.mask_email(email)))
-    if email:
-        account.email_unproven_at = None if sure else _now()
     authn.set_own_password(session, account, password, "household_password_set")
-    if old and email and email != old:
+    if old and account.email != old:
         authn.tell_old_address(old, account)
     # Setting up a second step now needs no other link, as for an account just made, and
     # counts as proven, so only where a sure manager handed this one over (SPEC-17 §3.1).
