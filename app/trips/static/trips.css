@@ -780,6 +780,9 @@ details.yn-finding[open] > summary .yn-finding-caret { transform: rotate(90deg);
 .yn-costs-currency .input { width: auto; max-width: 16em; }
 .yn-costs-amt { text-align: right; white-space: nowrap; margin-left: auto; }
 .yn-costs-net { white-space: nowrap; font-weight: 600; }
+/* A cost on another server can't be opened, so its row has to say all of it (D-298). */
+.yn-costs-hosted .bp-act-title, .yn-costs-hosted .bp-act-sub { white-space: normal;
+  overflow: visible; overflow-wrap: anywhere; }
 .yn-costs-net.is-owed { color: var(--rd-success); }
 .yn-costs-net.owes { color: var(--rd-danger); }
 .yn-costs-net.square { color: var(--rd-text-muted); font-weight: 400; }

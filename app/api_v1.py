@@ -2091,6 +2091,9 @@ class TripLinkIn(BaseModel):
                                              "stops and distance are sent either way, even if "
                                              "filled in from a source link.")
     email: str | None = Field(None, description="Also email them the link. Not stored.")
+    same_person: bool = Field(False, description="Yes, this is the person of that name who was "
+                                                 "on the trip before and is on its costs or "
+                                                 "changes. Without it that is a 422: ask first.")
 
 
 class TripLinkMadeOut(BaseModel):
@@ -2142,7 +2145,8 @@ def api_invite_link(trip_id: str, body: TripLinkIn, response: Response,
     try:
         to = trip_links.check_email(user, body.email or "")
         link, code = trip_links.invite(session, user, trip, role=body.role, name=body.name,
-                                       traveler_id=body.traveler_id, details=body.details)
+                                       traveler_id=body.traveler_id, details=body.details,
+                                       same=body.same_person)
     except trip_links.Refused as e:
         raise HTTPException(status_code=422, detail=str(e)) from None
     response.headers["Cache-Control"] = "no-store"
@@ -4761,6 +4765,9 @@ class ExpensesOut(BaseModel):
     # the trip's and those already used; list every other code after these.
     suggested_currencies: list[str] = []
     default_currency: str | None = None    # what a new expense starts in
+    # On a trip from another server (`hosted_on`, D-298): how many more of the caller's
+    # costs there are than `expenses` holds. The totals and balances include them.
+    unlisted: int = 0
 
 
 class ExpenseIn(BaseModel):
@@ -4904,16 +4911,11 @@ def _user_names(session: Session, ids) -> dict[str, str]:
 
 def _expense_out(e, shares, nm: dict[int, str], trip_currency: str | None,
                  comments=None) -> ExpenseOut:
-    from decimal import ROUND_HALF_UP, Decimal
-    converted = None
-    if e.rate is not None:
-        q = expenses_svc.quantum(trip_currency or e.currency)
-        converted = format((Decimal(e.amount) * Decimal(e.rate))
-                           .quantize(q, rounding=ROUND_HALF_UP).normalize(), "f")
     return ExpenseOut(
         id=e.id, trip_id=e.trip_id, kind=e.kind, title=e.title, amount=e.amount,
         currency=e.currency, rate=e.rate, rate_source=e.rate_source, rate_date=e.rate_date,
-        amount_in_trip_currency=converted, spent_on=e.spent_on, payer_id=e.payer_id,
+        amount_in_trip_currency=expenses_svc.converted(e, trip_currency),
+        spent_on=e.spent_on, payer_id=e.payer_id,
         payer_name=nm.get(e.payer_id, ""), split=e.split,
         shares=[ExpenseShareOut(traveler_id=s.traveler_id, name=nm.get(s.traveler_id, ""),
                                 amount=s.amount) for s in shares],
@@ -4933,9 +4935,13 @@ def _one_expense_out(session: Session, trip: Trip, e, user=None) -> ExpenseOut:
 
 def expenses_overview(session: Session, trip: Trip, user=None) -> ExpensesOut:
     """What `user` can see of the trip's costs (D-183): the expenses they're on
-    or entered, balances and suggested payments from those, and their plan."""
+    or entered, balances and suggested payments from those, and their plan. On a trip
+    from another server, what that server sent of it."""
+    from app import linked_trips
+    if (sent := linked_trips.costs(session, user, trip)) is not None:
+        return _hosted_expenses(session, trip, sent)
     rows, smap = expenses_svc.visible_expenses(session, trip, user)
-    summ = expenses_svc.summarize(session, trip, user)
+    summ = expenses_svc.summarize(session, trip, user, (rows, smap))
     cmap = expenses_svc.comments_of(session, [e.id for e in rows])
     users = _user_names(session, [c.author_id for cs in cmap.values() for c in cs])
     ids = {*summ.net, *[e.payer_id for e in rows],
@@ -4959,6 +4965,44 @@ def expenses_overview(session: Session, trip: Trip, user=None) -> ExpensesOut:
         plan=plan_out(session, trip, user, rows),
         suggested_currencies=expenses_svc.suggested_currencies(session, trip, user),
         default_currency=expenses_svc.default_currency(session, trip, user))
+
+
+LEFT_THE_TRIP = "Someone no longer on the trip"
+
+
+def _hosted_expenses(session: Session, trip: Trip, sent: dict) -> ExpensesOut:
+    """The caller's costs on a linked trip, read-only (D-298). Every number is the host's:
+    nothing is added up here, because the list may not be all of it. There is no plan and
+    nothing to start a new cost from."""
+    roster = expenses_svc._roster(session, trip.id)
+    nm = expenses_svc.names(session, roster)
+
+    def who(tid, n: int = 1) -> tuple[int, str]:
+        # The apps tell a list's people apart by their id.
+        return (tid, nm[tid]) if tid in nm else (-n, LEFT_THE_TRIP)
+
+    def people(rows):
+        return [(*who(r["person"], n), r) for n, r in enumerate(rows, 1)]
+    expenses = []
+    for c in sent["list"]:
+        payer_id, payer = who(c["paid_by"])
+        expenses.append(ExpenseOut(
+            id=c["id"], trip_id=trip.id, kind=c["kind"], title=c["title"], amount=c["amount"],
+            currency=c["currency"], rate=c["rate"], amount_in_trip_currency=c["converted"],
+            spent_on=c["date"], payer_id=payer_id, payer_name=payer, split=c["split"],
+            shares=[ExpenseShareOut(traveler_id=t, name=n, amount=s["amount"])
+                    for t, n, s in people(c["shares"])], category=c["category"]))
+    transfers = []
+    for t in sent["transfers"]:
+        (a, a_name), (b, b_name) = who(t["from"]), who(t["to"], 2)
+        transfers.append(TransferOut(from_id=a, from_name=a_name, to_id=b, to_name=b_name,
+                                     amount=t["amount"]))
+    return ExpensesOut(
+        currency=sent["currency"], total=sent["total"], expenses=expenses,
+        balances=[BalanceOut(traveler_id=t, name=n, paid=b["paid"], share=b["share"],
+                             net=b["net"]) for t, n, b in people(sent["balances"])],
+        transfers=transfers, unlisted=sent["unlisted"],
+        unconverted=[e.id for e in expenses if e.amount_in_trip_currency is None])
 
 
 def _budget_out(line, actual: str = "0", nm: dict[int, str] | None = None) -> BudgetItemOut:

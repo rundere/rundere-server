@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
+from sqlalchemy import false, or_, select, true
 from sqlalchemy.orm import Session
 
 from app import scope
@@ -114,6 +115,14 @@ def _rate(value) -> Decimal | None:
 
 def _fmt(d: Decimal | None) -> str | None:
     return None if d is None else format(d.normalize(), "f")
+
+
+def converted(e, trip_currency: str | None) -> str | None:
+    """An expense's amount in the trip's currency, as it is shown; None without a rate."""
+    if e.rate is None:
+        return None
+    return _fmt((Decimal(e.amount) * Decimal(e.rate)).quantize(
+        quantum(trip_currency or e.currency), rounding=ROUND_HALF_UP))
 
 
 # --------------------------------------------------------------------------- rates
@@ -587,11 +596,17 @@ def can_see_expense(session: Session, user, e: TripExpense) -> bool:
 
 
 def visible_expenses(session: Session, trip: Trip, user) -> tuple[list[TripExpense], dict]:
-    """(the expenses this person can see, their shares by expense id)."""
-    rows = expenses_of(session, trip.id)
-    smap = share_map(session, [e.id for e in rows])
-    seen = [e for e in rows if can_see(user, e.owner_id, expense_people(e, smap.get(e.id, [])))]
-    return seen, smap
+    """(the expenses this person can see, their shares by expense id). `can_see`, asked of
+    the database: a trip can have thousands that aren't theirs."""
+    theirs = []
+    if (uid := getattr(user, "id", None)) is not None:
+        theirs.append(TripExpense.owner_id == uid)
+    if (tid := getattr(user, "traveler_id", None)) is not None:
+        theirs += [TripExpense.payer_id == tid, TripExpense.id.in_(
+            select(TripExpenseShare.expense_id).where(TripExpenseShare.traveler_id == tid))]
+    rows = expenses_of(session, trip.id,
+                       true() if scope.unrestricted(user) else or_(false(), *theirs))
+    return rows, share_map(session, [e.id for e in rows])
 
 
 # --------------------------------------------------------------------------- comments (D-185)
@@ -629,8 +644,8 @@ def can_delete_comment(user, c: TripExpenseComment) -> bool:
 
 
 # --------------------------------------------------------------------------- reads
-def expenses_of(session: Session, trip_id: str) -> list[TripExpense]:
-    return (session.query(TripExpense).filter(TripExpense.trip_id == trip_id)
+def expenses_of(session: Session, trip_id: str, *where) -> list[TripExpense]:
+    return (session.query(TripExpense).filter(TripExpense.trip_id == trip_id, *where)
             .order_by(TripExpense.spent_on.desc(), TripExpense.created_at.desc()).all())
 
 
@@ -669,14 +684,14 @@ class Summary:
     total: Decimal = Decimal(0)                                 # trip spend, settlements excluded
 
 
-def summarize(session: Session, trip: Trip, user=None) -> Summary:
+def summarize(session: Session, trip: Trip, user=None, seen=None) -> Summary:
     """Balances in the trip's expense currency (D-176, D-177), from the expenses
     `user` can see (D-183). Every expense someone is on is visible to them, so
     their own balance is always complete; other people's are as far as they can
-    see."""
+    see. `seen`: what `visible_expenses` said for `user`, when the caller has it."""
     cur = trip.expense_currency
     s = Summary(currency=cur)
-    rows, smap = visible_expenses(session, trip, user)
+    rows, smap = visible_expenses(session, trip, user) if seen is None else seen
     me = getattr(user, "traveler_id", None)
     roster = _roster(session, trip.id)
     for tid in (roster if scope.unrestricted(user) else [t for t in roster if t == me]):

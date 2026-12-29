@@ -1,6 +1,6 @@
 # SPEC-14 — Linked trips: sharing a trip between two servers
 
-Status: **proposed 2026-12-22; agreed by merging. Built so far: D-285, D-284, `origins`, the host side (§3 to §5), the guest side (§6) and editing the timeline (§9) (§12).**
+Status: **proposed 2026-12-22; agreed by merging. Built so far: D-285, D-284, `origins`, the host side (§3 to §5), the guest side (§6), editing the timeline (§9) and reading costs (D-298) (§12).**
 Release: **5.3**, viewing (§1 to §8) and editing (§9) together, with import and households
 (owner, 2026-12-23). Where this spec says 5.4, it means the second step of the build. So a
 released traveller's link can edit from the start. Both steps are
@@ -152,6 +152,32 @@ port. The host must be reachable from it.
     guest's server.
   - **Only the owner is shown that somebody is on another server.** Editors see who changed
     an item, and an assistant that somebody else wrote some of it.
+- **D-298 — A traveller reads the costs they are part of, as the host has them.** Settled
+  while building it. For a traveller whose server takes part in editing, and reads costs (§8).
+  - **Which costs:** the ones they paid or have a share in, by the same function as a local
+    traveller's view (D-183). Not one they only entered for others, which would need an
+    account.
+  - **What is sent of one:** its title, date, category, amount and currency, the host's rate and
+    converted amount, who paid, and each share.
+  - **What isn't,** though a local traveller sees it: notes, comments, where it was logged, and
+    which item it belongs to. The first two are free text, a comment's author may not be on the
+    trip, and a place is where somebody was. Never the plan, a file or who entered a cost.
+  - **People are named only while they are on the trip.** Someone who has left it but is on a
+    cost is "someone no longer on the trip", also where a local traveller still sees the name.
+  - **Nobody gets another person's costs by having their name.** When the owner types the name
+    of someone who left the trip but is on a cost or a change of it, nobody is invited until the
+    owner says that it is the same person. For someone else they give a name that tells the two
+    apart, because names are unique among a person's own people (D-265). The API answers `422`
+    until `same_person` is sent.
+  - **The totals, balances and suggested payments are the host's numbers.** The guest's server
+    adds nothing up and keeps no cost rows: the block stays one document on the link, so it is
+    in no total, archive or export there.
+  - **Nothing says that there are other costs.** Without a cost of their own they aren't sent
+    the trip's currency either, because the first cost anyone enters sets it.
+  - **Costs never stop the trip.** They take the room it leaves (§4), and the newest are listed.
+    The rest are counted, and are in the totals. If a stored amount can't be added up, or the
+    whole doesn't fit the schema, no costs are sent. On the guest's server, costs that don't fit the
+    schema, or name a person twice in one list, are left out as a whole, and the trip is read without them.
 
 ## 3. Invitations
 
@@ -201,8 +227,8 @@ port. The host must be reachable from it.
 
 **Never:** journals (D-134), documents, captures and who captured an item, Discover
 findings, packing, anyone's preferences or nationality, emails, usernames and account
-ids. Nothing says that something was left out, except costs, which say so as they do
-today.
+ids. Nothing says that something was left out, except costs of the person's own that the
+list had no room for (D-298).
 
 A viewer on the same server sees booking references and item notes. A linked copy goes to
 a server someone else runs and can't be called back, so here the owner chooses, per
@@ -231,6 +257,8 @@ edits the items. The invitation screen says so, and that a copy can't be called 
 cancellation reason crosses with the trip's notes, and an item that is only a proposal
 (D-252) with the proposed times, with who proposed them if they are on the trip. Each item
 also carries its version (§9). A viewer, and a server that can't edit, gets none of it.
+The costs are a block of their own (D-298), for a server that asked for them (§8): a change
+to one changes the document's `ETag` and no item's version.
 
 The payload is one JSON document, `schemas/link/v1/trip.schema.json`
 (`additionalProperties: false`). It is checked against the schema before it is sent, and
@@ -245,7 +273,9 @@ treats as an opaque string:
 
 A trip has at most 2,000 timeline items, 200 people, 5 MB, and 5,000 names in all of its
 items' "who it is for" together (an item for everyone names nobody). Over that the answer is
-`413`, and a trip with too many items or names can't be shared in the first place.
+`413`, and a trip with too many items or names can't be shared in the first place. At most
+1,000 costs are listed, with 5,000 shares, in 1 MB, and only in what the trip leaves of its 5 MB.
+With over 400 balances or suggested payments, or no room for those, no costs are sent.
 
 ## 5. The host side
 
@@ -319,8 +349,8 @@ a link credential works nowhere else.
 - **Changes** are counted apart from a link's other requests: 240 an hour, and in the
   database 1,000 a day for one traveller on one trip, whichever link they came by, so that
   leaving and being invited again starts no new count. They add at most 500 items a year, and
-  none to a trip that has 1,500. A change may not take the trip over 4 MB or 4,000 names
-  (§4), unless it was and the change makes it smaller: the rest is for the people on the
+  none to a trip that has 1,500. A change may not take the trip, without its costs, over 4 MB
+  or 4,000 names (§4), unless it was and the change makes it smaller: the rest is for the people on the
   host, because over §4's own limits every link of the trip stops. One request is at most 256 KB.
   A link has two changes in hand at most, in each process: a third gets its `429` at once,
   because each one that waits for the trip holds a database connection.
@@ -380,7 +410,7 @@ can sign in.
 `created_at`. For joining: `invite_hash`, so that the same invitation finds the same row
 after a lost answer or a double click. For a changed host: `seen_server_id`. For
 editing (§9): `editing`, whether the host takes changes, and `you`, its reference for the
-person who joined. For refreshing: `tried_at`, `next_at`, `failures`, and `claim` with `claim_until`, which let one
+person who joined. `costs`: what the host sent of their costs (D-298), or null. For refreshing: `tried_at`, `next_at`, `failures`, and `claim` with `claim_until`, which let one
 process at a time ask the host and write.
 
 | `state` | Means | Refreshed |
@@ -427,6 +457,7 @@ username, and this server's id and address. The page says so before they press J
 | Home, Next up, countdowns, trip lists, map, PDF, calendar-like views | Included |
 | Matching the next trip's theme (D-259) | Included |
 | Journal | Allowed, attached by the soft link. Removing the trip unlinks entries and never deletes them |
+| Costs | Theirs, read-only, when the host sends them (D-298): a Costs tab without a plan, and the API's and MCP's ordinary reads, where `plan` is null. Every way to add, change, settle or comment refuses. Gone once the host says that they are a viewer, or sends none |
 | Discover and packing | Not yet. Later for a traveller: their own, kept on their server |
 | Archive (D-241) | Left out, except the person's own journal entries. The README says so |
 | Deleting the account (D-242) | Tells the host, deletes the copy and the credential. A host that can't be reached doesn't stop it |
@@ -501,6 +532,10 @@ leaving, inviting and removing are recorded there without them.
   editing` when it asks for the trip. A host that takes changes answers a traveller with
   `editing: true` and the rest of §4's third column. Without either, everything stays
   read-only, so an older server on one side needs nothing.
+- **Costs are agreed in the same way, by a word of their own** (D-298): `Rundere-Accepts:
+  editing,costs`. `editing` alone means what it meant before, and is answered without them, a
+  change's answer included. `costs` alone gets nothing. The words are separated by a comma and
+  no space, because a host from before costs compares each as it stands.
 - **iOS and Android** need no update to show a linked trip: it is a trip with
   `my_role: viewer` and `can_edit: false`. New optional fields on `TripSummary`,
   `hosted_on` and `refreshed_at`, let them label it. When the host takes changes `my_role` is
@@ -513,9 +548,9 @@ leaving, inviting and removing are recorded there without them.
 
 ## 9. Editing (5.4)
 
-A traveller changes the timeline of a linked trip from their own server. Discover and
-packing of their own, filing captures (logging sends the item to the host, the capture never
-leaves the guest's server) and costs, read-only, come after it. Entering costs across servers
+A traveller changes the timeline of a linked trip from their own server, and reads the costs
+they are part of (D-298). Discover and packing of their own, and filing captures (logging sends
+the item to the host, the capture never leaves the guest's server) come after it. Entering costs across servers
 is a later decision, because a balance must not depend on a server being up.
 
 **A change goes through.** Ben's app writes to his server as now. His server sends the change
@@ -592,6 +627,8 @@ The first is `scripts/check_links.py`: two real servers, one on Postgres when gi
   host, edit through the host, remove, leave.
 - The payload for each role holds nothing outside §4, checked on a trip that has a
   journal, documents, packing, costs and proposals.
+- The balances a guest reads are the ones a local traveller in their place reads. A cost they
+  aren't part of changes nothing in the document, its `ETag` included.
 - Another account on either server, and an admin, can't see the link or the copy.
 - Every write route refuses a linked trip (§6.2).
 - A lost answer to **Join** can be retried. A second person can't use the same code.
@@ -616,4 +653,5 @@ The first is `scripts/check_links.py`: two real servers, one on Postgres when gi
 Migrations: 0065 (`trip_share_requests`, D-285), 0066 (`origins`), then one each for the
 host side (`trip_links`) and the guest side (`linked_trips`,
 `traveler_identities.link_id`), and 0073 (after 0076) for editing (`trip_link_edits`,
-`linked_trips.editing` and `you`, `origins.version`). Re-check the numbers after merging `main`.
+`linked_trips.editing` and `you`, `origins.version`), and 0077 for costs (`linked_trips.costs`).
+Re-check the numbers after merging `main`.

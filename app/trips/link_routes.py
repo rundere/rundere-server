@@ -40,6 +40,7 @@ def _page(request: Request, trip, status: int = 200, **ctx) -> HTMLResponse:
              dependencies=[Depends(authn.refuse_connected_apps)])
 def invite(trip_id: str, request: Request, role: str = Form(""), name: str = Form(""),
            traveler_id: str = Form(""), details: bool = Form(False), email: str = Form(""),
+           same_person: bool = Form(False),
            session: Session = Depends(get_session)):
     """Not a redirect like the tab's other forms: the link is shown once, and must
     not travel in an address or a cookie to get there."""
@@ -47,8 +48,10 @@ def invite(trip_id: str, request: Request, role: str = Form(""), name: str = For
     try:
         to = trip_links.check_email(me, email)
         link, code = trip_links.invite(
-            session, me, trip, role=role, name=name, details=details,
+            session, me, trip, role=role, name=name, details=details, same=same_person,
             traveler_id=int(traveler_id) if traveler_id.isdecimal() else None)
+    except trip_links.SamePerson as why:
+        return _page(request, trip, 400, was_here=why.name, email=email)
     except trip_links.Refused as why:
         return _page(request, trip, 400, error=str(why))
     sent = trip_links.send(session, to, trip, link, code) if to else None

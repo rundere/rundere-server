@@ -261,9 +261,30 @@ def walk(host: Server, guest: Server) -> None:
     ok(ben.post(f"/trips/{here}/activity/{new['id']}", data=opened))
     assert on_host("Lakeside by Ben") and "Lakeside by Ben" in names(here)
 
+    step("and reads the costs they are part of")
+    roster = ok(ana.post(f"{there}/travelers", json={"name": "Cleo Example"})).json()
+    people = {t["display_name"]: t["id"] for t in roster["travelers"]}
+    benji, cleo = people["Benji Example"], people["Cleo Example"]
+
+    def spend(title: str, *on: int) -> None:
+        ok(ana.post(f"{there}/expenses", json={
+            "title": title, "amount": "90", "currency": "EUR", "payer_id": cleo,
+            "traveler_ids": list(on)}))
+    spend("Rental car", cleo, benji)
+    spend("Surprise cake", cleo)
+    assert refresh(here) == f"/trips/{here}"
+    costs = ok(ben.get(f"/api/v1/trips/{here}/expenses")).json()
+    assert [e["title"] for e in costs["expenses"]] == ["Rental car"] and costs["total"] == "90"
+    assert {b["net"] for b in costs["balances"]} == {"45", "-45"}, costs["balances"]
+    page = ok(ben.get(f"/trips/{here}")).text
+    assert "owes 45.00 EUR" in page and "Surprise cake" not in page
+    ok(ben.post(f"/api/v1/trips/{here}/expenses", json={
+        "title": "Mine", "amount": "1", "currency": "EUR", "payer_id": 1}), 403)
+
     ok(ana.delete(f"{there}/links/{link}"))
     ok(ben.post(f"{mine}/{new['id']}/unlock"), 404)
     copy(here, 404)
+    ok(ben.get(f"/api/v1/trips/{here}/expenses"), 404)
     assert on_host("Lakeside by Ben")["starts_at"]
 
     step("the trip is deleted on the host")

@@ -10,6 +10,9 @@ balance out on its own. The gates are the API's:
 - only the people on a cost see it (D-183): an expense the caller can't see is a
   404 exactly like a missing one, for reads and writes alike.
 
+On a trip from another server the tab shows what its host sent of the person's own costs
+(D-298), and nothing can be opened or changed.
+
 Location (YONDER-212) is captured by the iOS app only. The web shows a stored one
 (its label, or a map link) and never captures or edits it.
 """
@@ -77,8 +80,11 @@ def default_sub(trip, today: str, *, has_actuals: bool) -> str:
 def costs_context(session: Session, trip, user, sub: str = "") -> dict:
     """Everything the Costs tab renders, for `user` (D-183). `sub` is the open
     sub-tab, "actual" or "plan" (YONDER-221)."""
+    from app import linked_trips
     from app.api_v1 import expenses_overview
     ov = expenses_overview(session, trip, user)
+    hosted = (linked_trips.link_client.host_name(linked_trips.of(session, trip).host_url)
+              if linked_trips.costs(session, user, trip) is not None else None)
     me = getattr(user, "traveler_id", None)
     cur = ov.currency
     rows = []
@@ -91,7 +97,10 @@ def costs_context(session: Session, trip, user, sub: str = "") -> dict:
                           if e.amount_in_trip_currency and e.currency != cur else None),
             "unconverted": e.rate is None,
             "spent_on": e.spent_on, "payer": e.payer_name,
-            "for": ", ".join(s.name for s in e.shares),
+            # A hosted cost can't be opened, so an uneven split is said here.
+            "for": ", ".join(f"{s.name} {_money(s.amount, e.currency)}"
+                             if hosted and e.split == expenses_svc.EXACT
+                             and e.kind == expenses_svc.EXPENSE else s.name for s in e.shares),
             "category": _CATEGORY_LABELS.get(e.category, e.category),
             "comments": len(e.comments),
             "place_label": e.place_label,
@@ -130,7 +139,9 @@ def costs_context(session: Session, trip, user, sub: str = "") -> dict:
                 "proposed": b.proposed,           # D-252: not in the totals
                 "cancelled": b.cancelled})        # D-268: nor is this
     can_edit = scope.can_edit_trip(session, user, trip)
-    if sub not in ("actual", "plan"):
+    if hosted:
+        sub = "actual"
+    elif sub not in ("actual", "plan"):
         sub = default_sub(trip, clock.today_for(session, user), has_actuals=bool(rows))
     return {"costs": {
         "sub": sub, "lines": lines,
@@ -142,7 +153,7 @@ def costs_context(session: Session, trip, user, sub: str = "") -> dict:
         "planned": (_money(plan.planned, cur)
                     if plan and cur and Decimal(plan.planned) else None),
         "by_category": by_category,
-        "can_edit": can_edit,
+        "can_edit": can_edit, "hosted": hosted, "unlisted": ov.unlisted,
         "has_roster": bool(expenses_svc._roster(session, trip.id)),
         # One person on the trip: nobody to owe or settle with, so balances
         # would only repeat the total (owner, 2026-10-12).

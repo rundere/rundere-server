@@ -1,8 +1,9 @@
 {# The Costs tab (YONDER-212, YONDER-221, YONDER-223, SPEC-10). Two parts (D-178): the
    Plan — what the trip should cost — and Actual — what was really spent. Every
    figure comes from app/expenses.py; the caller only sees the costs they're on
-   or entered (D-183). #}
-<div id="costs-section" class="yn-sec" data-sub="{{ costs.sub }}">
+   or entered (D-183). `hosted`: a trip on another server (SPEC-14 §4, D-298), whose
+   host sends what was spent and no plan. #}
+<div id="costs-section" class="yn-sec{% if costs.hosted %} yn-costs-hosted{% endif %}" data-sub="{{ costs.sub }}">
 <span id="sec-costs" class="yn-anchor"></span>
 <div class="bp-timeline-head">
   <div class="yn-sec-title">
@@ -23,6 +24,10 @@
 <p class="bp-empty">Add the trip's travellers first — costs are for the people on the trip.</p>
 {% else %}
 
+{% if costs.hosted %}
+<p class="bp-trip-notes yn-any-text">The costs you're part of, as <strong>{{ costs.hosted }}</strong>
+  sent them. They can only be added or changed there, and notes and comments on them stay there.</p>
+{% else %}
 {# Plan | Actual, in the order the work happens (YONDER-223); which one opens
    follows the trip's dates (D-188, costs.default_sub). #}
 <div class="yn-subtabs" role="tablist" aria-label="Plan or actual">
@@ -31,10 +36,11 @@
   <button type="button" role="tab" class="yn-subtab" data-sub="actual" data-action="costs-sub" data-costs-sub="actual">
     Actual{% if costs.total %} · {{ costs.total }}{% endif %}</button>
 </div>
+{% endif %}
 
 {# ---------------------------------------------------------------- Actual #}
 <div class="yn-subpanel" data-sub="actual">
-{% if not costs.rows %}
+{% if not costs.rows and not costs.unlisted %}
 <p class="bp-empty">Nothing spent yet.{% if costs.can_edit %} Add an expense, or log them on the go in the app.{% endif %}</p>
 {% else %}
 <section class="bp-group">
@@ -59,8 +65,8 @@
     {% if costs.unconverted %}
     <p class="bp-muted">{{ costs.unconverted }} expense{{ 's' if costs.unconverted != 1 }}
       in another currency {{ 'have' if costs.unconverted != 1 else 'has' }} no rate yet and
-      {{ 'are' if costs.unconverted != 1 else 'is' }} left out of the totals. Add a rate to include
-      {{ 'them' if costs.unconverted != 1 else 'it' }}.</p>
+      {{ 'are' if costs.unconverted != 1 else 'is' }} left out of the totals.{% if not costs.hosted %} Add a rate to include
+      {{ 'them' if costs.unconverted != 1 else 'it' }}.{% endif %}</p>
     {% endif %}
   </div>
 </section>
@@ -120,16 +126,21 @@
         {% if r.converted %}<div class="bp-act-sub">≈ {{ r.converted }}</div>{% endif %}
         {% if r.unconverted %}<div class="bp-act-sub">no rate</div>{% endif %}
       </div>
+      {% if not costs.hosted %}
       <button class="btn btn-ghost bp-sm" hx-get="/trips/{{ trip.id }}/costs/{{ r.id }}/edit"
               hx-target="#modal-root">{{ 'Edit' if costs.can_edit else 'View' }}</button>
+      {% endif %}
     </div>
     {% endfor %}
   </div>
+  {% if costs.unlisted %}<p class="bp-muted">{{ costs.unlisted }} more {{ 'costs aren' if costs.unlisted != 1 else 'cost isn' }}'t listed here. The totals and
+    balances include {{ 'them' if costs.unlisted != 1 else 'it' }}.</p>{% endif %}
 </section>
 {% endif %}
 </div>
 
 {# ---------------------------------------------------------------- Plan #}
+{% if not costs.hosted %}
 <div class="yn-subpanel" data-sub="plan">
 {% if not costs.lines %}
 <p class="bp-empty">No plan yet.{% if costs.can_edit %} Plan a cost — a flight, the hotel, a day's food —
@@ -195,6 +206,7 @@
 {% endif %}
 {% endif %}
 </div>
+{% endif %}
 {% endif %}
 </div>
 </div>
