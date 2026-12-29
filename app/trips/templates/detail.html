@@ -31,9 +31,17 @@
           <a class="btn btn-ghost bp-sm" role="menuitem" href="{{ trip.adventurelog_url }}" target="_blank" rel="noopener">↗ View in AdventureLog</a>
           {% endif %}
           {% else %}
-          <button class="btn btn-ghost bp-sm" role="menuitem" {% if not al_can_push %}disabled title="{{ al_push_reason }}"{% endif %}
-                  hx-post="/trips/{{ trip.id }}/push-adventurelog"
-                  hx-target="#push-msg" hx-swap="innerHTML" hx-disabled-elt="this">Push to AdventureLog</button>
+          <form hx-post="/trips/{{ trip.id }}/push-adventurelog" hx-target="#push-msg" hx-swap="innerHTML"
+                style="margin:0;white-space:normal;max-width:280px">
+            <button class="btn btn-ghost bp-sm" type="submit" {% if not al_can_push %}disabled title="{{ al_push_reason }}"{% endif %}
+                    hx-disabled-elt="this">Push to AdventureLog</button>
+            {% if al_can_push %}
+            <label class="bp-trip-notes" style="display:flex;gap:8px;align-items:flex-start;margin:4px 12px 8px">
+              <input type="checkbox" name="public" value="1">
+              <span>Make it public. Anyone who can reach your AdventureLog may see the trip and what you push to it, with addresses and booking references.</span>
+            </label>
+            {% endif %}
+          </form>
           {% endif %}
         </div>
       </details>
