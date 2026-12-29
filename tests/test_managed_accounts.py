@@ -22,6 +22,7 @@ from app.models import (AccountDeletion, AccountEvent, HouseholdMember, JournalE
                         PasswordResetToken, ServerSetting, TravelerIdentity, Trip, TripActivity,
                         TripExpense, TripMember, TripTraveler, User)
 from tests.test_household_second_step import home  # noqa: E402, F401  (St family, Ana manages)
+from tests.test_two_accounts import _operations  # noqa: E402
 from tests.test_second_step import (PW, _access, _all_right, _bearer, _browser, _code,  # noqa: E402
                                     _confirmed, _enrol, _require, _round_trip, _signed_in,
                                     _sso, _user,
@@ -368,6 +369,34 @@ def test_a_view_changes_nothing_and_takes_nothing_away(seen):
         assert s.get(Trip, own).name == "Kit's lake week"
         user = s.get(User, seen["ana"])
         assert own not in {t.id for t in archive.trips_for(s, user)}
+
+
+def test_no_address_of_a_trip_shows_or_changes_more(seen):
+    """Every route with a trip in it, as the manager: no proposal, no cost, no change."""
+    with SessionLocal() as s:
+        ids = {"trip_id": seen["own"], "traveler_id": str(s.get(User, seen["kid"]).traveler_id),
+               "expense_id": s.query(TripExpense.id).filter_by(trip_id=seen["own"]).scalar(),
+               "activity_id": s.query(TripActivity.id).filter_by(trip_id=seen["own"],
+                                                                 type="dining").scalar()}
+
+    def rows():
+        with SessionLocal() as s:
+            return [sorted(str([getattr(r, c.key) for c in model.__table__.columns])
+                           for r in s.query(model).filter(col == seen["own"]))
+                    for model, col in ((Trip, Trip.id), *((m, m.trip_id) for m in (
+                        TripActivity, TripTraveler, TripMember, TripExpense, JournalEntry)))]
+    before, ana, bad, n = rows(), _signed_in(seen["ana"], mfa=False), [], 0
+    for method, path, _ in _operations():
+        if "{trip_id}" not in path:
+            continue
+        n += 1
+        kw = {} if method == "get" else {"json": {}} if path.startswith("/api") else {"data": {}}
+        r = ana.request(method, re.sub(r"{(\w+)}", lambda m: ids.get(m[1], "1"), path), **kw)
+        if (r.status_code >= 500 or "Secret maybe" in r.text or "Hidden ice cream" in r.text
+                or rows() != before):
+            bad.append(f"{method} {path}: {r.status_code}")
+            before = rows()
+    assert n > 100 and not bad, "\n".join(bad)
 
 
 def test_it_is_in_no_list_unless_asked_for(seen):

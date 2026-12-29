@@ -116,6 +116,8 @@ class _Older:
         if name == "manifest" and isinstance(doc, dict) and "server_id" not in doc:
             self.old = True
             doc["server_id"] = ""
+        if name == "account" and isinstance(doc, dict) and isinstance(doc.get("household"), dict):
+            doc["household"].setdefault("managed", False)     # and only read: nothing comes of it
         if not self.old or not isinstance(doc, dict):
             return
         if name == "account":

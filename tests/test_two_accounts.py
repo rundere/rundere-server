@@ -192,7 +192,7 @@ class Person:
         for who, role in ((u, "manager"), (friend, "member")):
             add(m.HouseholdMember, user_id=who.id, household_id=family.id, role=role)
         # An account the household looks after (SPEC-16 §4.1).
-        kid = add(m.User, username=f"{k}-kid", auth_source="local")
+        kid = add(m.User, username=f"{name}-kid", auth_source="local")
         add(m.HouseholdMember, user_id=kid.id, household_id=family.id, role="member",
             managed=True, managed_by=uid, managed_at=NOW)
         invited = add(m.HouseholdInvite, household_id=family.id, created_by=uid,
