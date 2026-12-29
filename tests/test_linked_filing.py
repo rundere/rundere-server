@@ -2,6 +2,7 @@
 there. The host is tests/test_linked_edits.py's. All data is invented."""
 import copy
 import json
+import re
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -19,6 +20,7 @@ from app.db import SessionLocal
 from app.resolving import resolve_pending
 
 SUBJECT = "Confidential subject"
+PRICE = re.compile(r"\b431\b")              # not as part of a port or an id
 
 
 def _stay(name="Hotel Example", ref="SAME01", status="confirmed"):
@@ -108,7 +110,7 @@ def test_the_person_picks_sees_what_goes_and_sends(me, host, inbox):      # noqa
     for said in (f"What {host.name} will get", "Hotel Example", "SAME01", "can't be called back",
                  f"Save &amp; send to {host.name}", "Nothing has been sent yet"):
         assert said in page, said
-    assert SUBJECT not in page.split("will get")[1] and "431" not in page.split("will get")[1]
+    assert SUBJECT not in page.split("will get")[1] and not PRICE.search(page.split("will get")[1])
     assert "and_approve" not in page and "Don’t log costs" not in page
 
     page = _send(me, item, trip_id)
@@ -119,7 +121,7 @@ def test_the_person_picks_sees_what_goes_and_sends(me, host, inbox):      # noqa
                                       "endWhen": "2031-05-05", "confirmation": "SAME01",
                                       "address": "Lisbon, PT"} | {
         "address": sent["item"]["values"]["address"]}
-    assert SUBJECT not in json.dumps(host.sent) and "431" not in json.dumps(host.sent)
+    assert SUBJECT not in json.dumps(host.sent) and not PRICE.search(json.dumps(host.sent))
     there = _items(trip_id)["Hotel Example"]
     assert _get(item).commit["results"][0]["id"] == there.id
     with SessionLocal() as s:
