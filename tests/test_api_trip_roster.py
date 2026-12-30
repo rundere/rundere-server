@@ -142,6 +142,27 @@ if DEPS:
             assert s.get(TripTraveler, {"trip_id": tid, "traveler_id": friend}) is None
             assert s.query(TripActivityTraveler).filter_by(traveler_id=friend).count() == 0
 
+    def test_the_same_new_name_on_two_trips_at_once_is_one_person(monkeypatch):
+        """The other request makes the person between this one's look and its save."""
+        from app import scope
+        me = _user("ro-twice")
+        trip_id, real, there = _create(me).json()["id"], scope.traveler_filter, []
+
+        def looked(session, user, **kw):
+            if there:
+                return real(session, user, **kw)
+            session.commit()
+            there.append(_traveller("Ro New Guest", owner_id=me.id))
+            return TravelerIdentity.id.is_(None)          # as it was a moment ago: nobody
+        monkeypatch.setattr(scope, "traveler_filter", looked)
+        r = client.post(f"/api/v1/trips/{trip_id}/travelers", headers=_h(me),
+                        json={"name": "Ro New Guest"})
+        assert r.status_code == 200, r.text
+        monkeypatch.undo()
+        with SessionLocal() as s:
+            assert [t.id for t in s.query(TravelerIdentity).filter_by(owner_id=me.id)] == there
+            assert s.query(TripTraveler).filter_by(trip_id=trip_id).one().traveler_id == there[0]
+
     def test_add_needs_exactly_one_of_id_or_name_and_a_real_traveller():
         me = _user("ro-bad")
         tid = _create(me).json()["id"]

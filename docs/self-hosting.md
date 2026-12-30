@@ -95,6 +95,15 @@ step on any server the internet can reach. It is a code from an authenticator ap
 3. Under **Users › Sign-in security**, turn on **Require a second step**. A new server's
    setup page offers this, ticked. `TX_MFA_REQUIRED=true` does it from outside the app.
 
+**Do step 2 before you make accounts for other people.** An account made by an admin who has no
+second step yet has to be confirmed by hand later, one by one, because somebody with only that
+admin's password could have made it.
+
+**Notices to a new address.** Mails about what others can see, such as an invitation to someone
+on another server or somebody joining your household, aren't sent for 90 days to an address that
+an admin typed, or that was changed by somebody signed in without a second step. The same things
+are always listed under Account.
+
 Turning it on signs out everyone who signed in without one, in browsers and apps, and
 disconnects connected assistants. API tokens go too, unless you untick that. Each person
 sets theirs up at their next sign-in, with a one-time link emailed to them, so that
@@ -239,7 +248,12 @@ can tell them apart. Run this in the second server's container after each copy:
 2. Back up.
 3. Bump the image tag and redeploy. Migrations run at start-up.
 
-Pin a version tag rather than `latest` if you want reproducible rollbacks.
+Pin a version tag rather than `latest`, so that you choose when to upgrade.
+
+**Going back to an older version** takes its image tag **and** the backup from before the
+upgrade. An older version can't read a database that a newer one has migrated: it stops at
+start-up with "Can't locate revision". So what was added since the backup is lost. Restore the
+database, the artifacts folder and the documents folder together.
 
 **Upgrading to 5.0:** AI is now off unless you turn it on. To keep reading
 booking emails and running Discover's research with your LLM, set
