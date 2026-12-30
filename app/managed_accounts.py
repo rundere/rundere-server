@@ -34,7 +34,7 @@ from __future__ import annotations
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -156,17 +156,15 @@ def _in_doubt(session: Session, user_id: str, *whats: str) -> bool:
 
 def _whose(session: Session, user, me: HouseholdMember) -> dict:
     """Whose doing something is, as the four columns of a mark say it: this manager's, and
-    when nobody is sure of a manager made lately, whoever made them answers for it. That
-    is written down now, because their place in the household can be gone by then."""
-    return {"by": user.id, "under": _under(me), "with": households._sure_word(session, user, me),
+    when nobody is sure of that manager, who is `households.responsible` for them. That is
+    written down now, because their place in the household can be gone by then."""
+    return {"by": user.id, "under": _under(session, me), "with": households._sure_word(session, user, me),
             "at": _now()}
 
 
-def _under(me: HouseholdMember) -> str | None:
-    at = deletion._aware(me.manager_at)
-    planted = (me.made_with != STEP and me.manager_by not in (None, me.user_id)
-               and at is not None and at >= _now() - second_step.IN_DOUBT)
-    return me.manager_by if planted else None
+def _under(session: Session, me: HouseholdMember) -> str | None:
+    who = households.responsible(session, me.user_id, me.household_id)
+    return None if who == me.user_id else who or ""
 
 
 def _write(mark: AccountMark, what: str, how: dict) -> None:
@@ -353,7 +351,10 @@ def make_sign_in_link(session: Session, user, request, user_id: str) -> str:
         raise Refused(_CONFIRM_FIRST)
     if not (_links_for.allow(user_id) and _links.allow(user.id)):
         raise Refused("That's enough sign-in links for today. Try again tomorrow.")
-    code = _new_link(_mark(session, user_id), user.id, word)
+    mark = _mark(session, user_id)
+    if _in_doubt(session, user_id, "entered"):
+        _shut(session, account, mark)       # as "Not us": what whoever had it connected goes
+    code = _new_link(mark, user.id, word)
     _end_resets(session, user_id)
     authn.end_sessions(session, account)
     _log(session, user_id, user.id, "household_sign_in_link")
@@ -447,16 +448,17 @@ def use_link(session: Session, request, code: str, password: str, *, email: str 
         for what in scope.MARKS:
             if _in_doubt(session, account.id, what):
                 setattr(mark, f"{what}_with", STEP)
+        mark.made_by = mark.made_under = None       # nor does it wait with whoever made it
         how["with"] = STEP
     elif them is not None and (maker := _member(session, mark.link_by)) is not None:
-        how["under"] = _under(maker)
+        how["under"] = _under(session, maker)
     _write(mark, "entered", how)
     sure, old = how["with"] == STEP, account.email
     wanted = email or (typed and mark.typed_email) or ""
     # Counted whether or not somebody has it, or waiting for it to be free would tell.
     free = _addresses.allow(wanted.lower()) if wanted else False
     if not authn.email_in_use(session, wanted, exclude_id=account.id) and free:
-        account.email, account.email_unproven_at = wanted, None if sure else _now()
+        account.email, account.email_unproven_at = wanted, None if sure else how["at"]
     elif not (keeps_address(account) and (keep or wanted)):
         # Said out loud on the page: one left standing without a word could be the one
         # somebody else put there, and resets would go to them.
@@ -668,7 +670,7 @@ def open_again(session: Session, user_id: str, actor: User | None) -> str:
         session.rollback()
         raise Refused("That account is turned off, or waiting to be deleted.")
     old = account.email
-    _shut(session, account)
+    _shut(session, account, mark)
     account.password_hash = account.password_chosen_by = None
     account.auth_source, account.external_subject, account.password_kept = "local", None, False
     account.email = account.email_unproven_at = None
@@ -682,14 +684,32 @@ def open_again(session: Session, user_id: str, actor: User | None) -> str:
     return code
 
 
-def _shut(session: Session, account: User) -> None:
-    """Nobody is in it any more, and nothing of theirs acts for it."""
-    from app import oauth
+def _shut(session: Session, account: User, mark: AccountMark) -> None:
+    """Nobody is in it any more, and nothing of theirs acts for it. What that removes, the
+    person may have set up themself: Home tells them, until they have read it."""
+    from app import integrations, oauth
     authn.end_sessions(session, account)
-    oauth.end_all(session, account)
     _end_resets(session, account.id)
+    gone = [integrations.LABELS[c.kind] for c in session.query(UserIntegration).filter(
+        UserIntegration.user_id == account.id).order_by(UserIntegration.kind)]
     session.query(UserIntegration).filter(UserIntegration.user_id == account.id).delete(
         synchronize_session=False)
+    apps, tokens = oauth.end_all(session, account)
+    gone += [f"{n} {what}{'s' if n > 1 else ''}" for n, what in (
+        (apps, "connected app"), (tokens, "API token")) if n]
+    if gone:
+        mark.removed = "; ".join([*filter(None, [mark.removed]), *gone])[:255]
+
+
+def removed(session: Session, user) -> str | None:
+    """What was removed from this person's account while it waited."""
+    mark = session.get(AccountMark, user.id) if user is not None else None
+    return mark.removed if mark is not None else None
+
+
+def removed_read(session: Session, user) -> None:
+    session.query(AccountMark).filter(AccountMark.user_id == user.id).update({"removed": None})
+    session.commit()
 
 
 def allow_sso(session: Session, admin: User, user_id: str) -> None:
@@ -712,13 +732,16 @@ def admin_switched(session: Session, user_id: str) -> None:
 # ------------------------------------------------------------------ what only a password did
 def hold_back(session: Session, since: datetime, ids: set[str]) -> None:
     """What these managers' passwords alone did to accounts since then waits, wherever the
-    accounts are now, and links that weren't used end. What a sure session did stays."""
-    M = AccountMark
+    accounts are now, and links that weren't used end. What a sure session did stays, and
+    what a manager did whom they made longer ago (SPEC-17 §3.2)."""
+    M, H = AccountMark, HouseholdMember
+    older = session.query(H.user_id).filter(H.role == households.MANAGER, H.manager_at < since)
     for what in scope.MARKS:
         by, under, how, at = (getattr(M, f"{what}_{c}") for c in ("by", "under", "with", "at"))
-        session.query(M).filter(or_(by.in_(ids), under.in_(ids)), how.is_(None), at >= since).update(
+        session.query(M).filter(
+            or_(by.in_(ids), and_(under.in_(ids), or_(by.is_(None), by.notin_(older)))),
+            how.is_(None), at >= since).update(
             {how.key: PAUSED}, synchronize_session="fetch")
-    H = HouseholdMember
     session.query(H).filter(H.managed.is_(True), H.joined_with.is_(None), H.user_id.in_(
         session.query(M.user_id).filter(M.made_with == PAUSED))).update(
         {"joined_with": PAUSED}, synchronize_session="fetch")
@@ -745,6 +768,15 @@ def account_gone(session: Session, user_id: str) -> None:
     """An account is deleted: its own marks go. What it did to others stays marked, without
     it, and for what it answered for there is nobody left but an admin."""
     M = AccountMark
+    own = _mark(session, user_id)
+    if own is not None:
+        # An account that was itself in question made others: they are as doubtful as it was.
+        what = next((w for w in scope.MARKS if getattr(own, f"{w}_at") is not None
+                     and getattr(own, f"{w}_with") != STEP), None)
+        if what is not None:
+            session.query(M).filter(M.made_by == user_id).update(
+                {f"made_{c}": getattr(own, f"{what}_{c}") for c in ("by", "under", "with", "at")},
+                synchronize_session="fetch")
     session.query(M).filter(M.user_id == user_id).delete(synchronize_session="fetch")
     for what in scope.MARKS:
         by, under = getattr(M, f"{what}_by"), getattr(M, f"{what}_under")
@@ -786,8 +818,8 @@ def _asked_surely(session: Session, rec: AccountDeletion) -> bool:
 
 
 def _asked(mark: AccountMark, what: str) -> str | None:
-    """Who is asked about it: whoever made the manager who did it, when nobody was sure of
-    that one, or else that one."""
+    """In whose name it was done: whoever was responsible for the manager who did it, when
+    nobody was sure of that one, or else that one."""
     under = getattr(mark, f"{what}_under")
     return getattr(mark, f"{what}_by") if under is None else under or None
 
@@ -799,18 +831,18 @@ def _open_questions(session: Session, user, user_id: str | None = None) -> dict[
     M, H = AccountMark, HouseholdMember
     session.flush()
     me = scope.household_of(session, user) if scope.is_household_manager(session, user) else None
-    mine = set() if me is None or not _is(session, me, scope.sure_managers(session)) else {
-        i for (i,) in session.query(H.user_id).filter(
-            H.household_id == me.household_id, H.managed.is_(True))}
-    rows = session.query(M).filter(scope.mark_in_doubt(session), or_(M.user_id.in_(mine), *(
+    here = {} if me is None else {i: me.household_id for (i,) in session.query(H.user_id).filter(
+        H.household_id == me.household_id, H.managed.is_(True))}
+    rows = session.query(M).filter(scope.mark_in_doubt(session), or_(M.user_id.in_(here), *(
         getattr(M, f"{what}_{c}") == user.id for what in scope.MARKS for c in ("by", "under"))))
     if user_id is not None:
         rows = rows.filter(M.user_id == user_id)
     out: dict[str, list[str]] = {}
     for mark in rows.all():
         for what in scope.MARKS:
-            if (mark.user_id in mine or _asked(mark, what) == user.id) and _in_doubt(
-                    session, mark.user_id, what) and getattr(mark, f"{what}_with") != REFUSED:
+            if (getattr(mark, f"{what}_with") != REFUSED and _in_doubt(session, mark.user_id, what)
+                    and households.may_answer(session, user, _asked(mark, what),
+                                              here.get(mark.user_id))):
                 out.setdefault(mark.user_id, []).append(what)
     return out
 
@@ -840,15 +872,16 @@ def _answering(session: Session, user, user_id: str) -> tuple[AccountMark, list[
 
 def stand_by(session: Session, user, user_id: str) -> None:
     """The account is right. The caller has checked that the session shows it's them
-    (`second_step.proven_session`), and commits. For one still managed, never surer than
-    who says so."""
+    (`second_step.proven_session`), and commits. That covers the address given with the
+    link, unless it was changed since."""
     mark, whats = _answering(session, user, user_id)
-    me, them = _member(session, user.id), managed(session, user_id)
-    sure = them is None or me is None or _is(session, me, scope.sure_managers(session))
+    account, them = session.get(User, user_id), managed(session, user_id)
+    if "entered" in whats and account.email_unproven_at == mark.entered_at:
+        account.email_unproven_at = None
     for what in whats:
-        setattr(mark, f"{what}_with", STEP if sure else None)
+        setattr(mark, f"{what}_with", STEP)
     if them is not None and "made" in whats:
-        them.joined_with = STEP if sure else None
+        them.joined_with = STEP
     _log(session, user_id, user.id, "household_account_confirmed")
 
 
@@ -861,7 +894,7 @@ def take_back(session: Session, user, user_id: str) -> None:
     for what in whats:
         setattr(mark, f"{what}_with", REFUSED)
     _no_link(mark)
-    _shut(session, session.get(User, user_id))
+    _shut(session, session.get(User, user_id), mark)
     _log(session, user_id, user.id, "household_account_refused")
     session.commit()
 

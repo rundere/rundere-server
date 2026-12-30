@@ -813,14 +813,26 @@ def set_user_email(session, user: User, email: str | None, *, actor: User | None
     return None
 
 
+def who_helps(user: User) -> str:
+    """Whom this person asks when something is wrong with their sign-in: a managed account's
+    managers, and not an admin (SPEC-16 §4.1)."""
+    from sqlalchemy.orm import object_session
+
+    from app import scope
+    session = object_session(user)
+    managed = (scope.looked_after(session, user)[0] if session is not None
+               else user.managed_account)
+    return "a manager of your household" if managed else "whoever runs your server"
+
+
 def tell_old_address(old: str, user: User) -> None:
     from app.email import send_email
     send_email(old, "Your Run·dere email address was changed",
                f"The email address of the account {user.username} was "
                f"{'changed' if user.email else 'removed'}. Password resets no longer come to "
                "this address.\n\nIf this wasn't you, someone may know your password. Tell "
-               "whoever runs your server now: they can put your address back and sign "
-               "everyone out of the account.")
+               f"{who_helps(user)} now: they can put it right and sign everyone out of the "
+               "account.")
 
 
 def must_choose_password(user: User) -> bool:
@@ -853,7 +865,7 @@ def set_own_password(session, user: User, password: str, action: str = "password
         send_email(to, "Your Run·dere password was changed",
                    f"The password of the account {user.username} was changed, and every device "
                    "was signed out.\n\nIf this wasn't you, reset it from the sign-in page and "
-                   "tell whoever runs your server.")
+                   f"tell {who_helps(user)}.")
 
 
 class NotLinkable(ValueError):

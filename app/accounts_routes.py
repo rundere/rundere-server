@@ -220,6 +220,8 @@ def reset_note(user: User) -> str:
     operator can (`python -m app.cli set-password`, D-220)."""
     if user.auth_source != "local" or user.share_with_admins:
         return ""
+    if user.managed_account:
+        return "If you forget your password, a manager of your household can make you a new sign-in link."
     if not email_configured():
         return ("Email isn't set up on this server, so if you forget your password, "
                 "only whoever runs the server can reset it. Admins in Run·dere can't.")
@@ -719,6 +721,13 @@ def account_set_password(request: Request, current_password: str = Form(""),
     # …but keep this one signed in, with what it had passed (D-287).
     authn.set_session_cookie(resp, authn.issue_web_token(user, mfa=passed))
     return resp
+
+
+@router.post("/account/removed-read")
+def account_removed_read(user: User = Depends(web_user), session: Session = Depends(get_session)):
+    """They read what was taken off their account while it waited (SPEC-16 §4.1)."""
+    managed_accounts.removed_read(session, user)
+    return RedirectResponse("/", status_code=303)
 
 
 @router.post("/account/sign-out-everywhere")

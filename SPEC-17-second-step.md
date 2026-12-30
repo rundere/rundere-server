@@ -170,10 +170,17 @@ What was given away with only a password doesn't outlive the person's second ste
     server requires one. So does everyone that manager made without one, all the way down. They
     stay a member, and can do nothing a member can't. Their invitations
     can't be used meanwhile. Whoever started the household never waits.
-  - **Who can confirm them:** whoever made them, or a manager made or confirmed with a proven step,
-    or who started the household. It takes a session that passed a proven step, on this page or
-    the household's. They can also say no, which makes the manager a member. It is the one case
-    where a manager ends another's role (D-288), and it ends once they are confirmed.
+  - **Who can confirm them:** a manager of the household who is sure: made or confirmed with a proven step,
+    or who started it. And whoever made them, also after leaving, if that one is sure. It takes a session
+    that passed a proven step, on this page or the household's. They can also say no, which makes the
+    manager a member. It is the one case where a manager ends another's role (D-288), and it ends once they
+    are confirmed.
+  - *(build)* **One rule says who may answer** (`households.may_answer`), for managers, members let in, people
+    brought in, logins and managed accounts: never one who waits, or whom nobody is sure of. For what such a
+    manager did, whoever made them answers, and so on up to the first who is sure, or a planted manager could
+    make another and vouch for them. So an answer is always sure. A login only its approver can answer for,
+    as it is about their own trips. With nobody sure left it stays as it is, and the operator's command is
+    the way out, or for a managed account an admin.
   - **Nobody makes or confirms another surer than they are themself.** So a planted manager can't
     make a sure one with a second step of their own. When a manager nobody was sure of steps down,
     leaves or is deleted, the ones they made count as made by whoever made that one *(build)*.
@@ -209,7 +216,7 @@ What was given away with only a password doesn't outlive the person's second ste
   only a password, or by a manager who was made with one, waits under the same conditions and the same 30
   days. They stay a member; what waits is only what the household shares by itself (D-300): they
   get no new trips, don't see the ones they had, and those they share open for nobody, until a manager says that they belong there, on
-  this page or the household's. A manager who is sure can, or the one who invited them. **Remove** takes
+  this page or the household's. A manager who is sure can. **Remove** takes
   them out. The trips made meanwhile stay unshared. `scope.unsure_members` decides.
 - *(build)* **Sharing new trips with the household** (D-300), when only a password had turned it on in those 30 days, is
   turned off when the person's first second step is proven. The page says so, and lists the setting

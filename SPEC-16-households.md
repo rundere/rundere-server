@@ -251,18 +251,23 @@ another server uses a linked trip (SPEC-14).
   and tokens stop. Links not used yet end, and so do deletions asked for.
   - **It is the account's** (`account_marks`), whoever manages it by then or if nobody does.
   - **The one in whose name it was done is asked** on `/account/access`, also when they have left or the
-    account was released. When a manager nobody is sure of did it, whoever made that manager is asked
-    instead, also after that one is gone. While it is managed, any manager who is sure can answer too.
-  - **"This is all right"** opens it.
+    account was released. Only somebody sure is ever asked: when nobody is sure of the manager who did
+    it, it is whoever made that manager, or whoever made that one, up to the first who is sure (SPEC-17
+    §3.2), also after those in between are gone. While it is managed, any manager who is sure can answer
+    too. With nobody sure left, only **Open again** or the command below opens it.
+  - **An account made by one that waits** waits with it: once released, an account can start a household
+    and make others.
+  - **"This is all right"** opens it, and covers the address given with that link, if it is still the one.
   - **"Not us"** leaves it closed, signs it out everywhere and removes its connections, API tokens and
     connected apps. While it is managed, a sure manager can then make its person a new link (if somebody
-    had used one), or delete it (if somebody had made it). Otherwise nobody in the household can do
+    had used one; making it without saying "Not us" first removes the same things), or delete it (if somebody had made it). Otherwise nobody in the household can do
     anything with it.
   - **An admin or the operator opens one** that nobody can answer for, or that somebody said no to: **Open
     again** on the Users page, with the admin's own proven step, or `python -m app.cli open-account
     <username>`. It takes away the password, second step, email, SSO and connections, releases the
     account, and gives a one-time link for its person. An admin could open that link, as a manager could
     a sign-in link: it is in the log and the old address is told. It works for no other account (D-211).
+  - **What was removed** is named on the person's Home until they have read it.
   - An account that waits can't be released by a manager, and gets no trips the household shares by
     itself (D-300). An admin's release, or turning it off and on, doesn't end the wait. Nor does the
     operator naming a manager: that says nothing about who is in an account. No manager makes one surer
@@ -286,7 +291,8 @@ another server uses a linked trip (SPEC-14).
   log. A trip's Sharing panel lists the managers who can see it, for everyone on it.
   *(build)* Each manager's first look of a day is logged too. The account and the other managers are
   mailed about what is done, without names, and never at an address nobody has signed in with. Somebody
-  whose account a manager turned off is told so, once their password was right.
+  whose account a manager turned off is told so, once their password was right. Pages and emails that say
+  who can help with signing in name a manager to a managed person, and an admin to others.
 - **Releasing** makes it an ordinary member, for good. A manager or a server admin can do
   it. Giving it admin rights releases it. Closing the household releases them all. A
   managed account is released or deleted before it can leave the household or be removed.
@@ -452,7 +458,7 @@ settles it per region before opening one.
 |---|---|
 | `households` | `id`, `name`, `created_at` |
 | `household_members` | `user_id` (unique), `household_id`, `role`, `managed` (D-286), `manager_by`, `manager_at` and `made_with` (who made them a manager, when, and how sure that is: SPEC-17 §3.2), `invited_by` and `joined_with` (who let them in, and how sure that is), `shares_since` and `shares_with` (since when they share their new trips with it, empty for off, and how sure that is: D-300), `joined_at`, `turned_off`: a manager turned a managed account off |
-| `account_marks` | One for each account a manager made, for as long as it lives (D-299). `user_id` (unique); `made_`, `entered_` and `released_`, each with `by`, `under` (who answers for a manager nobody was sure of), `with` and `at`: who made it, whose sign-in link was used last, who released it. `link_hash`, `link_by`, `link_with`, `link_at`, `link_expires_at`: the link that waits. `typed_email`, `sso_ok` |
+| `account_marks` | One for each account a manager made, for as long as it lives (D-299). `user_id` (unique); `made_`, `entered_` and `released_`, each with `by`, `under` (who answers for a manager nobody was sure of), `with` and `at`: who made it, whose sign-in link was used last, who released it. `link_hash`, `link_by`, `link_with`, `link_at`, `link_expires_at`: the link that waits. `typed_email`, `sso_ok`; `removed`, for Home |
 | `household_invites` | `household_id`, `created_by` (one row per manager who asked), `typed` (or `code_hash` for a link), `user_id` (the account it matched), `made_with`, `answer`, `cancelled_at`, `created_at`, `expires_at` |
 | `traveler_identities` | adds `household_id`: a person without a login who belongs to one. NULL once an account is linked. `brought_by`, `brought_at` and `brought_with`: who brought them in or approved their login, when, and how sure that is (SPEC-17 §3.2) |
 | `trip_travelers` | adds `awaiting_owner`: a child's new account waits for this trip's owner (§6) |

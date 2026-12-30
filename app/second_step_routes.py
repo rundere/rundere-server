@@ -110,7 +110,7 @@ def sign_in(request: Request, session: Session, user: User, nxt: str, *,
     if scope.looked_after(session, user)[1]:
         # Made, or last opened, with only a manager's password (§3.2). Said only once the
         # first step was right.
-        return _held_page(request, "managed")
+        return _held_page(request, session, "managed", user)
     if sso and user.external_subject != f"oidc:{sso['s']}":
         # The first SSO sign-in to an account that was already here: only the
         # username matched, so the provider's second step says nothing about
@@ -147,13 +147,16 @@ def _link_here(request: Request, session: Session, user: User) -> str | None:
 
 
 # --------------------------------------------------------------------------- the code
-def _code_page(request: Request, nxt: str, error: str = "", status: int = 200):
-    return _page(request, "second_step.html", {"next": _safe_next(nxt), "error": error}, status)
+def _code_page(request: Request, nxt: str, user: User, error: str = "", status: int = 200):
+    return _page(request, "second_step.html", {"next": _safe_next(nxt), "error": error,
+                                               "helps": authn.who_helps(user)}, status)
 
 
-def _held_page(request: Request, why: str):
-    """The password was right, but only an admin can say it's them (§3.1)."""
-    return _page(request, "second_step_held.html", {"why": why}, 403)
+def _held_page(request: Request, session: Session, why: str, user: User):
+    """The password was right, but somebody else has to say it's them (§3.1): an admin, or
+    for a managed account its managers, by a new sign-in link."""
+    return _page(request, "second_step_held.html", {
+        "why": why, "managed": scope.looked_after(session, user)[0]}, 403)
 
 
 @router.get("/second-step", response_class=HTMLResponse)
@@ -166,8 +169,8 @@ def code_page(request: Request, next: str = "/", session: Session = Depends(get_
     if who[1].get("pu") == second_step.PASSWORD:
         return _to("/second-step/password", next)
     if why := second_step.held(session, who[0]):
-        return _held_page(request, why)
-    return _code_page(request, next)
+        return _held_page(request, session, why, who[0])
+    return _code_page(request, next, who[0])
 
 
 @router.post("/second-step")
@@ -178,12 +181,12 @@ def code_submit(request: Request, code: str = Form(""), next: str = Form("/"),
         return _to("/login", next)
     user, claims = who
     if why := second_step.held(session, user):
-        return _held_page(request, why)
+        return _held_page(request, session, why, user)
     ok = second_step.try_code(request, session, user, code)
     if ok is None:
-        return _code_page(request, next, second_step.TOO_MANY, 429)
+        return _code_page(request, next, user, second_step.TOO_MANY, 429)
     if not ok:
-        return _code_page(request, next, "That code didn't work. Wait for the next one and "
+        return _code_page(request, next, user, "That code didn't work. Wait for the next one and "
                                          "try again.", 401)
     if (failed := _link_sso(session, user, claims.get("sso"))) is not None:
         second_step.clear_cookies(failed)

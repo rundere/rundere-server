@@ -558,10 +558,19 @@ def link_in_doubt(session):
 
 def account_waits(session, user_id) -> bool:
     """Can nobody sign in to this account until somebody has said it is right (SPEC-17
-    §3.2)?"""
+    §3.2)? Also while whoever made it waits: once released, an account can start a
+    household and make others."""
     from app.models import AccountMark
-    mine = session.query(AccountMark.user_id).filter(AccountMark.user_id == user_id)
-    return mine.first() is not None and mine.filter(mark_in_doubt(session)).first() is not None
+    seen = set()
+    while user_id and user_id not in seen:
+        seen.add(user_id)
+        mine = session.query(AccountMark.made_by).filter(AccountMark.user_id == user_id)
+        if (mark := mine.first()) is None:
+            return False
+        if mine.filter(mark_in_doubt(session)).first() is not None:
+            return True
+        user_id = mark[0]
+    return False
 
 
 def looked_after(session, user) -> tuple[bool, bool]:

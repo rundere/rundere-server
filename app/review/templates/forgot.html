@@ -9,6 +9,7 @@
       <p class="hint">Email isn't configured on this server, so ask your admin to
       generate a reset link for you from Settings → Users.</p>
     {% endif %}
+    <p class="hint">Does a manager of your household look after your account? They can make you a new sign-in link.</p>
     <div class="links"><a href="/login">Back to sign in</a></div>
   {% else %}
     <p class="sub">Enter your username or email and we'll send a link to set a new password.</p>
@@ -17,6 +18,7 @@
     <button type="submit">Send reset link</button>
     {% if not smtp %}<p class="hint">Note: email isn't configured — an admin can
       still generate a reset link for you.</p>{% endif %}
+    <p class="hint">Does a manager of your household look after your account? They can make you a new sign-in link.</p>
     <div class="links"><a href="/login">Back to sign in</a></div>
   {% endif %}
 </form>

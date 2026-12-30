@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Users{% endblock %}
 {% block content %}
+{# The table scrolls sideways on a phone; these explanations stay in view. #}
+<style>.ua-note{margin:4px 0 8px;position:sticky;left:8px;max-width:min(640px,calc(100vw - 76px))}</style>
 <div class="app">
   <div class="ops"><div class="ops-row">
     <span class="pagetitle">Users &amp; access</span>
@@ -44,13 +46,13 @@
             </div>
             {% endif %}
             {% if u.id in waits %}
-            <p class="why" style="margin:4px 0 8px"><b>Nobody can sign in to this account.</b> Only a manager's
+            <p class="why ua-note"><b>Nobody can sign in to this account.</b> Only a manager's
               password made it, opened it or released it, and the one who is asked hasn't said it is right, or
               said it isn't. If they can't help, find out whose it is and open it again.</p>
             {% endif %}
             {% if u.id in managed %}
             {# SPEC-16 §4.1: all an admin is told, and the one thing they decide. #}
-            <p class="why" style="margin:4px 0 8px">A household manages this account. Releasing it, or making
+            <p class="why ua-note">A household manages this account. Releasing it, or making
               it an admin, ends that for good.</p>
             {% endif %}
             <div class="rowacts" style="flex-wrap:wrap;gap:8px">

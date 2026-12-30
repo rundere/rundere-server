@@ -16,7 +16,7 @@
     <h3 style="margin-top:20px">Email</h3>
     {% if u.auth_source == "local" %}
       <p class="why">Password-reset links are sent here.
-        {% if not smtp %}Email sending isn't set up on this server yet, so for now an
+        {% if managed %}A manager of your household can make you a new sign-in link too.{% elif not smtp %}Email sending isn't set up on this server yet, so for now an
         admin hands you a reset link instead.{% endif %}</p>
     {% else %}
       <p class="why">You sign in with {{ u.auth_source }}, so your password is managed
@@ -236,8 +236,7 @@
     <details><summary>Recent changes to how you sign in</summary>
       <ul class="why">{% for e in sign_in_log %}
         <li>{{ e.at.strftime("%-d %b %Y %H:%M") }}: {{ e.text }}{% if e.by %} ({{ e.by }}){% endif %}{% if e.times > 1 %}, {{ e.times }} times since {{ e.first.strftime("%-d %b %Y") }}{% endif %}</li>{% endfor %}</ul>
-      <p class="why">If one of these wasn't you, change your password{{ "" if u.auth_source == "local" else " at your sign-in provider" }} and tell whoever runs your
-        server.</p></details>
+      <p class="why">If one of these wasn't you, change your password{{ "" if u.auth_source == "local" else " at your sign-in provider" }} and tell {{ "a manager of your household" if managed else "whoever runs your server" }}.</p></details>
     {% endif %}
     {% endif %}
 

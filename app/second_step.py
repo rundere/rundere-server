@@ -1112,12 +1112,13 @@ def audit(session, user: User, action: str, actor: User | None, detail: str = ""
 
 
 def _mail(user: User, subject: str, body: str) -> None:
+    from app.authn import who_helps
     from app.email import send_email
     if user.email:
         send_email(user.email, subject,
                    f"{body}\n\nAccount: {user.username}\n\nIf this wasn't you, change your "
                    f"password{'' if user.auth_source == 'local' else ' at your sign-in provider'} "
-                   "and tell whoever runs your server.")
+                   f"and tell {who_helps(user)}.")
 
 
 def rotate(session) -> int:

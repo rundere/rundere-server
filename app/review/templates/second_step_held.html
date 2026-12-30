@@ -7,7 +7,13 @@
   <p class="sub">A manager of a household made this account, made its last sign-in link or released it, with
     only a password. So nobody can sign in until that manager says that it's right.</p>
   <p class="sub"><b>Ask them.</b> They'll find it under Account › Who can reach your trips. Then sign in
-    again. If they can't, or said it isn't theirs, an admin of this server can open it for you.</p>
+    again.{% if managed %} If somebody else had used your account, they can make you a new sign-in link.{% else %} If they
+    can't, or said it isn't theirs, an admin of this server can open it for you.{% endif %}</p>
+  {% elif managed %}
+  <p class="sub">You've signed in so far, but this server now needs a second step from everyone, and yours was
+    set up with only a password.</p>
+  <p class="sub"><b>Ask a manager of your household</b> to clear your second step and make you a new sign-in
+    link. With it you choose a password and set up a new one.</p>
   {% else %}
   <p class="sub">You've signed in so far, but this server now needs a second step from everyone, and
     yours was set up with only a password. An admin has to confirm it was you.</p>

@@ -151,33 +151,59 @@ def _manages(session: Session, user, household_id: str) -> HouseholdMember | Non
             else None)
 
 
-def answers_for(session: Session, user, member: HouseholdMember) -> bool:
-    """May this person say whether `member`, who waits, is really a manager?
-    Whoever made them, also after leaving, and any manager of the household who is
-    sure. Never one who waits themself."""
-    if member.user_id == user.id or not waits(session, member):
+def responsible(session: Session, user_id: str | None, household_id: str | None) -> str | None:
+    """Who answers for what was done in this account's name in the household: the account
+    itself, unless it is one of its managers and nobody is sure of it. Then whoever made
+    it, and so on up, or a planted manager could vouch for the next. None: nobody is left.
+
+    An account that isn't a manager there any more was sure when it went: what an unsure
+    one had made was handed on to whoever made that one (`_hand_up`)."""
+    seen = set()
+    while user_id and user_id not in seen:
+        seen.add(user_id)
+        them = _member(session, user_id)
+        if (them is None or them.role != MANAGER or them.household_id != household_id
+                or _is(session, them, scope.sure_managers(session))):
+            return user_id
+        user_id = them.manager_by
+    return None
+
+
+def may_answer(session: Session, user, by: str | None, household_id: str | None, *,
+               any_manager: bool = True) -> bool:
+    """May this person say whether what was done in `by`'s name, with only a password, is
+    right? The one place that decides it (SPEC-17 §3.2): for managers, members, people,
+    logins and managed accounts. Whoever is `responsible`, also after they left; and with
+    `any_manager`, whoever manages the household for sure. So an answer is always sure."""
+    me = _manages(session, user, household_id) if household_id else None
+    if me is not None and not _is(session, me, scope.sure_managers(session)):
         return False
-    me = _manages(session, user, member.household_id)
-    if me is None:
-        return member.manager_by == user.id
-    return _is(session, me, scope.sure_managers(session)) or (
-        member.manager_by == user.id and not waits(session, me))
+    return (me is not None and any_manager) or responsible(session, by, household_id) == user.id
+
+
+def answers_for(session: Session, user, member: HouseholdMember) -> bool:
+    """May this person say whether `member`, who waits, is really a manager?"""
+    return (member.user_id != user.id and waits(session, member)
+            and may_answer(session, user, member.manager_by, member.household_id))
 
 
 def to_answer(session: Session, user) -> list[HouseholdMember]:
     """The managers who wait for this person's answer."""
     me = scope.household_of(session, user)
+    # Where they made one, too, whom that one made in turn may be theirs to answer for.
+    homes = [h for (h,) in session.query(HouseholdMember.household_id).filter(
+        HouseholdMember.role == MANAGER, HouseholdMember.manager_by == user.id)]
     rows = session.query(HouseholdMember).filter(
         HouseholdMember.role == MANAGER,
-        or_(HouseholdMember.manager_by == user.id,
-            HouseholdMember.household_id == (me.household_id if me else _NOBODY)))
+        HouseholdMember.household_id.in_([*homes, me.household_id if me else _NOBODY]))
     return [m for m in rows if answers_for(session, user, m)]
 
 
 def can_be_confirmed(session: Session, member: HouseholdMember) -> bool:
     """Is there anybody left who could answer for this manager who waits? If not, only
     whoever runs the server can (`by_operator`)."""
-    ids = {m.user_id for m in _all(session, member.household_id)} | {member.manager_by}
+    ids = {m.user_id for m in _all(session, member.household_id)} | {
+        responsible(session, member.manager_by, member.household_id)}
     return any(answers_for(session, u, member) for u in session.query(User).filter(
         User.id.in_(ids - {None}), scope.usable_account()))
 
@@ -222,14 +248,9 @@ def _answering(session: Session, user, user_id: str) -> HouseholdMember:
 
 def confirm_manager(session: Session, user, user_id: str) -> None:
     """The person says this manager is right. The caller has checked that the
-    session shows it's them (`second_step.proven_session`), and commits. Never surer
-    than who says so: someone who isn't sure only ends the wait."""
+    session shows it's them (`second_step.proven_session`), and commits."""
     member = _answering(session, user, user_id)
-    me = _manages(session, user, member.household_id)
-    member.made_with = (STEP if me is None or _is(session, me, scope.sure_managers(session))
-                        else None)
-    if member.made_with == STEP:
-        member.joined_with = STEP              # who they are is no question either
+    member.made_with = member.joined_with = STEP       # who they are is no question either
     _log(session, user_id, user.id, "household_manager_confirmed")
 
 
@@ -248,17 +269,15 @@ def refuse_manager(session: Session, user, user_id: str) -> None:
 
 def members_to_answer(session: Session, user) -> list[HouseholdMember]:
     """The members who get no automatic shares until somebody says who they are
-    (`scope.unsure_members`), for a manager who can: any who is sure, or the one whose
-    invitation it was. A manager who waits is asked about as that first, and a managed
+    (`scope.unsure_members`), for a manager who is sure (`may_answer`). A manager who waits is asked about as that first, and a managed
     account as one (`managed_accounts.to_answer`)."""
     if not scope.is_household_manager(session, user):
         return []
     me = scope.household_of(session, user)
-    sure = _is(session, me, scope.sure_managers(session))
     return [m for m in session.query(HouseholdMember).filter(
         HouseholdMember.household_id == me.household_id, HouseholdMember.user_id != user.id,
         HouseholdMember.managed.is_(False), scope.unsure_members(session)).order_by(HouseholdMember.user_id)
-        if (sure or m.invited_by == user.id) and not waits(session, m)]
+        if may_answer(session, user, m.invited_by, m.household_id) and not waits(session, m)]
 
 
 def confirm_member(session: Session, user, user_id: str) -> None:
@@ -269,7 +288,7 @@ def confirm_member(session: Session, user, user_id: str) -> None:
     member = _other(session, me, user_id)
     if member.user_id not in {m.user_id for m in members_to_answer(session, user)}:
         raise NotFound
-    member.joined_with = STEP if _is(session, me, scope.sure_managers(session)) else None
+    member.joined_with = STEP
     _log(session, user_id, user.id, "household_member_confirmed")
 
 
@@ -285,7 +304,8 @@ def _hand_up(session: Session, member: HouseholdMember) -> None:
             HouseholdMember.invited_by == member.user_id).update(
             {"invited_by": member.manager_by}, synchronize_session="fetch")
         from app import managed_accounts
-        managed_accounts.hand_up(session, member.user_id, member.manager_by)
+        managed_accounts.hand_up(session, member.user_id, responsible(
+            session, member.manager_by, member.household_id))
 
 
 def _no_manager(session: Session, member: HouseholdMember) -> None:
@@ -297,16 +317,34 @@ def _no_manager(session: Session, member: HouseholdMember) -> None:
 
 
 def doubted(session: Session, user) -> list[dict]:
-    """Whom this account brought into a household, or gave a login, with only a
-    password, and who wait for its answer: also when it has left since."""
+    """People brought into a household, or given a login, with only a password, who wait for
+    this account's answer: also when it has left since."""
     rows = (session.query(TravelerIdentity, User.username, Household.name)
             .outerjoin(User, User.traveler_id == TravelerIdentity.id)
             .outerjoin(Household, Household.id == TravelerIdentity.household_id)
-            .filter(TravelerIdentity.brought_by == user.id, scope.in_doubt(session),
+            .filter(scope.in_doubt(session), or_(
+                        TravelerIdentity.brought_by == user.id,
+                        TravelerIdentity.household_id.in_(session.query(
+                            HouseholdMember.household_id).filter(
+                            HouseholdMember.manager_by == user.id))),
                     func.coalesce(TravelerIdentity.brought_with, "") != REFUSED)
             .order_by(TravelerIdentity.display_name, TravelerIdentity.id).all())
+    rows = [r for r in rows if _brought_for(session, user, r[0])]
     return [{"id": t.id, "name": t.display_name, "at": t.brought_at, "login": username,
              "household": home} for t, username, home in rows if username or home]
+
+
+def _brought_for(session: Session, user, person: TravelerIdentity) -> bool:
+    """Is it this account's to say whether bringing in this person, or approving their
+    login, was right? Not every sure manager's: only it knows whom it brought. A login is
+    about the approver's own trips, so nobody else can answer in its place."""
+    home_id = person.household_id
+    if home_id is None:
+        by = _member(session, person.brought_by) if person.brought_by == user.id else None
+        home_id = by.household_id if by is not None else None
+        if person.brought_by != user.id:
+            return False
+    return may_answer(session, user, person.brought_by, home_id, any_manager=False)
 
 
 def _doubted(session: Session, user, traveler_id: int) -> TravelerIdentity:
@@ -315,8 +353,10 @@ def _doubted(session: Session, user, traveler_id: int) -> TravelerIdentity:
         TravelerIdentity.id == traveler_id).scalar()
     if home_id is not None:
         _lock(session, home_id)
-    return _hold_person(session, traveler_id, TravelerIdentity.brought_by == user.id,
-                        scope.in_doubt(session))
+    person = _hold_person(session, traveler_id, scope.in_doubt(session))
+    if not _brought_for(session, user, person):
+        raise NotFound
+    return person
 
 
 def stand_by(session: Session, user, traveler_id: int) -> None:
@@ -647,7 +687,7 @@ def with_nobody(session: Session, ids, *, closed_too: bool = False) -> list[Trav
             TravelerIdentity.display_name, TravelerIdentity.id).all():
         if session.query(TravelerIdentity.id).filter(
                 TravelerIdentity.id == t.id, scope.in_doubt(session)).first() is not None:
-            whose = {t.brought_by}                       # only they can answer
+            whose = {responsible(session, t.brought_by, t.household_id)}     # only they can answer
         elif t.household_id is None:
             whose = {t.owner_id}
         else:

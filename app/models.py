@@ -1989,6 +1989,8 @@ class AccountMark(Base):
     # An address a manager typed. Not the account's until the person says so: nothing is
     # sent to it, and no password reset.
     typed_email: Mapped[str | None] = mapped_column(String(255))
+    # What was taken off the account while it waited, for its person to read on Home.
+    removed: Mapped[str | None] = mapped_column(String(255))
     # An admin said that whoever signs in by this username at the provider is its person.
     sso_ok: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 

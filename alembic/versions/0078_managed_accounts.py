@@ -45,6 +45,7 @@ def upgrade() -> None:
             sa.Column("link_at", _AT),
             sa.Column("link_expires_at", _AT),
             sa.Column("typed_email", sa.String(255)),
+            sa.Column("removed", sa.String(255)),
             sa.Column("sso_ok", sa.Boolean(), nullable=False, server_default=sa.false()),
         )
         op.create_index("ix_account_marks_link_hash", "account_marks", ["link_hash"], unique=True)
