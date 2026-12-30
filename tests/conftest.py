@@ -94,6 +94,22 @@ def _settings_as_they_were():
     vars(settings).update(were)
 
 
+@pytest.fixture(scope="module")
+def no_travellers_left():
+    """For a file whose tests can leave one behind: a purged account's traveller stays as a
+    guest nobody owns. The resolver matches an ownerless booking against every traveller on
+    the server, so a single one changes how other files' bookings resolve."""
+    from app.db import SessionLocal
+    from app.models import TravelerIdentity
+    with SessionLocal() as s:
+        before = [i for (i,) in s.query(TravelerIdentity.id)]
+    yield
+    with SessionLocal() as s:
+        s.query(TravelerIdentity).filter(TravelerIdentity.id.notin_(before)).delete(
+            synchronize_session=False)
+        s.commit()
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _no_stale_traveller_links():
     """SQLite gives a deleted traveller's id to the next one. Whatever an earlier file

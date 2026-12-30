@@ -29,6 +29,7 @@ from tests.test_second_step import (PW, _access, _all_right, _bearer, _browser, 
                                     _sso, _user,
                                     mail)  # noqa: F401  (the server's settings, and its clean-up)
 
+pytestmark = pytest.mark.usefixtures("no_travellers_left")
 PAGE = "/settings/household"
 ACCOUNTS = PAGE + "/accounts"
 LINK = "/household/sign-in"
