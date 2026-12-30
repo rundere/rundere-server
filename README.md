@@ -90,7 +90,8 @@ do that before anyone else can reach it. The image is built for Linux on amd64.
 3. Change the image tag and redeploy. Database migrations run when the container starts.
 
 Pin a version (`ghcr.io/rundere/rundere-server:4.12`, or an exact one) rather than `latest`
-if you want to choose when to upgrade and be able to roll back.
+if you want to choose when to upgrade. Going back to an older version needs the backup from
+before the upgrade too ([upgrades](docs/self-hosting.md#7-upgrades)).
 
 ## A few things to know
 

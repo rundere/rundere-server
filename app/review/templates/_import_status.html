@@ -7,7 +7,8 @@
     This page updates by itself. You can leave it and come back.</p>
 {% elif run and run.status == "stopped" %}
   <p class="violations" style="margin:0 0 12px">The import stopped before it was done. What it brought over so far is here
-    ({{ run.made }} of {{ run.trips_to_do }} trips), and nothing is there twice.</p>
+    ({{ run.made }} of {{ run.trips_to_do }} trips), and nothing is there twice. If it stops again, the server may be out of disk space: its
+    log says why.</p>
   {% if run.can_go_on %}
     <form method="post" action="/account/import/carry-on"><button class="act" type="submit">Carry on</button></form>
   {% else %}
