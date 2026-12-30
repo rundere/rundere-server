@@ -341,15 +341,23 @@ def quick_add_guest(session: Session, trip_id: str, name: str, user=None, *, by=
     label = (name or "").strip()
     if not label:
         return None
-    ident = (session.query(TravelerIdentity)
-             .filter(TravelerIdentity.display_name == label,
-                     scope.traveler_filter(session, user, household=False))
-             .order_by(TravelerIdentity.id).first())
+
+    def known():
+        return (session.query(TravelerIdentity)
+                .filter(TravelerIdentity.display_name == label,
+                        scope.traveler_filter(session, user, household=False))
+                .order_by(TravelerIdentity.id).first())
+    ident = known()
     if ident is None:
         ident = TravelerIdentity(display_name=label, kind="guest", generic=True,
                                  owner_id=getattr(user, "id", None))
-        session.add(ident)
-        session.flush()               # need ident.id for the link
+        try:
+            with session.begin_nested():
+                session.add(ident)    # need ident.id for the link
+        except IntegrityError:        # added to another trip at this very moment
+            ident = known()
+            if ident is None:
+                raise
     add_to_roster(session, trip_id, ident, by=by)        # their own name typed: themself
     return ident
 
