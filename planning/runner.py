@@ -126,15 +126,20 @@ def _inventory(session: Session, user_id: str | None) -> list[dict]:
     return [{"id": r.id, "type_key": r.type_key, "label": r.label, "category": r.category,
              "tags": r.tags or [], "quantity": r.quantity, "must_have": r.must_have}
             for r in session.query(InventoryItem).filter(
-                _own(InventoryItem, user_id), InventoryItem.enabled.is_(True))]
+                _own(InventoryItem, user_id), InventoryItem.enabled.is_(True)).order_by(
+                InventoryItem.created_at, InventoryItem.id)]
 
 
 def _templates(session: Session, user_id: str | None) -> list[dict]:
-    rows = session.query(PackingTemplate).filter(_own(PackingTemplate, user_id)).all()
+    # Oldest first: Postgres has no order of its own, and a list made again would name the
+    # same templates another way round.
+    rows = session.query(PackingTemplate).filter(_own(PackingTemplate, user_id)).order_by(
+        PackingTemplate.created_at, PackingTemplate.id).all()
     lines: dict[str, list] = {}
     if rows:
         for li in session.query(PackingTemplateItem).filter(
-                PackingTemplateItem.template_id.in_([r.id for r in rows])):
+                PackingTemplateItem.template_id.in_([r.id for r in rows])).order_by(
+                PackingTemplateItem.id):
             lines.setdefault(li.template_id, []).append(
                 {"inventory_item_id": li.inventory_item_id, "quantity": li.quantity})
     return [{"id": r.id, "name": r.name, "type_key": r.type_key, "keyword": r.keyword,
