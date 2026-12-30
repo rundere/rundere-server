@@ -56,6 +56,7 @@ def current() -> list[str]:
         names.append("account_delete")     # the web Delete page exists (D-242)
     if bool(settings.auth_required) and not demo.enabled():
         names.append("data_export")        # the web Export page exists (D-241)
+        names.append("household_accounts")  # /me/household/accounts, GET /trips?managed=true, managed_account on TripSummary, managers on /trips/{id}/shares (SPEC-16 §4.1)
     if trip_links.hosting():
         names.append("trip_invites")       # /trips/{id}/links: invite people on other servers (SPEC-14 §8)
     if linked_trips.joining():

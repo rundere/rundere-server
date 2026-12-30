@@ -95,6 +95,9 @@ class TripSummary(BaseModel):
     # (see `can_edit_items`), and its `owner_id` is null: the owner is over there.
     hosted_on: str | None = None
     refreshed_at: Instant = None
+    # D-286 (capability household_accounts): the username of the trip's owner when the
+    # caller sees it only for managing that account. To look at, not to change or export.
+    managed_account: str | None = None
 
 
 class PlaceOut(BaseModel):
@@ -740,7 +743,8 @@ def _trip_summary(session: Session, t: Trip, user, acts=None, loaded=None,
                        cancel_reason=t.cancel_reason,
                        can_plan=can_edit or scope.edits_through_host(session, user, t, loaded),
                        hosted_on=link_client.host_name(link.host_url) if link else None,
-                       refreshed_at=link.refreshed_at if link else None)
+                       refreshed_at=link.refreshed_at if link else None,
+                       managed_account=scope.managed_owner_name(session, user, t, loaded))
 
 
 def _roster_travelers(session: Session, trip_id: str) -> list[TravelerOut]:
@@ -1145,14 +1149,18 @@ def api_dashboard(now: Annotated[str | None, Query(
 
 
 @router.get("/trips", response_model=list[TripSummary])
-def api_trips(support: bool = False, user=Depends(authn.current_user),
+def api_trips(support: bool = False, managed: bool = False, user=Depends(authn.current_user),
               session: Session = Depends(get_session)):
     """Your trips. `support=true` (admins) adds the trips of people who let
     admins look (support access, D-211), which stay out of the list otherwise
-    (D-267); each still opens by id either way."""
-    trips = (session.query(Trip).filter(scope.trip_filter(session, user, support=support))
+    (D-267); each still opens by id either way. `managed=true` does the same for the
+    trips owned by the accounts you manage in your household (D-286)."""
+    trips = (session.query(Trip).filter(scope.trip_filter(session, user, support=support,
+                                                          managed=managed))
              .order_by(Trip.start_date.desc()).all())
     loaded = scope.Loaded(session, user, trips)
+    if managed:
+        scope.note_managed_list(user, trips, loaded)
     acts: dict[str, list] = {t.id: [] for t in trips}
     if trips:
         for a in session.query(TripActivity).filter(TripActivity.trip_id.in_(list(acts))).all():
@@ -1925,6 +1933,9 @@ class TripSharesOut(BaseModel):
     shares: list[ShareOut] = Field(description="View-only shares (D-122).")
     travellers: list[ShareOut] = Field(description="Accounts on the roster: full access "
                                                    "already, so never shared.")
+    managers: list[ShareOut] = Field([], description="The owner's account is managed by a "
+                                                     "household (D-286): its managers, who "
+                                                     "can view this trip.")
     choices: list[ShareOut] = Field(description="Who you can share with at once: people you "
                                                 "know here (D-285); on an ownerless trip, "
                                                 "every active account, for its admin. Empty "
@@ -1977,6 +1988,7 @@ def _shares_out(session: Session, trip, user) -> TripSharesOut:
         can_share=can_share, owner=owner.username if owner else None,
         shares=out([u for u in members if u.id in through or u.id not in waiting],
                    via_household=through, waiting=waiting), travellers=out(travellers),
+        managers=out(scope.managers_of(session, trip.owner_id)),
         choices=(out(trip_sharing.choices(session, user, trip), household=home)
                  if can_share else []),
         requests=[ShareRequestOut(id=r.id, who=r.typed, expires_at=r.expires_at)
@@ -3454,6 +3466,86 @@ def api_hand_back_household_person(person_id: PersonId, user=Depends(authn.curre
     _household_do(households.hand_back, session, user, person_id)
     return _household_people(session, user)
 
+
+# --------------------------------------------- managed accounts in your household (5.3)
+# SPEC-16 §4.1, §9. Only what can be undone and lets nobody in: creating an account, a
+# sign-in link, clearing a second step, deleting and releasing take a fresh confirmation
+# (SPEC-13 §3.2), so they are on the web. First-party apps only: an assistant or a
+# script has no say in who can sign in.
+class ManagedAccountOut(BaseModel):
+    id: str
+    username: str
+    name: str | None = Field(None, description="Their traveller's name.")
+    sign_in: str = Field(description="local, oidc or proxy.")
+    active: bool = Field(description="False: turned off. Nobody can sign in to it.")
+    can_turn_on: bool = Field(description="A manager turned it off, so you can turn it on. "
+                                          "False for one an admin turned off.")
+    waits: bool = Field(description="Nobody can sign in to it until a manager has said it is "
+                                    "right, on the web under Account.")
+    deletion_due_at: Instant = None
+
+
+class ManagedAccountsOut(BaseModel):
+    accounts: list[ManagedAccountOut]
+    can_create: bool = Field(description="You can create one at `<server>/settings/household`.")
+    why_not: str = Field("", description="Why you can't, to show as it is.")
+
+
+def _managed_out(request: Request, session: Session, user) -> ManagedAccountsOut:
+    from app import managed_accounts
+    if scope.household_of(session, user) is None:
+        raise HTTPException(status_code=404, detail="not found")
+    if not scope.is_household_manager(session, user):
+        _household_do(_not_manager)
+    why = managed_accounts.cannot_create(session, user, request)
+    return ManagedAccountsOut(can_create=not why, why_not=why, accounts=[
+        ManagedAccountOut(id=a["id"], username=a["username"], name=a["name"],
+                          sign_in=a["sign_in"], active=a["active"],
+                          can_turn_on=a["turned_off"] and not a["active"], waits=a["waits"],
+                          deletion_due_at=a["deletion_due_at"])
+        for a in managed_accounts.listed(session, user)])
+
+
+def _not_manager():
+    from app import households
+    raise households.NotManager
+
+
+@router.get("/me/household/accounts", response_model=ManagedAccountsOut)
+def api_managed_accounts(request: Request, user=Depends(authn.first_party_user),
+                         session: Session = Depends(get_session)):
+    """The accounts your household manages (managers only). Their trips are in
+    `GET /trips?managed=true`."""
+    return _managed_out(request, session, user)
+
+
+@router.post("/me/household/accounts/{account_id}/off", response_model=ManagedAccountsOut)
+def api_managed_account_off(account_id: str, request: Request,
+                            user=Depends(authn.first_party_user),
+                            session: Session = Depends(get_session)):
+    """Turn it off: it is signed out everywhere, and nobody can sign in to it."""
+    from app import managed_accounts
+    _household_do(managed_accounts.turn_off, session, user, account_id)
+    return _managed_out(request, session, user)
+
+
+@router.post("/me/household/accounts/{account_id}/on", response_model=ManagedAccountsOut)
+def api_managed_account_on(account_id: str, request: Request,
+                           user=Depends(authn.first_party_user),
+                           session: Session = Depends(get_session)):
+    from app import managed_accounts
+    _household_do(managed_accounts.turn_on, session, user, account_id)
+    return _managed_out(request, session, user)
+
+
+@router.post("/me/household/accounts/{account_id}/sign-out", response_model=ManagedAccountsOut)
+def api_managed_account_sign_out(account_id: str, request: Request,
+                                 user=Depends(authn.first_party_user),
+                                 session: Session = Depends(get_session)):
+    """End its sessions, apps and tokens. The person signs in again as usual."""
+    from app import managed_accounts
+    _household_do(managed_accounts.sign_out, session, user, account_id)
+    return _managed_out(request, session, user)
 
 # ------------------------------------------------------------------ your household (5.3)
 # SPEC-16 §9: the web's Settings › Household for the apps. The rules and refusals are

@@ -16,7 +16,7 @@
     <h3 style="margin-top:20px">Email</h3>
     {% if u.auth_source == "local" %}
       <p class="why">Password-reset links are sent here.
-        {% if not smtp %}Email sending isn't set up on this server yet, so for now an
+        {% if managed %}A manager of your household can make you a new sign-in link too.{% elif not smtp %}Email sending isn't set up on this server yet, so for now an
         admin hands you a reset link instead.{% endif %}</p>
     {% else %}
       <p class="why">You sign in with {{ u.auth_source }}, so your password is managed
@@ -141,6 +141,38 @@
     <p class="why" style="margin-top:8px">This controls what admins see in Run·dere; it isn't
       encryption — whoever runs the server can reach the database directly.</p>
 
+    {% if managed %}
+    {# SPEC-16 §4.1: nothing is hidden from the person. #}
+    <h3 style="margin-top:28px" id="managed">Your account is managed</h3>
+    <p class="why">{% if managers %}<b>{{ managers | join(", ") }}</b> look{{ "s" if managers | length == 1 }} after your account
+      for <a href="/settings/household">your household</a>.{% else %}Your household looks after your account, but nobody there can manage it now.{% endif %}
+      The household's managers can view the trips you own, make a sign-in link for you, sign you out,
+      turn your account off, clear your second step, delete the account, and release it.</p>
+    <p class="why">They can't see your Inbox, documents, journal, packing, preferences or costs, or trips
+      other people own. Whoever opens a sign-in link chooses your password, so if you didn't ask for one,
+      talk to them. Everything they do is under <b>Recent changes</b> below.</p>
+    {% if manager_views %}
+      <p class="why"><b>Who looked at your trips</b> (last 30 days):
+        {% for v in manager_views %}{{ v.admin }} on {{ v.at.strftime("%Y-%m-%d") }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    {% endif %}
+    <p class="why">Released, it is an ordinary account that only you look after. A manager can do that. Until
+      then you can't leave the household by yourself.</p>
+    {% endif %}
+
+    {% if step_available %}
+    <h3 style="margin-top:28px" id="sessions">Where you're signed in</h3>
+    <form method="post" action="/account/sign-out-everywhere"
+          data-confirm="Sign out everywhere else? The apps, connected apps and API tokens stop working too. Sign in again where you want to go on.">
+      <button class="act" type="submit">Sign out everywhere else</button></form>
+    <p class="why">Ends every other browser, the apps, connected apps and API tokens. If somebody may know your
+      password, change it as well.</p>
+    {% endif %}
+
+    {% if can_link_sso %}
+    <p><a class="act" href="/oidc/login?next=/account">Sign in with single sign-on from now on</a></p>
+    <p class="why">Your Run·dere password then stops working.</p>
+    {% endif %}
+
     <h3 style="margin-top:28px" id="connected-apps">Connected apps</h3>
     <p class="why">Apps you've allowed to use Run·dere as you — e.g. Claude, via the
       connector, or the Run·dere app on a phone you signed in with. Disconnecting one
@@ -204,8 +236,7 @@
     <details><summary>Recent changes to how you sign in</summary>
       <ul class="why">{% for e in sign_in_log %}
         <li>{{ e.at.strftime("%-d %b %Y %H:%M") }}: {{ e.text }}{% if e.by %} ({{ e.by }}){% endif %}{% if e.times > 1 %}, {{ e.times }} times since {{ e.first.strftime("%-d %b %Y") }}{% endif %}</li>{% endfor %}</ul>
-      <p class="why">If one of these wasn't you, change your password{{ "" if u.auth_source == "local" else " at your sign-in provider" }} and tell whoever runs your
-        server.</p></details>
+      <p class="why">If one of these wasn't you, change your password{{ "" if u.auth_source == "local" else " at your sign-in provider" }} and tell {{ "a manager of your household" if managed else "whoever runs your server" }}.</p></details>
     {% endif %}
     {% endif %}
 

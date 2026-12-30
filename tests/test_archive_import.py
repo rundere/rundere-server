@@ -701,7 +701,8 @@ if DEPS:
         with SessionLocal() as s:
             before = [s.query(t).count() for t in tables]
         data = _change(sent["zip"], edit={"profile/account.json": lambda d: d.update(
-            is_admin=True, username="root", household={"name": "Imx Home", "role": "manager"})
+            is_admin=True, username="root", household={"name": "Imx Home", "role": "manager",
+                                                       "managed": True})
             if "is_admin" in d else None})
         _import(ada, data)
         with SessionLocal() as s:

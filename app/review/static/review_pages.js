@@ -223,6 +223,14 @@
     try { sessionStorage.removeItem("rd-household-code"); } catch (err) { /* nothing kept */ }
   });
 
+  // managed_sign_in.html: the same for a managed account's sign-in link (SPEC-16
+  // §4.1). Not kept in the tab: it is for right now.
+  R.onLoad("#hh-sign-in", function (el) {
+    var code = (location.hash || "").slice(1), field = el.querySelector("input[name=code]");
+    if (location.hash) history.replaceState(null, "", location.pathname);
+    if (field && code) field.value = code;
+  });
+
   // places/_place_sheet.html: Escape closes the place sheet; focus it on open.
   R.onLoad("#pl-sheet-backdrop", function () {
     var host = document.getElementById("pl-sheet");

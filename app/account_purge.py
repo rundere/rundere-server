@@ -91,7 +91,7 @@ _STEPS: dict[str, str] = {
     "packing_profiles": "traveller", "discovery_profiles": "traveller",
     # the household
     "households": "household", "household_members": "household",
-    "household_invites": "household",
+    "household_invites": "household", "account_marks": "household",
     # sign-in rows
     "refresh_tokens": "sign_in", "password_reset_tokens": "sign_in",
     "oauth_codes": "sign_in", "oauth_grants": "sign_in", "personal_api_tokens": "sign_in",
@@ -205,10 +205,11 @@ def decide(session: Session, trip: Trip, choices: dict | None, *,
 
 # --------------------------------------------------------------------------- the purge
 def purge(session: Session, user_id: str, *, choices: dict | None = None,
-          actor_id: str | None = None, by_admin: bool = False) -> Result:
+          actor_id: str | None = None, by_admin: bool = False,
+          by_manager: bool = False) -> Result:
     """Delete the account `user_id` and everything of theirs. The caller
     commits (then calls `remove_files`) or rolls back. `actor_id` and
-    `by_admin` only shape the one audit row that remains."""
+    `by_admin` or `by_manager` only shape the one audit row that remains."""
     from app import household_sharing, households
     _one_at_a_time(session, user_id)
     # Before the trips: approving a login holds the household, then changes who is on
@@ -247,7 +248,8 @@ def purge(session: Session, user_id: str, *, choices: dict | None = None,
     # whether by the person or by which admin (SPEC-13 §3.5).
     session.add(AccountEvent(user_id=None, actor_id=actor_id if by_admin else None,
                              action="account_deleted",
-                             detail="by an admin" if by_admin else "by the person"))
+                             detail="by an admin" if by_admin else "by a household manager"
+                             if by_manager else "by the person"))
     session.flush()
     res.add("users", session.query(User).filter(User.id == uid)
             .delete(synchronize_session=False))

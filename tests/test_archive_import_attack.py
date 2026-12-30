@@ -35,6 +35,8 @@ from test_archive_import import (THERE, _change, _counts, _export, _files, _impo
 
 HUGE = 10 ** 400                         # no float holds it
 
+pytestmark = pytest.mark.usefixtures("no_travellers_left")
+
 
 def _all(s, model, user):
     return s.query(model).filter_by(owner_id=user.id).all()

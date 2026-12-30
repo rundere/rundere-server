@@ -1,0 +1,41 @@
+{% extends "authcard.html" %}
+{# SPEC-16 §4.1: where a managed account's sign-in link lands. Opening it uses nothing up.
+   review_pages.js (#hh-sign-in) moves the code from the address into the form. #}
+{% block title %}Your sign-in link{% endblock %}
+{% block body %}
+<form class="card" {% if not code %}id="hh-sign-in" {% endif %}method="post" action="/household/sign-in{{ "/finish" if code }}">
+  <div class="brand"><h1><span class="rd-lockup-stacked" role="img" aria-label="Run·dere"></span></h1><span>sign-in link</span></div>
+  {% if error %}<div class="err" role="alert">{{ error }}</div>{% endif %}
+  {% if closed %}
+  <p class="sub">{{ closed }}</p>
+  <div class="links"><a href="/login">Sign in</a></div>
+  {% elif code %}
+  <p class="sub">This link is for <strong style="overflow-wrap:anywhere">{{ username }}</strong>{% if managed %}, an account your household looks
+    after{% endif %}. Choose a password only you know.{% if signed_in %} You're signed in here as
+    <strong>{{ signed_in }}</strong>: continuing signs this browser in as {{ username }} instead.{% endif %}</p>
+  <input type="hidden" name="code" value="{{ code }}">
+  <input type="hidden" name="username" value="{{ username }}" autocomplete="username">
+  <label for="password">New password</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" required>
+  <label for="repeat">Password again</label>
+  <input id="repeat" name="repeat" type="password" autocomplete="new-password" required>
+  <label for="email">Your own email, if you have one</label>
+  <input id="email" name="email" type="email" maxlength="255" autocomplete="email" value="{{ email }}">
+  {% if keeps %}
+  <label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13px"><input type="checkbox" name="keep" value="1" checked style="width:auto"> Keep the address on the account</label>
+  {% elif typed %}
+  <label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13px"><input type="checkbox" name="typed" value="1" style="width:auto"> Use the one your manager gave: {{ typed }}</label>
+  {% endif %}
+  <p class="sub" style="margin:8px 0 0">Links to reset your password go there. With none, a manager of your
+    household can make you a new link{{ "" if managed else ", if you are in one" }}. An address that another account here
+    uses can't be saved: look under Account afterwards.</p>
+  <button type="submit">Save and sign in</button>
+  {% else %}
+  <p class="sub">Someone who looks after your account made this link, so that you can choose a password.</p>
+  <label for="code">Sign-in link</label>
+  <input id="code" name="code" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+  <button type="submit">Continue</button>
+  <div class="links"><a href="/login">Sign in with a password</a></div>
+  {% endif %}
+</form>
+{% endblock %}

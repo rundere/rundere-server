@@ -530,6 +530,14 @@ def list_pats(session, user: User) -> list[PersonalApiToken]:
             and r.token_version == user.token_version]
 
 
+def end_all(session, user: User) -> list[int]:
+    """Every connected app and personal token of this account ends for good: how many of
+    each. Caller commits."""
+    return [session.query(model).filter(model.user_id == user.id, model.revoked_at.is_(None)).update(
+        {model.revoked_at: _now()}, synchronize_session=False)
+        for model in (OAuthGrant, PersonalApiToken)]
+
+
 def revoke_pat(session, user: User, token_id: str) -> bool:
     row = session.get(PersonalApiToken, token_id)
     if row is None or row.user_id != user.id or row.revoked_at is not None:

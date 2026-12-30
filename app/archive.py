@@ -157,7 +157,9 @@ def account_section(session: Session, user: User) -> dict:
         "trip_map_hidden": list(user.trip_map_hidden or []),
         # Its name and their own role, never who else is in it (SPEC-16 §8).
         "household": None if household is None else {"name": household.name,
-                                                     "role": member.role},
+                                                     "role": member.role,
+                                                     # Its managers look after it (D-286).
+                                                     "managed": bool(member.managed)},
         # Action and time only: `detail` can name other rows, so it stays out.
         "account_log": [{"action": e.action, "at": _z(e.at), "by": by(e)}
                         for e in events],

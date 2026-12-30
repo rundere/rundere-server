@@ -15,7 +15,7 @@ except ImportError:
 
 if DEPS:
     from app.db import SessionLocal, engine
-    from app.models import Base, HomeProfile, ItemKey, TravelItem
+    from app.models import Base, HomeProfile, ItemKey, TravelerIdentity, TravelItem
     from app.resolving import resolve_pending
     from resolve.collections import CollectionRef
     Base.metadata.create_all(engine)
@@ -493,6 +493,9 @@ def test_unresolved_trip_flight_still_targets_airtrail():
     def run():
         with SessionLocal() as s:
             _seed_home(s)
+            # Nobody to match its passenger against: a traveller another file left behind
+            # would make this a guest's flight, which never goes to AirTrail (RULE-10).
+            s.query(TravelerIdentity).delete()
             s.query(ItemKey).delete(); s.query(TravelItem).delete(); s.commit()
             out = _leg("SOLO9", "1", "HHH", "LIS", "2027-09-01T08:00",
                        "2027-09-01T12:00", from_home=True, dest_country="PT")

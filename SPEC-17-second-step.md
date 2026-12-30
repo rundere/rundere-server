@@ -170,10 +170,19 @@ What was given away with only a password doesn't outlive the person's second ste
     server requires one. So does everyone that manager made without one, all the way down. They
     stay a member, and can do nothing a member can't. Their invitations
     can't be used meanwhile. Whoever started the household never waits.
-  - **Who can confirm them:** whoever made them, or a manager made or confirmed with a proven step,
-    or who started the household. It takes a session that passed a proven step, on this page or
-    the household's. They can also say no, which makes the manager a member. It is the one case
-    where a manager ends another's role (D-288), and it ends once they are confirmed.
+  - **Who can confirm them:** a manager of the household who is sure: made or confirmed with a proven step,
+    or who started it. And whoever made them, also after leaving, if that one is sure. It takes a session
+    that passed a proven step, on this page or the household's. They can also say no, which makes the
+    manager a member. It is the one case where a manager ends another's role (D-288), and it ends once they
+    are confirmed.
+  - *(build)* **One rule says who may answer** (`households.may_answer`), for managers, members let in, people
+    brought in, logins and managed accounts: never one who waits, or whom nobody is sure of. For what such a
+    manager did, whoever made them answers, and so on up to the first who is sure, or a planted manager could
+    make another and vouch for them. A manager made longer than 30 days ago who doesn't wait answers for
+    what they did themself (accounts, members they invited, people, logins), though nobody is sure of
+    them, and not for a manager they made or for what another did. A login only its approver can answer for,
+    as it is about their own trips. With nobody sure left it stays as it is, and the operator's command is
+    the way out, or for a managed account an admin.
   - **Nobody makes or confirms another surer than they are themself.** So a planted manager can't
     make a sure one with a second step of their own. When a manager nobody was sure of steps down,
     leaves or is deleted, the ones they made count as made by whoever made that one *(build)*.
@@ -182,7 +191,7 @@ What was given away with only a password doesn't outlive the person's second ste
     and leave unless that leaves someone with nobody (below).
   - **If nobody is left who can manage it,** the household has no acting manager. Its people stay as
     they are, the household's page says so, and only whoever runs the server can name
-    one, which also settles its people who wait: `python -m app.cli household-manager <username>`, with `--with <member>` for someone who is
+    one, which also settles its people who wait (not its accounts: the one named answers for those): `python -m app.cli household-manager <username>`, with `--with <member>` for someone who is
     in no household. No page or admin can: a member may have been planted too. While somebody can
     still confirm one who waits, the page says that instead.
   - *(build)* **Nobody without a login is left with nobody.** Leaving or closing the household is
@@ -195,12 +204,21 @@ What was given away with only a password doesn't outlive the person's second ste
     can be opened again and keeps them. Someone the deleted account had been passed while it waited is kept in the same way.
   - Managers from before 5.3 count as made with only a password, by whoever the account log names
     and when it says.
+- **Accounts a household's manager made** (SPEC-16 §4.1, D-299) record the same three times: who made
+  the account, whose sign-in link was used last, since whoever used it chose the password, and who
+  released it. The record is the account's own (`account_marks`) and stays with it when it is released
+  or goes anywhere else. `scope.mark_in_doubt` decides, and every credential asks it with the rest
+  (`second_step.passes`). One that waits is closed until the one in whose name it was done answers on this
+  page, wherever they are by then, or while it is managed any sure manager. "Not us" gives nobody a
+  power: only an admin or the operator opens an account that isn't managed any more. Unused links of
+  theirs end, and so do deletions they asked for. The page lists the accounts
+  made in the last 30 days, and shows a managed person who looks after their account.
 - *(build)* **Members let in** record whose invitation it was and how sure that session was
   (`household_members.invited_by`, `joined_with`; `household_invites.made_with`). One let in with
   only a password, or by a manager who was made with one, waits under the same conditions and the same 30
   days. They stay a member; what waits is only what the household shares by itself (D-300): they
   get no new trips, don't see the ones they had, and those they share open for nobody, until a manager says that they belong there, on
-  this page or the household's. A manager who is sure can, or the one who invited them. **Remove** takes
+  this page or the household's. A manager who is sure can. **Remove** takes
   them out. The trips made meanwhile stay unshared. `scope.unsure_members` decides.
 - *(build)* **Sharing new trips with the household** (D-300), when only a password had turned it on in those 30 days, is
   turned off when the person's first second step is proven. The page says so, and lists the setting
@@ -312,6 +330,7 @@ What was given away with only a password doesn't outlive the person's second ste
   emailed to the person, who sets it up again with an emailed link. It gives the admin no
   way in: they still can't set or see that person's password (D-211).
 - A **household manager** can do the same for an account they manage (D-286), never another.
+  *(build)* After a fresh confirmation, and with their own proven step once they have one.
 - The **last admin** uses the command line on the server:
   `python -m app.cli mfa-clear <username>`. `mfa-link <username>` prints a setup link.
 
@@ -424,6 +443,8 @@ QR code.
 - An admin's stolen password vouches for nobody.
 - A link to another server that only a password made opens nothing once the person has a second
   step or one is required, until they say it stays. Nobody with only the password can say so.
+- An account a manager made with only a password, or let somebody into with a link, opens nothing once
+  a second step stands in between, by any credential, until a sure manager says so.
 - A household manager that only a password made has no manager's power on any page, API or profile
   once the person has a second step or one is required, and can't be confirmed by another such one.
 - Whatever household somebody with only a password brings a person into, its other managers can't open

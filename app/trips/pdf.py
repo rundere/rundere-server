@@ -534,6 +534,10 @@ def pdf_response(session: Session, trip: Trip, download: bool = False,
     (and can save/share from there); `download=True` forces a save."""
     from fastapi.responses import Response
 
+    from app import scope
+    if scope.seen_as_manager(session, user, trip):       # to look at, not to take (SPEC-16 §4.1)
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403, detail="a managed account's trips can't be exported")
     disposition = "attachment" if download else "inline"
     return Response(
         render_timeline_pdf(session, trip, sections, user), media_type="application/pdf",

@@ -1,0 +1,104 @@
+{# SPEC-16 §4.1 (D-286): the accounts this household's managers look after. #}
+<h3 style="margin-top:28px" id="accounts">Managed accounts</h3>
+<p class="why">An account you create for someone here, such as a child. The household's managers can help
+  them sign in, turn the account off, and view the trips it owns. They can't see its Inbox, documents,
+  journal, packing, preferences or costs. The person sees who manages the account and what was done.</p>
+
+{% if accounts %}
+<ul aria-label="Managed accounts" style="list-style:none;margin:12px 0 0;padding:0">
+  {% for a in accounts %}
+  {% set at = "/settings/household/accounts/" ~ a.id %}
+  <li style="padding:10px 0;border-bottom:1px solid var(--line)">
+    <strong style="overflow-wrap:anywhere">{{ a.name or a.username }}</strong>
+    <span class="why" style="overflow-wrap:anywhere">{{ a.username }}{% if a.deletion_due_at %} · will be deleted on {{ a.deletion_due_at.strftime("%-d %b %Y") }}{% elif a.waits %} · waits to be confirmed{% elif not a.active %} · turned off{% elif not a.entered %} · not signed in yet{% endif %}{% if a.link_until %} · sign-in link waiting{% endif %}</span>
+    {% if a.waits and a.refused %}
+    <p class="why">Somebody said this account isn't yours, so nobody can sign in to it. Delete it below.</p>
+    {% elif a.waits %}
+    <p class="why">Made, or last opened, with only a manager's password. Nobody can sign in to it until a
+      manager with a second step says it's right, under <a href="/account/access">Who can reach your trips</a>.</p>
+    {% endif %}
+    {% if not read_only %}
+    {% if a.deletion_due_at %}
+    {% if a.can_keep %}
+    <form method="post" action="{{ at }}/keep" style="margin-top:8px">
+      <button class="act tiny" type="submit" aria-label="Cancel the deletion of {{ a.username }}">Cancel deletion</button></form>
+    {% else %}<p class="why">They, or an admin, asked for that, so a manager can't cancel it.</p>{% endif %}
+    {% else %}
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px">
+      <a class="act tiny" href="/trips?managed=true">Their trips</a>
+      {% if not a.no_link and not links_closed %}
+      <form method="post" action="{{ at }}/link" style="margin:0"
+            data-confirm="Make a sign-in link for {{ a.username }}? They are signed out everywhere now. Whoever opens the link chooses a new password and can sign in as them. They and the other managers are told.">
+        <button class="act tiny" type="submit" aria-label="New sign-in link for {{ a.username }}">New sign-in link</button></form>
+      {% endif %}
+      <form method="post" action="{{ at }}/sign-out" style="margin:0">
+        <button class="act tiny" type="submit" aria-label="Sign {{ a.username }} out everywhere">Sign out everywhere</button></form>
+      {% if a.active %}
+      <form method="post" action="{{ at }}/off" style="margin:0"
+            data-confirm="Turn {{ a.username }}'s account off? They are signed out and can't sign in until a manager turns it on.">
+        <button class="act tiny" type="submit" aria-label="Turn off {{ a.username }}">Turn off</button></form>
+      {% elif a.turned_off %}
+      <form method="post" action="{{ at }}/on" style="margin:0">
+        <button class="act tiny" type="submit" aria-label="Turn on {{ a.username }}">Turn on</button></form>
+      {% endif %}
+      {% if a.second_step %}
+      <form method="post" action="{{ at }}/clear-step" style="margin:0"
+            data-confirm="Clear {{ a.username }}'s second step? For a lost phone. They are signed out everywhere; their password stays.">
+        <button class="act tiny" type="submit" aria-label="Clear the second step of {{ a.username }}">Clear second step</button></form>
+      {% endif %}
+    </div>
+    {% if a.no_link and a.active and not a.waits %}<p class="why" style="margin-top:8px">{{ a.no_link }}</p>{% endif %}
+    {% if not a.active and not a.turned_off %}<p class="why" style="margin-top:8px">An admin turned it off, so only an admin can turn it on.</p>{% endif %}
+    <details style="margin-top:8px"><summary class="why" style="cursor:pointer">Release or delete</summary>
+      {% if not a.waits %}
+      <p class="why" style="margin-top:8px">Released, {{ a.username }} is an ordinary member. No manager can help them
+        sign in or see their trips any more. This can't be undone.</p>
+      <form method="post" action="{{ at }}/release" style="margin:0"
+            data-confirm="Release {{ a.username }} for good? You can't manage the account again.">
+        <button class="act tiny" type="submit" aria-label="Release {{ a.username }}">Release</button></form>
+      {% endif %}
+      <p class="why" style="margin-top:12px">Deleting locks the account now and deletes it, with its data, in
+        {{ grace_days }} days. Trips other people with an account are on pass to one of them; the others are deleted.</p>
+      <form method="post" action="{{ at }}/delete" style="margin:0">
+        <div class="field"><label for="hh-del-{{ a.id }}">Type {{ a.username }} to confirm</label>
+          <input id="hh-del-{{ a.id }}" name="confirm_username" autocomplete="off" autocapitalize="none" required></div>
+        <button class="act tiny danger" type="submit" style="margin-top:8px">Delete in {{ grace_days }} days</button></form>
+    </details>
+    {% endif %}
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% if links_closed %}<p class="why" style="margin-top:8px">{{ links_closed }}</p>{% endif %}
+{% endif %}
+
+{% if not read_only %}
+{% if cant_create %}
+{% if cant_create != links_closed or not accounts %}<p class="why" style="margin-top:12px">{{ cant_create }}</p>{% endif %}
+{% elif accounts | length >= max_accounts %}
+<p class="why" style="margin-top:12px">A household can have {{ max_accounts }} managed accounts.</p>
+{% elif not confirmed %}
+<p style="margin-top:12px"><a class="act" href="/account/confirm?next=%2Fsettings%2Fhousehold">Confirm it's you to create an account</a></p>
+{% else %}
+<form method="post" action="/settings/household/accounts" style="margin-top:16px" autocomplete="off">
+  {% if people | selectattr("id", "in", open_people) | list %}
+  <div class="field"><label for="hh-acc-person">Who is it for?</label>
+    <select id="hh-acc-person" name="person">
+      <option value="">Someone new</option>
+      {% for p in people if p.id in open_people %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}
+    </select></div>
+  {% endif %}
+  <div class="field"><label for="hh-acc-name">Their name{% if people %}, if new{% endif %}</label>
+    <input id="hh-acc-name" name="name" maxlength="{{ max_person }}" autocomplete="off"{% if not people %} required{% endif %}></div>
+  <div class="field"><label for="hh-acc-user">Username</label>
+    <input id="hh-acc-user" name="username" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" required></div>
+  <div class="field"><label for="hh-acc-mail">Email, if they have one</label>
+    <input id="hh-acc-mail" name="email" type="email" maxlength="255" autocomplete="off"></div>
+  <button class="act" type="submit" style="margin-top:12px">Create account</button>
+</form>
+<p class="why" style="margin-top:8px">You get a one-time link to give them, and they choose a password: you never
+  see it. Nothing is sent to the email you give: they say whether to use it when they
+  open the link.{% if people %} For someone already here, everything entered for them becomes theirs, and their
+  account can edit the trips of yours they are on. Trips of other people wait for their owner.{% endif %}</p>
+{% endif %}
+{% endif %}

@@ -968,7 +968,7 @@ def test_the_archive_holds_the_name_and_role_and_nobody_else(w):
     w.create()
     w.join("ben")
     assert w.asks(archive.account_section, who="ana")["household"] == {
-        "name": "Tester family", "role": "manager"}
+        "name": "Tester family", "role": "manager", "managed": False}
     w.post("ana", f"members/{w.ids['ben']}/manager")
     section = w.asks(archive.account_section, who="ben")
     assert section["household"]["role"] == "manager"

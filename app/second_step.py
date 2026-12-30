@@ -125,6 +125,10 @@ def passes(session, user: User, passed: bool, *, began=None, waived: bool = Fals
     user.passed_second_step = bool(passed)
     if _off():
         return True
+    from app import scope
+    user.managed_account, waits = scope.looked_after(session, user)
+    if waits:                                # only a manager's password made it (D-299)
+        return False
     needed = required(session)
     # A step that a password alone may have set up counts for nothing here,
     # whatever was made with it, until an admin says it's them (§3.1).
@@ -253,7 +257,7 @@ def recent(session, admin: User) -> list[dict]:
     step is required: someone with an admin's password could have made one."""
     since = _now() - RECENT
     events = session.query(AccountEvent).filter(
-        AccountEvent.action.in_(("account_created", "admin_on"))).order_by(AccountEvent.at).all()
+        AccountEvent.action.in_(("account_created", "household_account_created", "admin_on"))).order_by(AccountEvent.at).all()
     by = {(e.user_id, e.action): e for e in events}
     names = dict(session.query(User.id, User.username).all())
     out = []
@@ -261,7 +265,10 @@ def recent(session, admin: User) -> list[dict]:
             User.id != admin.id, or_(User.created_at >= since, User.is_admin.is_(True))
             ).order_by(User.is_admin.desc(), User.created_at):
         made, named = by.get((user.id, "account_created")), by.get((user.id, "admin_on"))
-        out.append({"user": user, "by": names.get(made.actor_id) if made else None,
+        # Never which manager: who is in a household isn't an admin's to know (SPEC-16 §5).
+        by_household = (user.id, "household_account_created") in by
+        out.append({"user": user, "by": "a household manager" if by_household
+                    else names.get(made.actor_id) if made else None,
                     "admin_at": named.at if named and user.is_admin else None,
                     "admin_by": names.get(named.actor_id) if named else None})
     return out
@@ -369,9 +376,11 @@ def revoke_open_tokens(session) -> int:
 
 
 def _households_too(session) -> None:
-    """Logins approved with only a password wait from now on (§3.2)."""
-    from app import households, scope
+    """Logins approved with only a password wait from now on (§3.2), and deletions a
+    manager asked for with one end."""
+    from app import households, managed_accounts, scope
     session.flush()
+    managed_accounts.drop_deletions(session)
     households.shut(session, scope.in_doubt(session))
 
 
@@ -874,12 +883,13 @@ def new_recovery_codes(session, user) -> list[str] | None:
     return codes
 
 
-def clear(session, user, *, actor: User | None) -> bool:
+def clear(session, user, *, actor: User | None, manager: bool = False) -> bool:
     """Remove `user`'s second step and end their sessions (§4.1). It gives
     whoever does it no way in: the password still stands, and where a second
     step is required, setting it up again takes the one-time link as well.
     WHO may do this is the caller's to check: the person, an admin, the
-    operator (`actor` None), or the manager of a managed account (D-286)."""
+    operator (`actor` None), or with `manager` one of the household that manages the
+    account (D-286)."""
     from app import authn
     lock(session, user)
     n = session.query(UserMfa).filter(
@@ -891,11 +901,13 @@ def clear(session, user, *, actor: User | None) -> bool:
         return False
     authn.end_sessions(session, user)
     own = actor is not None and actor.id == user.id
-    audit(session, user, "mfa_removed" if own else "mfa_cleared", actor)
+    audit(session, user, "mfa_removed" if own else "household_step_cleared" if manager
+          else "mfa_cleared", actor)
     session.commit()
     _mail(user, "The second step was removed from your Run·dere account",
           ("You removed it." if own else
-           "Someone who looks after this server removed it, usually because of a lost phone.")
+           f"{'A manager of your household' if manager else 'Someone who looks after this server'} "
+           "removed it, usually because of a lost phone.")
           + " Every device was signed out. If a second step is required here, you'll be asked "
             "to set it up again when you next sign in.")
     return True
@@ -1100,12 +1112,13 @@ def audit(session, user: User, action: str, actor: User | None, detail: str = ""
 
 
 def _mail(user: User, subject: str, body: str) -> None:
+    from app.authn import who_helps
     from app.email import send_email
     if user.email:
         send_email(user.email, subject,
                    f"{body}\n\nAccount: {user.username}\n\nIf this wasn't you, change your "
                    f"password{'' if user.auth_source == 'local' else ' at your sign-in provider'} "
-                   "and tell whoever runs your server.")
+                   f"and tell {who_helps(user)}.")
 
 
 def rotate(session) -> int:

@@ -170,6 +170,8 @@ def login_form(request: Request, next: str = "/", error: str | None = None,
         if user is not None:
             from app.second_step_routes import sign_in
             return sign_in(request, session, user, next)
+        if not error and authn.proxy_name_in_use(session, request):
+            error = authn.NAME_IN_USE
     forced = oidc.forced_on(request)
     # SSO-only host (YONDER-164): straight to the IdP. After a failed attempt
     # (error set) show the page instead, with just a retry, so it can't loop.
@@ -212,7 +214,14 @@ def login_submit(request: Request, username: str = Form(...), password: str = Fo
             request, "login.html",
             {"next": _safe_next(next), "error": _TOO_MANY,
              "username": username, **_login_options(request)}, status_code=429)
-    user = authn.authenticate_local(session, username, password)
+    try:
+        user = authn.authenticate_local(session, username, password, say_off=True)
+    except authn.TurnedOff:
+        return templates.TemplateResponse(
+            request, "login.html",
+            {"next": _safe_next(next), "error": "A manager of your household turned this account off. "
+             "Ask them to turn it on.", "username": username, **_login_options(request)},
+            status_code=403)
     if user is None:
         login_failed(request, username)
         return templates.TemplateResponse(
@@ -353,7 +362,11 @@ def api_login(body: LoginBody, request: Request, session: Session = Depends(get_
         return _mfa_required_response()
     if login_throttled(request, body.username):
         return JSONResponse({"detail": _TOO_MANY}, status_code=429)
-    user = authn.authenticate_local(session, body.username, body.password)
+    try:
+        user = authn.authenticate_local(session, body.username, body.password, say_off=True)
+    except authn.TurnedOff:
+        return JSONResponse({"detail": "a manager of your household turned this account off"},
+                            status_code=403)
     if user is None:
         login_failed(request, body.username)
         return JSONResponse({"detail": "invalid credentials"}, status_code=401)

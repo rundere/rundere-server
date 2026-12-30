@@ -25,7 +25,9 @@ from pydantic import Field
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
-from app import authn, demo, household_sharing, households, scope, second_step
+from app import (authn, confirm, demo, household_sharing, households, managed_accounts, scope,
+                 second_step)
+from app import account_deletion as deletion
 from app.config import settings
 from app.confirm import web_user
 from app.db import get_session
@@ -70,6 +72,11 @@ def _page(request: Request, session: Session, user: User, **extra) -> HTMLRespon
         "can_bring": households.can_bring(session, user) if manager else [],
         "link_requests": households.link_requests(session, user) if manager else [],
         # Those a password brought in are closed to the others (SPEC-17 §3.2).
+        "i_am_managed": me is not None and me.managed,
+        "accounts": managed_accounts.listed(session, user),
+        "cant_create": managed_accounts.cannot_create(session, user, request) if manager else "",
+        "links_closed": managed_accounts.closed_here(request), "confirmed": confirm.is_fresh(request, user),
+        "grace_days": deletion.GRACE_DAYS, "max_accounts": managed_accounts.MAX_ACCOUNTS,
         "open_people": {i for (i,) in session.query(TravelerIdentity.id).filter(
             scope.managed_people(session, user))} if manager else set(),
         "max_person": households.MAX_PERSON_NAME,

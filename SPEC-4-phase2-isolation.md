@@ -202,6 +202,9 @@ reserved).
     managers are told and answer instead of an admin, and trips owned outside the
     household wait for their owner. A name alone never matches such a person: the account
     also gives a manager's username, and without it the name counts as free.
+  - *Amended by D-286 (SPEC-16 §4.1):* for an account a household's manager made. Its managers
+    view the trips it owns, a third way to be a viewer beside a share (D-122) and support access
+    (D-211), and can hand over a sign-in link. An admin can do neither for being one.
 - **D-270 — A capture is matched and grouped only with its owner's captures
   (proposed 2026-12-22; agreed by merging).** Amends D-13 and D-45, which matched
   across the whole server.

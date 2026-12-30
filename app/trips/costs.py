@@ -235,15 +235,16 @@ def _form_view(session: Session, trip, user, e=None, form=None, from_plan=None) 
             "activity_id": e.activity_id or "", "budget_item_id": e.budget_item_id or ""}
 
 
-def _timeline_choices(session: Session, trip) -> list[tuple[str, str]]:
+def _timeline_choices(session: Session, trip, user) -> list[tuple[str, str]]:
     """(id, "Mar 2 · Dinner at Ramiro") for the trip's timeline items, in order —
     what an actual can be linked to (YONDER-221)."""
     from app.models import TripActivity
     from app.trips import types as activity_types
     from app.trips.routes import fmt_date_short
     out = []
-    for a in (session.query(TripActivity).filter(TripActivity.trip_id == trip.id)
-              .order_by(TripActivity.starts_at).all()):
+    acts = (session.query(TripActivity).filter(TripActivity.trip_id == trip.id)
+            .order_by(TripActivity.starts_at).all())
+    for a in scope.visible_activities(session, user, trip, acts):          # D-252
         t = activity_types.get_type(a.type)
         title = (t.title(a.values or {}) or t.label).strip()
         day = fmt_date_short((a.starts_at or "")[:10]) if a.starts_at else ""
@@ -281,7 +282,7 @@ def _modal(request: Request, session: Session, trip, *, e=None, form=None,
         "roster": _roster(session, trip.id),
         "categories": [(c, _CATEGORY_LABELS.get(c, c)) for c in expenses_svc.CATEGORIES],
         "place": place, "comments": comments,
-        "timeline": _timeline_choices(session, trip),
+        "timeline": _timeline_choices(session, trip, user),
         "plan_items": _plan_choices(session, trip, user),
         "trip_currency": trip.expense_currency,
         "currency_choices": _currency_choices(session, trip, user),
@@ -425,7 +426,7 @@ def _budget_modal(request: Request, session: Session, trip, *, b=None, form=None
         "roster": _roster(session, trip.id),
         "categories": [(c, _CATEGORY_LABELS.get(c, c)) for c in expenses_svc.CATEGORIES],
         "currency_choices": _currency_choices(session, trip, user),
-        "timeline": _timeline_choices(session, trip),
+        "timeline": _timeline_choices(session, trip, user),
         "can_edit": scope.can_edit_trip(session, user, trip),
         "draft": b is not None and b.status == expenses_svc.DRAFT,
     })

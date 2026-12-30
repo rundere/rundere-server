@@ -199,6 +199,11 @@ class Person:
         family = add(m.Household, name=f"{k} family")
         for who, role in ((u, "manager"), (friend, "member")):
             add(m.HouseholdMember, user_id=who.id, household_id=family.id, role=role)
+        # An account the household looks after (SPEC-16 §4.1).
+        kid = add(m.User, username=f"{name}-kid", auth_source="local")
+        add(m.HouseholdMember, user_id=kid.id, household_id=family.id, role="member",
+            managed=True)
+        add(m.AccountMark, user_id=kid.id, made_by=uid, made_at=NOW)
         invited = add(m.HouseholdInvite, household_id=family.id, created_by=uid,
                       typed=f"{k}-cousin", expires_at=NOW + timedelta(days=5))
         # Someone without a login whom they look after there.
@@ -226,7 +231,8 @@ class Person:
             "payer_id": guest.id, "from_traveler_id": guest.id, "to_traveler_id": t.id,
             "user_id": uid, "grant_id": grant.id, "token_id": token.id, "export_id": export.id,
             "job_id": run.id, "integration_id": link.id, "request_id": asked.id,
-            "link_id": away.id, "member_id": friend.id, "invite_id": invited.id,
+            "link_id": away.id, "member_id": friend.id,
+            "account_id": kid.id, "invite_id": invited.id,
             "person_id": child.id, "for": child.id}
 
     def _pipeline(self, s, batch_id):
@@ -570,7 +576,8 @@ def test_their_own_pages_and_lists_hold_nothing_of_anas(world, who):
         allowed = set()
         if who == "root" and path in ADMIN_PAGES:
             allowed = {ana.user.username, ana.user.id, ana.user.email, ana.companion,
-                       ana.ids["member_id"]}            # her friend is an account too
+                       # her friend and her child are accounts too
+                       ana.ids["member_id"], ana.ids["account_id"]}
         if leaks := _leaks(r, ana, allowed):
             bad.append(f"{method} {path} ({r.status_code}) shows {leaks}")
     assert not bad, "\n".join(bad)

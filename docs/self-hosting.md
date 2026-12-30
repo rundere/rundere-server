@@ -124,8 +124,9 @@ the Users page has a **Second-step setup link** to give them in person.
 - Managers of a household that another manager made without a second step can't manage it until that
   person, or a manager who is sure, confirms them there or under **Settings › Household**. The same
   goes for people without a login brought into a household, and for logins a manager approved.
-  Someone who joined on such an invitation sees no trips the household shares by itself until then.
-  Only what happened in the last 30 days waits.
+  So do accounts a manager created, opened with a sign-in link or released: nobody can sign in to those
+  until that manager says they are right. Someone who joined on such an invitation sees no trips the household
+  shares by itself until then. Only what happened in the last 30 days waits.
 - Your own second step must show it's you: set it up with the link emailed to you. Without
   email, run `python -m app.cli mfa-confirm <your username>` on the server first.
 - Accounts an admin created before having a second step also wait for **This is them**.
@@ -145,9 +146,10 @@ you turn it on. Otherwise use the command line on the server (in Docker, put
 | `python -m app.cli set-password <username>` | Sets a new first password. They choose their own at the next sign-in |
 | `python -m app.cli mfa-confirm <username>` | Says that the account's address and second step are theirs. It prints the address: check it |
 | `python -m app.cli mfa-clear <username>` | Removes a lost or doubtful second step, signs them out and prints a new link |
-| `python -m app.cli household-manager <username>` | Makes someone a manager of their household when nobody can manage it. Its people who wait are opened to its managers. For someone in no household, add `--with <a member's username>`. Ask the family first |
+| `python -m app.cli household-manager <username>` | Makes someone a manager of their household when nobody can manage it. Its people who wait are opened too. For accounts that wait, they answer under Account. For someone in no household, add `--with <a member's username>`. Ask the family first |
 | `python -m app.cli household-manager --unclaimed` | Lists people without a login, such as a child, whom nobody looks after since an account was deleted |
 | `python -m app.cli household-manager <username> --person <number>` | Gives one of them, by the number in that list, to an account |
+| `python -m app.cli open-account <username>` | Opens an account a household's manager made, when nobody can sign in and the manager can't help or said it isn't theirs. Removes its password, second step, email and connections and prints a one-time link for its person. Check who that is first |
 | `python -m app.cli set-email <username> <email>` | Puts an address back |
 
 **Wrong codes:** after ten, a browser waits, longer each time. After 60 in 30 days (40 from
@@ -155,6 +157,30 @@ browsers the person has used before), codes from there are refused until the 30 
 the person and all admins are emailed. Someone has that password, so change it: doing that
 with a code ends the pause. Resetting it with an emailed link does too, for new browsers and at most
 twice in 30 days. A recovery code always works.
+
+### Accounts that households manage
+
+A household's manager can create accounts for people such as their children, and look after those:
+a new sign-in link, off and on, a lost second step, deleting, and viewing the trips the account owns.
+They have no say over any other account, and it gives them no admin rights.
+
+- **It is off until you turn it on** under **Users › Household accounts**. Anyone with an account can
+  start a household, so turning it on lets everyone here add up to 10 people, also where sign-up is
+  closed. An admin who manages a household can always do it.
+- **It works only where Run·dere's own passwords do.** On an address in `TX_OIDC_FORCE_HOSTS`, and on
+  a server with `TX_AUTH_PROXY_HEADER_TRUST`, no account and no sign-in link can be made, by an admin
+  either. Accounts that sign in with your provider get no link: the provider resets those.
+- **Someone at your provider with the same username** as an account a manager made can't sign in with SSO
+  until its person has connected it under Account, or an admin has pressed **Allow single sign-on** on
+  the Users page. Check first whose account it is.
+- **"Nobody can sign in to this account"** on the Users page means that only a manager's password made it,
+  opened it or released it. The manager is asked under Account. If they can't help, find out whose account it
+  is and press **Open again**: you get a one-time link to give to that person. Don't open it yourself.
+- **You see that an account is managed,** and not by whom. Releasing it, or making it an admin, ends
+  that for good. An account you deactivate can't be turned on by a manager.
+- **A lost phone or password** of a managed account is the manager's to help with. A sign-in link
+  also sets up a new second step where one is required, so no email is needed.
+- **Whether a child may have an account,** and from what age, is for you to decide where you live.
 
 **Creating an account for someone:** they choose their own password at their first sign-in.
 

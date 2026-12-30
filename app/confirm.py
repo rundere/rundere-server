@@ -41,7 +41,7 @@ from app.db import SessionLocal
 from app.models import User
 
 COOKIE = "rundere_confirm"
-_PATHS = ("/account", "/users", "/trips/import")    # where the browser sends the cookie
+_PATHS = ("/account", "/users", "/trips/import", "/settings/household")    # where the browser sends the cookie
 TTL = 600                          # 10 minutes (SPEC-13 §3.2); there is no setting
 _AUTH_TIME_SKEW = 60               # clock drift allowed against the provider's auth_time
 PASSWORD, SSO, PROXY = "password", "sso", "proxy"
@@ -92,8 +92,8 @@ def grant(response, user, kind: str = _DONE, *, own: bool = False) -> None:
     token = authn.jwt_encode({"typ": kind, "own": bool(own), "sub": user.id, "ver": user.token_version,
                               "iat": now, "exp": now + TTL})
     # Sent only where it is needed: the Account pages, and the admin's Users
-    # page, where deleting another account needs it too (SPEC-13 §3.6), and
-    # importing a trip file (§7.7).
+    # page, where deleting another account needs it too (SPEC-13 §3.6), importing
+    # a trip file (§7.7), and a household's managed accounts (SPEC-16 §4.1).
     for path in _PATHS:
         response.set_cookie(COOKIE, token, max_age=TTL, httponly=True,
                             secure=settings.auth_cookie_secure, samesite="lax", path=path)
@@ -125,7 +125,8 @@ def _claims(request, user, kind: str) -> dict | None:
 
 # The only pages a confirmation leads back to.
 _DESTINATIONS = ("/account", "/account/export", "/account/delete",
-                 "/account/second-step", "/users", "/trips/import", "/account/import")
+                 "/account/second-step", "/users", "/trips/import", "/account/import",
+                 "/settings/household")
 
 
 def safe_next(nxt: str | None) -> str:

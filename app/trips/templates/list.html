@@ -14,7 +14,7 @@
 
 {% include "_share_requests.html" %}
 {% include "_linked_notices.html" %}
-{% if has_any or support_offer %}
+{% if has_any or support_offer or managed_offer %}
 <form id="trip-controls" class="bp-controls" data-no-submit>
   <input class="input bp-search" type="search" name="q" value="{{ q }}" placeholder="Search trips…"
          hx-get="/trips/list" hx-trigger="input changed delay:250ms, search"
@@ -24,6 +24,13 @@
     <input type="checkbox" name="support" value="true" {% if support %}checked{% endif %}
            hx-get="/trips/list" hx-trigger="change" hx-target="#trip-groups"
            hx-include="#trip-controls, #trip-status"> Shared with me for support
+  </label>
+  {% endif %}
+  {% if managed_offer %}{# SPEC-16 §4.1: theirs unless they ask #}
+  <label class="yn-check bp-support-toggle" title="Trips owned by the accounts you manage in your household, read-only">
+    <input type="checkbox" name="managed" value="true" {% if managed %}checked{% endif %}
+           hx-get="/trips/list" hx-trigger="change" hx-target="#trip-groups"
+           hx-include="#trip-controls, #trip-status"> Accounts I manage
   </label>
   {% endif %}
 </form>

@@ -50,6 +50,8 @@ _CLOSED_PREFIX = ("/oauth/", "/oidc/", "/.well-known/oauth", "/ingest", "/reset/
                   "/second-step", "/account/second-step",
                   # D-242: nor account deletion.
                   "/account/delete",
+                  # SPEC-16 §4.1: nor a managed account's sign-in link.
+                  "/household/sign-in",
                   # SPEC-14 §8: nor links to other servers.
                   "/link/", "/trips/join/", "/trips/linked/",
                   # D-276: nor importing a trip file (making one is refused as a write).

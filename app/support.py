@@ -128,14 +128,15 @@ def send_notices(session: Session) -> int:
     return sent
 
 
-def recent_views(session: Session, user: User, days: int = 30) -> list[dict]:
+def recent_views(session: Session, user: User, days: int = 30, *, action: str = "support_viewed",
+                 otherwise: str = "an admin") -> list[dict]:
     """Who looked under support access in the last `days`, newest first:
-    `[{"admin": username, "at": datetime}]`."""
+    `[{"admin": username, "at": datetime}]`. `action`: or for managing the account."""
     since = _now() - timedelta(days=days)
     rows = (session.query(AccountEvent)
-            .filter(AccountEvent.user_id == user.id, AccountEvent.action == "support_viewed",
+            .filter(AccountEvent.user_id == user.id, AccountEvent.action == action,
                     AccountEvent.at >= since)
             .order_by(AccountEvent.at.desc()).limit(50).all())
     names = {u.id: u.username for u in session.query(User).filter(
         User.id.in_({r.actor_id for r in rows if r.actor_id}))} if rows else {}
-    return [{"admin": names.get(r.actor_id, "an admin"), "at": r.at} for r in rows]
+    return [{"admin": names.get(r.actor_id, otherwise), "at": r.at} for r in rows]

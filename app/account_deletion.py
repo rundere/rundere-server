@@ -24,7 +24,7 @@ from app import account_purge, authn, scope
 from app.account_purge import DELETE, HAND
 from app.config import settings
 from app.email import email_configured, send_email
-from app.models import AccountDeletion, AccountEvent, Trip, User
+from app.models import AccountDeletion, AccountEvent, HouseholdMember, Trip, User
 
 log = logging.getLogger("yonder.account_deletion")
 
@@ -56,6 +56,12 @@ def available() -> bool:
 
 def pending(user) -> bool:
     return getattr(user, "deletion_due_at", None) is not None
+
+
+def asked_by_manager(rec: AccountDeletion) -> bool:
+    """Did a manager of the household ask for this one (SPEC-16 §4.1)? Neither the
+    person, nor an admin or the operator (`by_admin`)."""
+    return bool(not rec.by_admin and rec.requested_by and rec.requested_by != rec.user_id)
 
 
 def record(session: Session, user) -> AccountDeletion | None:
@@ -138,19 +144,21 @@ def _check_choices(session: Session, user, choices: dict | None) -> dict:
 
 # --------------------------------------------------------------------------- request and cancel
 def request(session: Session, user: User, *, actor: User | None, choices: dict | None = None,
-            operator: bool = False, base_url: str = "") -> AccountDeletion:
+            operator: bool = False, by_manager: bool = False,
+            base_url: str = "") -> AccountDeletion:
     """Lock `user` now and delete the account in 7 days. `actor` is the person
-    themself (self-service) or an admin; `operator` is the command line. An
-    admin and the operator make no per-trip choice: every shared trip is
-    handed over by the rule of §3.4. Commits, then sends the emails."""
-    by_admin = operator or (actor is not None and actor.id != user.id)
+    themself (self-service) or an admin; `operator` is the command line; `by_manager`,
+    `actor` manages the account's household, which the caller has checked. Only the
+    person makes a per-trip choice: else every shared trip is handed over by the rule
+    of §3.4. Commits, then sends the emails."""
+    by_admin = operator or (actor is not None and actor.id != user.id and not by_manager)
     lock_admins(session)
     lock_user(session, user.id)
     if pending(user):
         raise Refused("This account is already waiting to be deleted.")
     if last_admin(session, user):
         raise Refused("This is the only active admin. Make someone else an admin first.")
-    clean = None if by_admin else _check_choices(session, user, choices)
+    clean = None if by_admin or by_manager else _check_choices(session, user, choices)
     now = _now()
     due = now + timedelta(days=GRACE_DAYS)
     affected = _trip_notices(session, user, clean)
@@ -166,16 +174,20 @@ def request(session: Session, user: User, *, actor: User | None, choices: dict |
                           choices=clean)
     session.add(rec)
     session.add(AccountEvent(user_id=user.id, actor_id=actor.id if actor else None,
-                             action="deletion_requested"))
+                             action="household_deletion_asked" if by_manager
+                             else "deletion_requested"))
     session.commit()
-    _mail_requested(user, due, by_admin, affected, base_url)
+    _mail_requested(user, due, "manager" if by_manager else "admin" if by_admin else "",
+                    affected, base_url)
     return rec
 
 
 def cancel(session: Session, user: User, *, actor: User | None,
-           operator: bool = False, base_url: str = "") -> None:
+           operator: bool = False, by_manager: bool = False, base_url: str = "") -> None:
     """Clear the request. The person cancels their own; an admin's deletion
-    is cancelled by an admin or the operator, never by the person (§3.6).
+    is cancelled by an admin or the operator, never by the person (§3.6). One a
+    household's manager asked for, by a manager of it (`by_manager`: the caller has
+    checked) or an admin, and by the person once the account isn't managed any more.
     Takes the same row lock as the purge, so a cancel and a purge of the same
     account run one after the other, never interleaved."""
     if lock_user(session, user.id) is None:      # purged meanwhile: nothing to cancel
@@ -183,7 +195,14 @@ def cancel(session: Session, user: User, *, actor: User | None,
     rec = record(session, user)
     if not pending(user) or rec is None:
         raise Refused("This account isn't waiting to be deleted.")
-    by_admin = operator or (actor is not None and actor.id != user.id)
+    by_admin = operator or (actor is not None and actor.id != user.id and not by_manager)
+    asked = asked_by_manager(rec)
+    if by_manager and not asked:
+        raise Refused("A manager of the household didn't ask for this deletion, so a manager "
+                      "can't cancel it.")
+    if asked and not by_manager and not by_admin and still_managed(session, user):
+        raise Refused("A manager of your household asked for this deletion. Only a manager or "
+                      "an administrator can cancel it.")
     if rec.by_admin and not by_admin:
         raise Refused("An administrator asked for this deletion. Only an administrator "
                       "can cancel it.")
@@ -193,9 +212,15 @@ def cancel(session: Session, user: User, *, actor: User | None,
     user.deletion_due_at = None
     rec.status, rec.finished_at, rec.choices = CANCELLED, _now(), None
     session.add(AccountEvent(user_id=user.id, actor_id=actor.id if actor else None,
-                             action="deletion_cancelled"))
+                             action="household_deletion_off" if by_manager
+                             else "deletion_cancelled"))
     session.commit()
     _mail_cancelled(user, affected, base_url)
+
+
+def still_managed(session: Session, user) -> bool:
+    return session.query(HouseholdMember.user_id).filter(
+        HouseholdMember.user_id == user.id, HouseholdMember.managed.is_(True)).first() is not None
 
 
 # --------------------------------------------------------------------------- emails
@@ -228,11 +253,14 @@ def _trip_notices(session: Session, user, choices: dict | None) -> list[tuple[Us
     return out
 
 
-def _mail_requested(user, due, by_admin, affected, base_url) -> None:
+def _mail_requested(user, due, by, affected, base_url) -> None:
+    """`by`: "" for the person themself, "admin" or "manager"."""
     link = f"\n\n{base_url}/account/delete" if base_url else ""
-    who = "An administrator asked" if by_admin else "You asked"
-    how = ("Sign in to take a copy of your data first. Only an administrator can cancel it."
-           if by_admin else "To cancel, sign in on the web before then.")
+    who = {"admin": "An administrator asked",
+           "manager": "A manager of your household asked"}.get(by, "You asked")
+    how = ("Sign in to take a copy of your data first. Only "
+           + ("a manager or " if by == "manager" else "") + "an administrator can cancel it."
+           if by else "To cancel, sign in on the web before then.")
     _send(user.email, "Your Run·dere account will be deleted",
           f"{who} for the Run·dere account {user.username} to be deleted.\n\n"
           f"The account is locked now and will be deleted on {_day(due)}. {how}{link}\n\n"
@@ -299,7 +327,8 @@ def _purge_one(session_factory, user_id: str, *, due_by: datetime | None,
         res = account_purge.purge(
             session, user.id, choices=rec.choices if rec else None,
             actor_id=rec.requested_by if rec else None,
-            by_admin=bool(rec.by_admin) if rec else True)
+            by_admin=bool(rec.by_admin) if rec else True,
+            by_manager=rec is not None and asked_by_manager(rec))
         session.commit()
     account_purge.remove_files(res)
     from app import linked_trips

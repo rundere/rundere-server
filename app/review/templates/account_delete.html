@@ -20,7 +20,10 @@
     <p><strong>This account is locked and will be deleted on {{ due.strftime("%-d %B %Y") }}.</strong></p>
     <p class="why">Until then nothing has been deleted. You are signed out of the apps, and
       API tokens, connected apps, capture keys and your forwarding address don't work.</p>
-    {% if by_admin %}
+    {% if by_manager %}
+    <p class="why">A manager of your household, who looks after your account, asked for this deletion.
+      Only a manager or an administrator can cancel it. Talk to them.</p>
+    {% elif by_admin %}
     <p class="why">An administrator asked for this deletion, so only an administrator can
       cancel it. Contact whoever runs this server.</p>
     {% else %}

@@ -51,7 +51,8 @@ Start with list_trips, then get_trip for the full picture (timeline, travellers,
 places, the user's Discover findings, their discovery profile and packing).
 Each trip has `my_role`: owner, traveller or admin can change it; viewer means it
 was shared with the user to view only, so don't try to change it (writes are
-refused) — offer to research or summarise instead.
+refused) — offer to research or summarise instead. The trips of an account the user
+manages, such as a child's, are left out of list_trips unless they ask for them.
 create_trip makes a new trip the user owns, with them on it. Who's travelling:
 list_trip_travelers (and who can be added), add_trip_traveler (someone saved, or
 a new guest by name) and remove_trip_traveler. Anyone added who has a Run·dere
@@ -141,7 +142,8 @@ def _mark(session, user, answer: Any, asked: str | None = None) -> Any:
     # A trip here has such text too: what somebody changed from their own server (§9). It
     # doesn't say so, because only the owner is told who has a link (§5.3).
     changed = {row[0] for row in session.query(TripLinkEdit.activity_id).join(
-        Trip, Trip.id == TripLinkEdit.trip_id).filter(scope.trip_filter(session, user)).distinct()}
+        Trip, Trip.id == TripLinkEdit.trip_id).filter(
+        scope.trip_filter(session, user, managed=True)).distinct()}
     if not texts and not changed:
         return answer
 
@@ -194,10 +196,14 @@ TravelerIds = Annotated[list[int] | None, Field(
 
 # --------------------------------------------------------------------------- trips
 @mcp.tool()
-def list_trips() -> dict[str, Any]:
+def list_trips(managed: Annotated[bool, Field(
+                   description="Add the trips of accounts the user looks after as a household "
+                               "manager, such as a child's. Only when the user asks for them")] = False,
+               ) -> dict[str, Any]:
     """List the trips the user can see: id, name, start/end dates, activity
-    count. Newest first. Use an id with get_trip."""
-    return {"trips": _run(api_v1.api_trips)}
+    count. Newest first. Use an id with get_trip. One with `managed_account` belongs to
+    that person, whose account the user manages: it is there to look at only."""
+    return {"trips": _run(api_v1.api_trips, managed=managed)}
 
 
 @mcp.tool()

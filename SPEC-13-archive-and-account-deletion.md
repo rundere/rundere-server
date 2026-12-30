@@ -73,7 +73,8 @@ rules.
 | `archive_exports` | One row per build of the person's archive (§2.5). The zip is at `<TX_EXPORT_DIR>/<user_id>/<id>.zip` | `user_id`, and the folder | No: bookkeeping for the archive itself | Deleted, with the person's export folder |
 | `origins` | Which row of another server a local row came from (SPEC-14 §6.1) | `user_id` | The person's own imports, as `origins` on the rows they made (§2.2). Never a linked copy's | Deleted |
 | `households` | A household: its name (SPEC-16, D-280) | Through `household_members` | The name of the person's own household | Stays for the others. Closed when nobody is left who can manage it (SPEC-16 §6) |
-| `household_members` | Which household an account is in, and its role | `user_id` (primary key); `manager_by` and `invited_by`: who made them a manager and who let them in (SPEC-17 §3.2) | Their own role, never who else is in it | Deleted, and cleared where they made a manager or let someone in. If they were the last manager, the longest-standing member becomes one |
+| `household_members` | Which household an account is in, and its role | `user_id` (primary key); `manager_by` and `invited_by`: who made them a manager and who let them in (SPEC-17 §3.2) | Their own role and whether the account is managed, never who else is in it | Deleted, and cleared where they made a manager or let someone in. If they were the last manager, the longest-standing member becomes one |
+| `account_marks` | Who made, opened and released an account a household's manager made, how sure that is, its waiting sign-in link and an address the manager typed (SPEC-16 §4.1, D-299) | `user_id` (primary key); `made_by`, `entered_by`, `released_by`, `link_by`, and `made_under`, `entered_under`, `released_under` | No: it names other accounts and holds a link's hash. The account log says what was done and when | Deleted. Where they did it to another account, their id is cleared and the mark stays |
 | `household_invites` | Invitations, waiting up to 7 days | `created_by`, `user_id` (the account it matched) | No | The ones they sent are cancelled and pass to another manager of that household without the text typed, so a "no" still counts, or are deleted when it has none. One sent to them loses its `user_id` but stays until it expires, as `trip_share_requests` do |
 | `account_deletions` | A request to delete an account: who asked, the due date, the per-trip choices (§3.3) | `user_id` (whose account), `requested_by` (who asked) | No. The person sees it on the locked page and in their account log | Kept without the person: `user_id` and the choices cleared, so the mailbox step can be retried (§3.5). In other people's records, an admin who asked or an heir who was named is cleared |
 | `linked_trips` | Trips on other servers this person joined (SPEC-14 §6.1): the host's address, the encrypted credential, how refreshing goes, and what the host sent of the person's costs there (D-298), and where the person says they are going (D-297) | `user_id` | Never. The copy of the trip isn't exported either: it is the host's | Deleted with the copy, the people who came with it and their `origins`. The host is told once afterwards; one that can't be reached doesn't hold it up |
@@ -308,8 +309,8 @@ lists in §2.4 and checked against real output there.
 proxy), when the account was made, whether it is an admin, the support-access
 setting (D-211), the theme and scenery choice (D-237, D-239) and how often
 Surprise me changes (D-257) and Match my next trip's fallback (D-259), the trip-map
-kinds they turned off (D-256), their household's name and their role in it
-(SPEC-16, or null; missing before 5.3), and the
+kinds they turned off (D-256), their household's name, their role in it and whether
+its managers look after the account (SPEC-16, or null; missing before 5.3), and the
 person's own account log (action, time, and "you", "an admin", "a household manager"
 or "the server"). The log's `detail` column is left out, because it can name other
 rows.
@@ -726,6 +727,11 @@ for admins. It is driven by the registry of §1.1, and these rules hold:
     see the trips (D-211). Every trip with another account on it is handed
     over by the rule of §3.4; the rest are deleted.
   - The admin gets no export of the person's data.
+- **A manager of a household** can ask for the deletion of an account they manage (SPEC-16 §4.1,
+  D-299), on the Household page, in the same way: a fresh confirmation, the username typed, 7 days.
+  The emails, the locked page and the log say that a manager asked. A manager of that household or
+  an admin can cancel it; the person can once the account is released. At most 2 requests a day for one account. The one row that stays says
+  "by a household manager", and not who.
 - **The command line**, for the operator: `python -m app.cli delete-account
   <username>`, with `--dry-run` (counts per table, changes nothing) and
   `--now` (skip the 7 days). Whoever has a shell on the server has the

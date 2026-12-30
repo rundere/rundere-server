@@ -8,6 +8,8 @@ no rights here: nothing in this file looks at `is_admin`.
 It can also hold people without a login, such as a child
 (`traveler_identities.household_id`). Its managers look after them: who may is
 `scope.can_act_for`, and the changes are under "people without a login" below.
+And accounts a manager made and its managers look after (`managed`):
+app/managed_accounts.py.
 
 **The managers must not learn whether an account exists**, or that someone is in
 another household. So an invitation by username or email works as a trip's share
@@ -28,13 +30,13 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import authn, household_sharing, scope, trip_sharing
 from app.auth import RateLimiter
-from app.models import (AccountEvent, DiscoveryProfile, HomeProfile, Household,
+from app.models import (AccountEvent, AccountMark, DiscoveryProfile, HomeProfile, Household,
                         HouseholdInvite, HouseholdMember, PackingProfile, RosterWait,
                         TravelerIdentity, Trip, TripTraveler, User)
 
@@ -132,6 +134,13 @@ def _word(session: Session, user) -> str | None:
     return PAUSED if second_step.has_proven(session, user) else None
 
 
+def _sure_word(session: Session, user, me: HouseholdMember) -> str | None:
+    """`_word` for what decides who is in the household, or gets into an account. Never
+    surer than who made this manager, or a planted one would make sure ones."""
+    word = _word(session, user)
+    return None if word == STEP and not _is(session, me, scope.sure_managers(session)) else word
+
+
 def waits(session: Session, member: HouseholdMember) -> bool:
     return member.role == MANAGER and not _is(session, member, scope.acting_managers(session))
 
@@ -142,33 +151,71 @@ def _manages(session: Session, user, household_id: str) -> HouseholdMember | Non
             else None)
 
 
+def _settled(session: Session, member: HouseholdMember) -> bool:
+    """A manager who acts, made longer ago than what a password did is doubted for (SPEC-17
+    §3.2: 30 days). Nobody need be sure of them for their own doings to be theirs."""
+    from app.second_step import IN_DOUBT
+    return _is(session, member, and_(scope.acting_managers(session),
+                                     HouseholdMember.manager_at < _now() - IN_DOUBT))
+
+
+def responsible(session: Session, user_id: str | None, household_id: str | None, *,
+                own: bool = False) -> str | None:
+    """Who answers for what was done in this account's name in the household: the account
+    itself, unless it is one of its managers and nobody is sure of it. Then whoever made
+    it, and so on up, or a planted manager could vouch for the next. None: nobody is left.
+    `own`: for all but making a manager, one made long ago (`_settled`) answers too, for
+    what they did themself and never for what somebody they made did.
+
+    An account that isn't a manager there any more was sure when it went: what an unsure
+    one had made was handed on to whoever made that one (`_hand_up`)."""
+    seen = set()
+    while user_id and user_id not in seen:
+        seen.add(user_id)
+        them = _member(session, user_id)
+        if (them is None or them.role != MANAGER or them.household_id != household_id
+                or _is(session, them, scope.sure_managers(session))
+                or (own and _settled(session, them))):
+            return user_id
+        user_id, own = them.manager_by, False
+    return None
+
+
+def may_answer(session: Session, user, by: str | None, household_id: str | None, *,
+               any_manager: bool = True, own: bool = False) -> bool:
+    """May this person say whether what was done in `by`'s name, with only a password, is
+    right? The one place that decides it (SPEC-17 §3.2): for managers, members, people,
+    logins and managed accounts. Whoever is `responsible`, also after they left; and with
+    `any_manager`, whoever manages the household for sure."""
+    me = _manages(session, user, household_id) if any_manager and household_id else None
+    if me is not None and _is(session, me, scope.sure_managers(session)):
+        return True
+    return responsible(session, by, household_id, own=own) == user.id
+
+
 def answers_for(session: Session, user, member: HouseholdMember) -> bool:
-    """May this person say whether `member`, who waits, is really a manager?
-    Whoever made them, also after leaving, and any manager of the household who is
-    sure. Never one who waits themself."""
-    if member.user_id == user.id or not waits(session, member):
-        return False
-    me = _manages(session, user, member.household_id)
-    if me is None:
-        return member.manager_by == user.id
-    return _is(session, me, scope.sure_managers(session)) or (
-        member.manager_by == user.id and not waits(session, me))
+    """May this person say whether `member`, who waits, is really a manager?"""
+    return (member.user_id != user.id and waits(session, member)
+            and may_answer(session, user, member.manager_by, member.household_id))
 
 
 def to_answer(session: Session, user) -> list[HouseholdMember]:
     """The managers who wait for this person's answer."""
     me = scope.household_of(session, user)
+    # Where they made one, too, whom that one made in turn may be theirs to answer for.
+    homes = [h for (h,) in session.query(HouseholdMember.household_id).filter(
+        HouseholdMember.role == MANAGER, HouseholdMember.manager_by == user.id)]
     rows = session.query(HouseholdMember).filter(
         HouseholdMember.role == MANAGER,
-        or_(HouseholdMember.manager_by == user.id,
-            HouseholdMember.household_id == (me.household_id if me else _NOBODY)))
+        HouseholdMember.household_id.in_([*homes, me.household_id if me else _NOBODY]))
     return [m for m in rows if answers_for(session, user, m)]
 
 
 def can_be_confirmed(session: Session, member: HouseholdMember) -> bool:
     """Is there anybody left who could answer for this manager who waits? If not, only
     whoever runs the server can (`by_operator`)."""
-    ids = {m.user_id for m in _all(session, member.household_id)} | {member.manager_by}
+    ids = {m.user_id for m in _all(session, member.household_id)} | {
+        responsible(session, member.manager_by, member.household_id)}
     return any(answers_for(session, u, member) for u in session.query(User).filter(
         User.id.in_(ids - {None}), scope.usable_account()))
 
@@ -213,14 +260,9 @@ def _answering(session: Session, user, user_id: str) -> HouseholdMember:
 
 def confirm_manager(session: Session, user, user_id: str) -> None:
     """The person says this manager is right. The caller has checked that the
-    session shows it's them (`second_step.proven_session`), and commits. Never surer
-    than who says so: someone who isn't sure only ends the wait."""
+    session shows it's them (`second_step.proven_session`), and commits."""
     member = _answering(session, user, user_id)
-    me = _manages(session, user, member.household_id)
-    member.made_with = (STEP if me is None or _is(session, me, scope.sure_managers(session))
-                        else None)
-    if member.made_with == STEP:
-        member.joined_with = STEP              # who they are is no question either
+    member.made_with = member.joined_with = STEP       # who they are is no question either
     _log(session, user_id, user.id, "household_manager_confirmed")
 
 
@@ -229,7 +271,9 @@ def refuse_manager(session: Session, user, user_id: str) -> None:
     exception to D-288, only for one who waits. Nobody gains by it: if that leaves
     nobody to manage the household, only whoever runs the server can name someone
     (`by_operator`)."""
+    from app import managed_accounts
     member = _answering(session, user, user_id)
+    managed_accounts.hold_back(session, member.manager_at, {user_id})
     _no_manager(session, member)
     _log(session, user_id, user.id, "household_manager_off")
     session.commit()
@@ -237,16 +281,15 @@ def refuse_manager(session: Session, user, user_id: str) -> None:
 
 def members_to_answer(session: Session, user) -> list[HouseholdMember]:
     """The members who get no automatic shares until somebody says who they are
-    (`scope.unsure_members`), for a manager who can: any who is sure, or the one whose
-    invitation it was. A manager who waits is asked about as that first."""
+    (`scope.unsure_members`), for a manager who may say (`may_answer`). A manager who waits is asked about as that first, and a managed
+    account as one (`managed_accounts.to_answer`)."""
     if not scope.is_household_manager(session, user):
         return []
     me = scope.household_of(session, user)
-    sure = _is(session, me, scope.sure_managers(session))
     return [m for m in session.query(HouseholdMember).filter(
         HouseholdMember.household_id == me.household_id, HouseholdMember.user_id != user.id,
-        scope.unsure_members(session)).order_by(HouseholdMember.user_id)
-        if (sure or m.invited_by == user.id) and not waits(session, m)]
+        HouseholdMember.managed.is_(False), scope.unsure_members(session)).order_by(HouseholdMember.user_id)
+        if may_answer(session, user, m.invited_by, m.household_id, own=True) and not waits(session, m)]
 
 
 def confirm_member(session: Session, user, user_id: str) -> None:
@@ -257,7 +300,7 @@ def confirm_member(session: Session, user, user_id: str) -> None:
     member = _other(session, me, user_id)
     if member.user_id not in {m.user_id for m in members_to_answer(session, user)}:
         raise NotFound
-    member.joined_with = STEP if _is(session, me, scope.sure_managers(session)) else None
+    member.joined_with = STEP
     _log(session, user_id, user.id, "household_member_confirmed")
 
 
@@ -272,6 +315,9 @@ def _hand_up(session: Session, member: HouseholdMember) -> None:
         session.query(HouseholdMember).filter(
             HouseholdMember.invited_by == member.user_id).update(
             {"invited_by": member.manager_by}, synchronize_session="fetch")
+        from app import managed_accounts
+        managed_accounts.hand_up(session, member.user_id, responsible(
+            session, member.manager_by, member.household_id))
 
 
 def _no_manager(session: Session, member: HouseholdMember) -> None:
@@ -283,16 +329,35 @@ def _no_manager(session: Session, member: HouseholdMember) -> None:
 
 
 def doubted(session: Session, user) -> list[dict]:
-    """Whom this account brought into a household, or gave a login, with only a
-    password, and who wait for its answer: also when it has left since."""
+    """People brought into a household, or given a login, with only a password, who wait for
+    this account's answer: also when it has left since."""
     rows = (session.query(TravelerIdentity, User.username, Household.name)
             .outerjoin(User, User.traveler_id == TravelerIdentity.id)
             .outerjoin(Household, Household.id == TravelerIdentity.household_id)
-            .filter(TravelerIdentity.brought_by == user.id, scope.in_doubt(session),
+            .filter(scope.in_doubt(session), or_(
+                        TravelerIdentity.brought_by == user.id,
+                        TravelerIdentity.household_id.in_(session.query(
+                            HouseholdMember.household_id).filter(
+                            HouseholdMember.manager_by == user.id))),
                     func.coalesce(TravelerIdentity.brought_with, "") != REFUSED)
             .order_by(TravelerIdentity.display_name, TravelerIdentity.id).all())
+    rows = [r for r in rows if _brought_for(session, user, r[0])]
     return [{"id": t.id, "name": t.display_name, "at": t.brought_at, "login": username,
              "household": home} for t, username, home in rows if username or home]
+
+
+def _brought_for(session: Session, user, person: TravelerIdentity) -> bool:
+    """Is it this account's to say whether bringing in this person, or approving their
+    login, was right? Not every sure manager's: only it knows whom it brought. A login is
+    about the approver's own trips, so nobody else can answer in its place."""
+    home_id = person.household_id
+    if home_id is None:
+        by = _member(session, person.brought_by) if person.brought_by == user.id else None
+        home_id = by.household_id if by is not None else None
+        if person.brought_by != user.id:
+            return False
+    return may_answer(session, user, person.brought_by, home_id, any_manager=False,
+                      own=True)
 
 
 def _doubted(session: Session, user, traveler_id: int) -> TravelerIdentity:
@@ -301,8 +366,10 @@ def _doubted(session: Session, user, traveler_id: int) -> TravelerIdentity:
         TravelerIdentity.id == traveler_id).scalar()
     if home_id is not None:
         _lock(session, home_id)
-    return _hold_person(session, traveler_id, TravelerIdentity.brought_by == user.id,
-                        scope.in_doubt(session))
+    person = _hold_person(session, traveler_id, scope.in_doubt(session))
+    if not _brought_for(session, user, person):
+        raise NotFound
+    return person
 
 
 def stand_by(session: Session, user, traveler_id: int) -> None:
@@ -372,7 +439,9 @@ def step_proven(session: Session, user) -> None:
     logins they approved. The caller commits."""
     from app.second_step import IN_DOUBT
     session.flush()
+    from app import managed_accounts
     start = _now() - IN_DOUBT
+    managed_accounts.drop_deletions(session, _made_by(session, user.id, start) | {user.id})
     theirs = TravelerIdentity.brought_by == user.id
     brought = (theirs, TravelerIdentity.brought_with.is_(None),
                TravelerIdentity.brought_at >= start)
@@ -388,7 +457,8 @@ def step_proven(session: Session, user) -> None:
             HouseholdMember.user_id.in_(made | {user.id}),
             HouseholdMember.invited_by.in_(made | {user.id})))} | {
             h for (h,) in session.query(TravelerIdentity.household_id).filter(
-                *brought, TravelerIdentity.household_id.isnot(None))}
+                *brought, TravelerIdentity.household_id.isnot(None))} | \
+            managed_accounts.homes_of(session, made | {user.id})
         if homes <= held:
             break
         for home_id in sorted(homes - held):
@@ -396,6 +466,7 @@ def step_proven(session: Session, user) -> None:
         held |= homes
     session.query(HouseholdMember).filter(HouseholdMember.user_id.in_(made)).update(
         {"made_with": PAUSED}, synchronize_session="fetch")
+    managed_accounts.hold_back(session, start, made | {user.id})
     session.query(HouseholdMember).filter(
         HouseholdMember.invited_by.in_(made | {user.id}), HouseholdMember.joined_with.is_(None),
         HouseholdMember.joined_at >= start).update(
@@ -411,12 +482,13 @@ def step_proven(session: Session, user) -> None:
 
 
 def lately(session: Session, household_id: str) -> list[dict]:
-    """Logins approved and people added here in the last 30 days, and who did it:
-    what a manager made with somebody's password may have left behind."""
+    """Logins approved, accounts made and people added here in the last 30 days, and who
+    did it: what a manager made with somebody's password may have left behind."""
     since = _now() - timedelta(days=30)
     mark = f"household:{household_id}"
     rows = session.query(AccountEvent).filter(AccountEvent.at > since, or_(
-        (AccountEvent.action == "household_traveller_linked") & (AccountEvent.detail == mark),
+        AccountEvent.action.in_(("household_traveller_linked", "household_account_created"))
+        & (AccountEvent.detail == mark),
         (AccountEvent.action == "household_person_added")
         & AccountEvent.detail.startswith(mark + ":", autoescape=True))).order_by(
             AccountEvent.at.desc()).all()
@@ -426,12 +498,14 @@ def lately(session: Session, household_id: str) -> list[dict]:
         User.id.in_({e.user_id for e in rows} | {e.actor_id for e in rows if e.actor_id}))}
     out = []
     for e in rows:
-        login = e.action == "household_traveller_linked"
+        login = e.action != "household_person_added"
         who, by = accounts.get(e.user_id), accounts.get(e.actor_id)
         tid = (who and who.traveler_id) if login else int(e.detail.rpartition(":")[2])
         name = (who and who.username) if login else people.get(tid)
         if name is not None:                     # an account or a person since gone
-            out.append({"id": e.id, "login": login, "name": name, "at": e.at, "person_id": tid,
+            out.append({"id": e.id, "login": login, "name": name,
+                        "made": e.action == "household_account_created", "at": e.at,
+                        "person_id": tid,
                         "by": by.username if by else "someone whose account is gone",
                         "by_id": e.actor_id})
     return out
@@ -440,15 +514,19 @@ def lately(session: Session, household_id: str) -> list[dict]:
 _told = RateLimiter(20, 24 * 3600)          # as the mails about links (trip_links)
 
 
-def _tell(session: Session, user_id: str, what: str) -> None:
+def _tell(session: Session, user_id: str, what: str, *, always: bool = False,
+          doubted_too: bool = False) -> None:
     """Mail the account in whose name something was done, or that it concerns: it may
     have been somebody with the password. Nobody's name in it, and not to an address
-    in doubt."""
+    in doubt. `always`: for what has a limit of its own, which others mustn't use up.
+    `doubted_too`: about the account itself, whose address the person may have given
+    with no more than a password."""
     from app import second_step
     from app.email import send_email
     person = session.get(User, user_id)
     if (person is None or not second_step.link_reaches(person)
-            or second_step.email_doubted(person) or not _told.allow(person.id)):
+            or (second_step.email_doubted(person) and not doubted_too)
+            or not (always or _told.allow(person.id))):
         return
     send_email(person.email, "Your Run·dere household changed",
                f"{what} See it under Settings, Household.\n\nAccount: {person.username}"
@@ -458,14 +536,14 @@ def _tell(session: Session, user_id: str, what: str) -> None:
 
 
 def _tell_managers(session: Session, household_id: str, what: str, *, by: str,
-                   but: str = "") -> None:
+                   but: str = "", always: bool = False) -> None:
     """Mail the managers, and whoever's account did it."""
     ids = {u for (u,) in session.query(User.id).join(
         HouseholdMember, HouseholdMember.user_id == User.id).filter(
         HouseholdMember.household_id == household_id, scope.acting_managers(session),
         scope.usable_account())} | {by}
     for user_id in sorted(ids - {but}):
-        _tell(session, user_id, what)
+        _tell(session, user_id, what, always=always)
 
 
 def _other_managers(session: Session, me: HouseholdMember) -> int:
@@ -542,7 +620,8 @@ def members(session: Session, household_id: str) -> list[dict]:
     unsure = {u for (u,) in session.query(HouseholdMember.user_id).filter(
         HouseholdMember.household_id == household_id, scope.unsure_members(session))}
     return sorted(({"user_id": m.user_id, "username": username, "name": name,
-                    "manager": m.role == MANAGER, "unsure": m.user_id in unsure,
+                    "managed": m.managed, "manager": m.role == MANAGER,
+                    "unsure": m.user_id in unsure,
                     "waits": m.role == MANAGER and m.user_id not in acting}
                    for m, username, name in rows),
                   key=lambda p: not p["manager"])
@@ -559,12 +638,12 @@ def name_manager(session: Session, user, user_id: str) -> None:
     _hold_account(session, user.id)
     me = _mine(session, user)
     them = _other(session, me, user_id)
+    if them.managed:
+        raise Refused("A managed account can't manage the household. Release it first.")
     if them.role == MANAGER:
         session.commit()
         return
-    word = _word(session, user)
-    if word == STEP and not _is(session, me, scope.sure_managers(session)):
-        word = None                                  # never surer than who made them
+    word = _sure_word(session, user, me)
     them.role, them.manager_by, them.manager_at = MANAGER, user.id, _now()
     them.made_with = word
     if word == STEP:
@@ -601,6 +680,8 @@ def remove(session: Session, user, user_id: str) -> None:
     them = _other(session, _mine(session, user), user_id)
     if them.role == MANAGER:
         raise Refused("A manager can't be removed. They can step down or leave themself.")
+    if them.managed:
+        raise Refused("That account is managed here. Release it or delete it instead.")
     home_id = them.household_id
     _end(session, them)
     _pass_on(session, home_id, user_id)
@@ -619,7 +700,8 @@ def with_nobody(session: Session, ids, *, closed_too: bool = False) -> list[Trav
             TravelerIdentity.display_name, TravelerIdentity.id).all():
         if session.query(TravelerIdentity.id).filter(
                 TravelerIdentity.id == t.id, scope.in_doubt(session)).first() is not None:
-            whose = {t.brought_by}                       # only they can answer
+            # Only they can answer.
+            whose = {responsible(session, t.brought_by, t.household_id, own=True)}
         elif t.household_id is None:
             whose = {t.owner_id}
         else:
@@ -650,14 +732,19 @@ def leave(session: Session, user, copies=()) -> None:
     """The people without a login stay (§6). A manager who goes can take a copy
     of the ones they pick, traveller ids in `copies`."""
     me = _mine(session, user, manage=False)
+    if me.managed:
+        raise Refused("Your account is managed by this household. Ask a manager to release it "
+                      "first.")
     _may_go(session, me)
     home_id, picked = me.household_id, _picked(session, user, me, copies)
     ids = [t.id for t in people(session, home_id)]
     before = {t.id for t in with_nobody(session, ids)}
+    from app import managed_accounts
+    how = managed_accounts.closing(session, user)
     _end(session, me)
     _pass_on(session, home_id, user.id)
-    if not _all(session, home_id):        # its last member, who waited
-        _close(session, home_id)
+    if _nobody_left(session, home_id):    # the last one who could, who waited
+        _close(session, home_id, how=how)
     _nobody_alone(session, ids, before)
     for person in picked:                 # after: the originals' names are free now
         _copy(session, person, user.id)
@@ -669,18 +756,26 @@ def leave(session: Session, user, copies=()) -> None:
 def close(session: Session, user, copies=()) -> None:
     """Each person without a login goes back to the manager who added them. The
     one closing it can take a copy of the others, as when leaving."""
+    from app import managed_accounts
+    released = managed_accounts.hold_all(session, user)
     me = _mine(session, user)
     picked = _picked(session, user, me, copies)
     for m in _all(session, me.household_id):
         _log(session, m.user_id, user.id, "household_closed")
     ids = [t.id for t in people(session, me.household_id)]
-    _close(session, me.household_id, by=user.id)
+    _close(session, me.household_id, by=user.id, how=managed_accounts.closing(session, user))
     _nobody_alone(session, ids, set())
     for person in picked:
         if person.owner_id != user.id:    # they get that one itself
             _copy(session, person, user.id)
     session.commit()
     _tell(session, user.id, "You closed your household.")
+    managed_accounts.tell_released(session, released)
+
+
+def _nobody_left(session: Session, household_id: str) -> bool:
+    """Is nobody in it any more but accounts that somebody else would have to manage?"""
+    return all(m.managed for m in _all(session, household_id))
 
 
 def _all(session: Session, household_id: str) -> list[HouseholdMember]:
@@ -689,21 +784,27 @@ def _all(session: Session, household_id: str) -> list[HouseholdMember]:
             .order_by(HouseholdMember.joined_at, HouseholdMember.user_id).all())
 
 
-def _close(session: Session, household_id: str, by: str | None = None) -> None:
+def _close(session: Session, household_id: str, by: str | None = None,
+           how: dict | None = None) -> None:
+    """`how`: whose doing it is, for the accounts it releases (`managed_accounts.closing`)."""
     for person in session.query(TravelerIdentity).filter(
             TravelerIdentity.household_id == household_id).order_by(TravelerIdentity.id).all():
         _hand_back(session, person, by)
     session.flush()
     for m in _all(session, household_id):
-        _end(session, m)
+        _end(session, m, by, how)
     # Kept until they expire, so a "no" also outlasts starting another household.
     _cancel(session, HouseholdInvite.household_id == household_id)
     session.query(Household).filter(Household.id == household_id).delete(
         synchronize_session=False)
 
 
-def _end(session: Session, member: HouseholdMember) -> None:
-    """The one way a membership ends, whoever ends it."""
+def _end(session: Session, member: HouseholdMember, by: str | None = None,
+         how: dict | None = None) -> None:
+    """The one way a membership ends, whoever ends it. `by`, `how`: who closed the household."""
+    if member.managed:                    # closing it releases them all (§4.1)
+        from app import managed_accounts
+        managed_accounts.let_go(session, member, by or (how or {}).get("by"), how)
     _hand_up(session, member)
     _cancel_sent(session, member)
     household_sharing.end(session, member.user_id)
@@ -1080,6 +1181,19 @@ def approve_link(session: Session, user, traveler_id: int, user_id: str) -> None
     except (authn.NotLinkable, authn.TravellerTaken):
         session.rollback()
         raise Refused("That request is no longer open.") from None
+    login_given(session, user, person, user_id, askers)
+    _log(session, user_id, user.id, "household_traveller_linked", f"household:{home_id}")
+    session.commit()
+    _tell_managers(session, home_id, "A login was approved for one of its people. They are now an "
+                   "account of their own, and are on the trips owned by whoever approved it. "
+                   "Other people's trips wait for their owner.", by=user.id)
+    session.expire_all()
+
+
+def login_given(session: Session, user, person: TravelerIdentity, user_id: str,
+                askers: list[str]) -> None:
+    """What it means for a household's person that `user_id` is their account now,
+    which `user`, a manager, approved or made (D-291)."""
     session.query(TripTraveler).filter(
         TripTraveler.traveler_id == person.id,
         TripTraveler.trip_id.notin_(session.query(Trip.id).filter(
@@ -1091,12 +1205,6 @@ def approve_link(session: Session, user, traveler_id: int, user_id: str) -> None
     session.flush()
     shut(session, TravelerIdentity.id == person.id, scope.in_doubt(session))
     _drop_requests(session, person.id, askers)    # who else said they were them
-    _log(session, user_id, user.id, "household_traveller_linked", f"household:{home_id}")
-    session.commit()
-    _tell_managers(session, home_id, "A login was approved for one of its people. They are now an "
-                   "account of their own, and are on the trips owned by whoever approved it. "
-                   "Other people's trips wait for their owner.", by=user.id)
-    session.expire_all()
 
 
 def decline_link(session: Session, user, traveler_id: int, user_id: str) -> None:
@@ -1121,7 +1229,10 @@ def _cancel(session: Session, *where) -> int:
 
 
 def _cancel_sent(session: Session, member: HouseholdMember) -> None:
-    """What a manager sent ends when they stop being one."""
+    """What a manager sent ends when they stop being one, sign-in links included."""
+    from app import managed_accounts
+    managed_accounts.drop_links(session, AccountMark.link_by == member.user_id,
+                                AccountMark.link_with.is_distinct_from(managed_accounts.ADMIN))
     _cancel(session, HouseholdInvite.household_id == member.household_id,
             HouseholdInvite.created_by == member.user_id)
 
@@ -1322,11 +1433,18 @@ def accept(session: Session, user, invite_id: str) -> str | None:
 
 def tell_joined(user_id: str, household_id: str) -> None:
     """The mails about somebody who joined. After the answer and in a session of its own:
-    each takes time, and how long the answer took would tell how many there share (§11).
-    Whoever shares their new trips now shares them with one more, and only they hear it."""
+    each takes time, and how long the answer took would tell how many there share (§11)."""
     from app.db import SessionLocal
     with SessionLocal() as session:
         _tell(session, user_id, "You joined a household.")
+    tell_sharers(user_id, household_id)
+
+
+def tell_sharers(user_id: str, household_id: str) -> None:
+    """Whoever shares their new trips now shares them with one more, and only they hear
+    it. After the answer, as `tell_joined`: also of an account a manager made."""
+    from app.db import SessionLocal
+    with SessionLocal() as session:
         for (sharer,) in session.query(HouseholdMember.user_id).filter(
                 HouseholdMember.household_id == household_id, HouseholdMember.user_id != user_id,
                 HouseholdMember.shares_since.isnot(None)).order_by(HouseholdMember.user_id).all():
@@ -1409,11 +1527,12 @@ def account_deleted(session: Session, user_id: str) -> dict[str, int]:
                 TravelerIdentity.household_id == home_id, TravelerIdentity.owner_id == user_id,
                 func.coalesce(TravelerIdentity.brought_by, "") != user_id).update(
                 {"owner_id": None}, synchronize_session="fetch")
+        me.managed = False                # deleted, not released
         _end(session, me)
         gone["household_members"] = 1
         # Only a manager's going hands it on: a plain member's must not promote
         # anyone while nobody can manage it (§6).
-        if (managed_it or not _all(session, home_id)) and _succeed(
+        if (managed_it or _nobody_left(session, home_id)) and _succeed(
                 session, home_id, user_id, *was):
             gone["households"] = 1
         else:
@@ -1431,7 +1550,9 @@ def account_deleted(session: Session, user_id: str) -> dict[str, int]:
         HouseholdMember.manager_by == user_id, HouseholdMember.user_id != user_id).update(
         {"manager_by": None}, synchronize_session=False)
     session.query(HouseholdMember).filter(HouseholdMember.invited_by == user_id).update(
-        {"invited_by": None}, synchronize_session=False)
+        {"invited_by": None}, synchronize_session="fetch")
+    from app import managed_accounts
+    managed_accounts.account_gone(session, user_id)
     session.query(TravelerIdentity).filter(TravelerIdentity.brought_by == user_id).update(
         {"brought_by": None}, synchronize_session="fetch")
     gone["household_invites"] = session.query(HouseholdInvite).filter(sent).delete(
@@ -1489,8 +1610,9 @@ def by_operator(session: Session, user, beside: str | None = None) -> str:
     """The way out when every manager waits and nobody is left to answer (SPEC-17
     §3.2): whoever runs the server says that this person manages the household.
     `beside`: for someone in none, the id of an account that is in it. No page does this:
-    a member may have been planted too. The household's people in doubt are opened to
-    its managers as well. Returns what is wrong, or ""."""
+    a member may have been planted too. The household's people in doubt are
+    opened as well. Accounts are not: who manages the household says nothing about who is in
+    one. They answer for each (`managed_accounts.to_answer`). Returns what is wrong, or ""."""
     _hold_account(session, user.id)
     if not _open_account(session, user):
         return f"{user.username}'s account is closed, or waiting to be deleted"

@@ -226,7 +226,8 @@ _PRIMITIVES = {
     "set_session_cookie", "_open_session", "sign_in", "issue_access", "_issue_code",
     "create_code", "create_pat", "create_reset_token", "make_link", "generate_key",
     "RefreshToken", "OAuthCode", "OAuthGrant", "PersonalApiToken", "PasswordResetToken", "ApiKey",
-    "TripLink", "trip_links.invite", "trip_links.join"}
+    "TripLink", "trip_links.invite", "trip_links.join",
+    "_new_link", "make_sign_in_link", "managed.create", "use_link", "open_again"}
 WEB, API = "Web password", "`/api/v1/auth/login`"
 OAUTH, STORED = "App or connected assistant (`/oauth/authorize`)", \
     "App refresh token, connected-app grant"
@@ -261,6 +262,11 @@ ISSUERS = {
     "inbox._internal_key_id": CAPTURE, "cli.main": CAPTURE, "cli._user_cmd": NEW,
     "trip_links.invite": LINK, "trips.link_routes.invite": LINK, "api_v1.api_invite_link": LINK,
     "link_routes.join": LINK,
+    "managed_accounts.create": NEW, "managed_accounts.make_sign_in_link": NEW,
+    "managed_routes.account_create": NEW, "managed_routes.account_link": NEW,
+    "managed_routes.sign_in_link_finish": NEW,
+    "managed_accounts.open_again": NEW, "managed_routes.users_open_again": NEW,
+    "accounts_routes.account_sign_out_everywhere": KEEPS,
 }
 _NO_ISSUER = {"Demo server"}                      # nothing in the code to walk; tested below
 

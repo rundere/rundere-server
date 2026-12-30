@@ -324,12 +324,29 @@ def revoke_refresh_token(session, opaque: str) -> bool:
 
 
 # --------------------------------------------------------------------------- providers
-def authenticate_local(session, username: str, password: str) -> User | None:
+def _dummy() -> str:
     global _DUMMY_HASH
+    _DUMMY_HASH = _DUMMY_HASH or hash_password(secrets.token_hex(8))
+    return _DUMMY_HASH
+
+
+class TurnedOff(Exception):
+    """The right password, for an account a manager of its household turned off."""
+
+
+def authenticate_local(session, username: str, password: str, *, say_off: bool = False) -> User | None:
+    """`say_off`: raise TurnedOff instead of None for that account, once the password is
+    right. Either way one password is checked, so the time taken tells nothing."""
     user = session.query(User).filter_by(username=username).one_or_none()
+    if user is not None and say_off and not user.is_active and user.auth_source == "local":
+        from app.models import HouseholdMember
+        off = session.query(HouseholdMember.user_id).filter(
+            HouseholdMember.user_id == user.id, HouseholdMember.turned_off.is_(True)).first()
+        if verify_password(password, user.password_hash or _dummy()) and off:
+            raise TurnedOff
+        return None
     if user is None or not user.is_active or user.auth_source != "local":
-        _DUMMY_HASH = _DUMMY_HASH or hash_password(secrets.token_hex(8))
-        verify_password(password, _DUMMY_HASH)
+        verify_password(password, _dummy())
         return None
     if not verify_password(password, user.password_hash):
         return None
@@ -348,6 +365,25 @@ def _proxy_identity(request) -> str | None:
 class SSOLinkConflict(Exception):
     """The IdP username belongs to an account already linked to a different
     OIDC subject — refuse rather than sign the caller in as that account."""
+
+
+NAME_IN_USE = ("Your username is already used here by an account that isn't connected to your single "
+               "sign-on. If that account is yours, sign in with its password and connect it under "
+               "Account. If not, ask whoever looks after this server.")
+
+
+def named_by_a_manager(session, user: User) -> bool:
+    """A household manager chose this account's username, and no provider or proxy has
+    vouched for it: a matching name there says nothing about whose it is (SPEC-16 §4.1),
+    also once it was released. Otherwise a manager could prepare an account for whoever
+    signs in by that name later. An admin can say that it is theirs."""
+    mark = _mark(session, user)
+    return mark is not None and not mark.sso_ok and not user.external_subject
+
+
+def _mark(session, user):
+    from app.models import AccountMark
+    return session.get(AccountMark, user.id, populate_existing=True)
 
 
 def provision_oidc_user(session, *, sub: str, username: str, email: str | None = None,
@@ -404,6 +440,8 @@ def link_oidc_user(session, user: User, *, sub: str, email: str | None = None,
     # UP-grade to admin from the mapped group — never an automatic downgrade.
     # A proxy-header link came from the same IdP username, so SSO takes it over.
     if user.external_subject != subject:
+        if _mark(session, user) is not None:
+            end_sessions(session, user)       # whoever chose its password may be in still
         user.external_subject = subject
         session.add(AccountEvent(user_id=user.id, actor_id=user.id, action="sso_linked"))
     # SPEC-17 §5 (D-287): this account signs in with SSO now, so the password it
@@ -416,6 +454,8 @@ def link_oidc_user(session, user: User, *, sub: str, email: str | None = None,
     if email and not user.email:
         user.email, user.email_unproven_at = email, None
     if named := is_admin and not user.is_admin:
+        from app import managed_accounts
+        managed_accounts.by_admin(session, user.id, None)     # D-286
         user.is_admin = True
         session.add(AccountEvent(user_id=user.id, actor_id=None, action="admin_on", detail="sso"))
     session.commit()
@@ -464,9 +504,18 @@ def proxy_account(session, request, *, create: bool = True) -> User | None:
             from app import second_step
             second_step.admin_made(session, user, None)
         user.just_created = True
+    elif named_by_a_manager(session, user):
+        return None
     # A deactivated account stays out even when the proxy vouches for the name
     # (YONDER-293): every other sign-in path checks is_active too.
     return user if user.is_active else None
+
+
+def proxy_name_in_use(session, request) -> bool:
+    """Why the proxy's name opened nothing: a household's manager chose that username."""
+    name = _proxy_identity(request)
+    user = session.query(User).filter_by(username=name).one_or_none() if name else None
+    return user is not None and named_by_a_manager(session, user)
 
 
 def resolve_user(session, request) -> User | None:
@@ -728,6 +777,8 @@ def needs_email(user) -> bool:
     their password with the provider, and the shared demo login is exempt."""
     if user is None or getattr(user, "auth_source", None) != "local" or user.email:
         return False
+    if getattr(user, "managed_account", False):      # its managers can help (D-286)
+        return False
     from app import demo
     return not (demo.enabled() and user.username == settings.demo_username.strip())
 
@@ -758,14 +809,30 @@ def set_user_email(session, user: User, email: str | None, *, actor: User | None
                              action="email_changed", detail=mask_email(email)))
     session.commit()
     if old:
-        from app.email import send_email
-        send_email(old, "Your Run·dere email address was changed",
-                   f"The email address of the account {user.username} was "
-                   f"{'changed' if email else 'removed'}. Password resets no longer come to "
-                   "this address.\n\nIf this wasn't you, someone may know your password. Tell "
-                   "whoever runs your server now: they can put your address back and sign "
-                   "everyone out of the account.")
+        tell_old_address(old, user)
     return None
+
+
+def who_helps(user: User) -> str:
+    """Whom this person asks when something is wrong with their sign-in: a managed account's
+    managers, and not an admin (SPEC-16 §4.1)."""
+    from sqlalchemy.orm import object_session
+
+    from app import scope
+    session = object_session(user)
+    managed = (scope.looked_after(session, user)[0] if session is not None
+               else user.managed_account)
+    return "a manager of your household" if managed else "whoever runs your server"
+
+
+def tell_old_address(old: str, user: User) -> None:
+    from app.email import send_email
+    send_email(old, "Your Run·dere email address was changed",
+               f"The email address of the account {user.username} was "
+               f"{'changed' if user.email else 'removed'}. Password resets no longer come to "
+               "this address.\n\nIf this wasn't you, someone may know your password. Tell "
+               f"{who_helps(user)} now: they can put it right and sign everyone out of the "
+               "account.")
 
 
 def must_choose_password(user: User) -> bool:
@@ -781,21 +848,24 @@ def mask_email(email: str | None) -> str | None:
     return f"{name[:1]}…@{first[:1]}….{rest}" if host else None
 
 
-def set_own_password(session, user: User, password: str, action: str = "password_changed") -> None:
+def set_own_password(session, user: User, password: str, action: str = "password_changed", *,
+                     tell: str | None = "") -> None:
     """The person chose a new password. Nobody else knows it now (D-211), and
-    every session ends. Commits, and tells them."""
+    every session ends. Commits, and tells them: at `tell`, when their address changes
+    with it."""
+    to = user.email if tell == "" else tell
     if not verify_password(password, user.password_hash):
         user.password_chosen_by = None        # the same one again is still known
     user.password_hash = hash_password(password)
     end_sessions(session, user)
     session.add(AccountEvent(user_id=user.id, actor_id=user.id, action=action))
     session.commit()
-    if user.email:
+    if to:
         from app.email import send_email
-        send_email(user.email, "Your Run·dere password was changed",
+        send_email(to, "Your Run·dere password was changed",
                    f"The password of the account {user.username} was changed, and every device "
                    "was signed out.\n\nIf this wasn't you, reset it from the sign-in page and "
-                   "tell whoever runs your server.")
+                   f"tell {who_helps(user)}.")
 
 
 class NotLinkable(ValueError):
