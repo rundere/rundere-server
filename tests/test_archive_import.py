@@ -1208,6 +1208,28 @@ if DEPS:
         doc = _import(ada, data, c, trip_0="1", trip_1="1")          # ticked by hand
         assert doc["status"] == "done"
         assert len(doc["trips"]) == 1 and doc["trips"][0]["name"] == "A plan with nothing on it"
+        # The counts are lower without it, so the summary says which trip and why.
+        [left] = doc["counts"]["unfit"]
+        assert left["name"] in page and says in left["why"]
+        done = c.get("/account/import").text
+        assert "couldn't be brought over" in done and says in done and "kept what couldn't come" in done
+
+def test_the_summary_names_some_trips_it_left_out_and_counts_the_rest(monkeypatch, sent):
+    monkeypatch.setattr(import_jobs, "NAMED", 1)
+    ada = _user()
+    c = _web(ada)
+    data = _change(sent["zip"], edit={"trips/": lambda d: d.update(
+        start_date="2030-01-01", end_date="2040-01-01")})
+    doc = _import(ada, data, c)
+    assert not doc["trips"] and len(doc["counts"]["unfit"]) == 1
+    more = doc["counts"]["unfit_more"]
+    assert more and f"and {more} more trip" in c.get("/account/import").text
+    # A clean import says nothing about trips that couldn't come.
+    ben = _user("ben")
+    c = _web(ben)
+    assert _import(ben, sent["zip"], c)["counts"]["unfit"] == []
+    assert "couldn't" not in c.get("/account/import").text
+
 
     def test_hostile_text_is_only_text_and_the_pages_still_open(sent):
         ada = _user()
