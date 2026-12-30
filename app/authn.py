@@ -369,7 +369,7 @@ class SSOLinkConflict(Exception):
 
 NAME_IN_USE = ("Your username is already used here by an account that isn't connected to your single "
                "sign-on. If that account is yours, sign in with its password and connect it under "
-               "Account. If not, ask whoever looks after this server.")
+               "Account. If that isn't possible, or it isn't yours, ask whoever looks after this server.")
 
 
 def named_by_a_manager(session, user: User) -> bool:

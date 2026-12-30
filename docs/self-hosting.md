@@ -172,7 +172,8 @@ They have no say over any other account, and it gives them no admin rights.
   either. Accounts that sign in with your provider get no link: the provider resets those.
 - **Someone at your provider with the same username** as an account a manager made can't sign in with SSO
   until its person has connected it under Account, or an admin has pressed **Allow single sign-on** on
-  the Users page. Check first whose account it is.
+  the Users page. Check first whose account it is. They can only connect it themself on an address that
+  offers both the password and SSO; if yours don't, that button is the way.
 - **"Nobody can sign in to this account"** on the Users page means that only a manager's password made it,
   opened it or released it. The manager is asked under Account. If they can't help, find out whose account it
   is and press **Open again**: you get a one-time link to give to that person. Don't open it yourself.
