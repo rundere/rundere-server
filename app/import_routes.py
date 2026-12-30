@@ -68,10 +68,9 @@ def _n(count: int, one: str, many: str) -> str:
 
 
 # What didn't come over, or came over differently: (kind, what happened) -> (one, many).
+# A trip that can't come is named with its reason instead (import_jobs.tally).
 _REMARKS = {
     ("trip", "left"): ("trip you didn't choose", "trips you didn't choose"),
-    ("trip", "unfit"): ("trip that can't be brought over, as the preview said",
-                        "trips that can't be brought over, as the preview said"),
     ("trip", "gone"): ("trip that was here before wasn't brought back",
                        "trips that were here before weren't brought back"),
     ("person", "unfit"): ("person whose details weren't in the form Run·dere uses: only the name came",

@@ -42,6 +42,7 @@ KIND = "account"
 KEEP_SECONDS = 30 * 24 * 60 * 60          # D-295
 RUNNING, STOPPED, DONE = "running", "stopped", "done"
 _FILE = "import-run.json"
+NAMED = 50                               # left-out trips the summary names; the rest are a number
 
 WORKERS = 3                              # imports under way: each has its plan in memory
 _EXECUTOR = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="tx-import")
@@ -318,6 +319,9 @@ def tally(session: Session, user: User, plan: dict, doc: dict) -> dict:
     trips = {local: t for t in plan["trips"]
              if (local := here.copy("trip", t["id"]) or here.find("trip", t["id"])[0])}
     ids = list(trips)
+    here_now = {t["id"] for t in trips.values()}
+    unfit = [{"name": t["name"], "why": t["problem"]} for t in plan["trips"]
+             if t["problem"] and t["id"] not in here_now]
 
     def count(model, *where) -> int:
         return sum(session.query(func.count()).select_from(model)
@@ -350,6 +354,7 @@ def tally(session: Session, user: User, plan: dict, doc: dict) -> dict:
             totals.setdefault(currency, [Decimal(0), Decimal(0)])[1] += Decimal(amount)
     return {"rows": [list(r) for r in rows if r[1] or r[2]],
             "leaving": archive_import.leaving(session, plan, here),
+            "unfit": unfit[:NAMED], "unfit_more": len(unfit[NAMED:]),
             "totals": [[c, str(a), str(b)] for c, (a, b) in sorted(totals.items())],
             "hidden": sum(t["hidden"] for t in trips.values()),
             "shared": plan["shared"], "not_read": plan["count"]["not_read"]}

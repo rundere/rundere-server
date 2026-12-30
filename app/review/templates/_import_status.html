@@ -30,12 +30,16 @@
       {% endfor %}
     </tbody>
   </table></div>
-  <p class="why">A trip you have changed here since an earlier import can differ.</p>
+  <p class="why">A trip you have changed here since an earlier import can differ.{% if run.counts.unfit %}
+    What couldn't come is named below, and isn't counted here.{% endif %}</p>
 
-  {% if run.remarks or run.failed or run.notes or run.counts.hidden or run.counts.not_read or run.counts.shared or run.counts.leaving.files %}
+  {% if run.counts.unfit or run.remarks or run.failed or run.notes or run.counts.hidden or run.counts.not_read or run.counts.shared or run.counts.leaving.files %}
   <h3 style="margin-top:20px">What to know</h3>
   <ul class="why imp-list">
     {% for f in run.failed %}<li><b>{{ f.name }}</b> couldn't be imported. Nothing of it was added.</li>{% endfor %}
+    {% for t in run.counts.unfit %}<li><b>{{ t.name or "A trip without a name" }}</b> couldn't be brought over. {{ t.why }}. Nothing of it was added, and it is
+      still in your archive. Correct it on the other server and export again.</li>{% endfor %}
+    {% if run.counts.unfit_more %}<li>and {{ run.counts.unfit_more }} more trip{{ '' if run.counts.unfit_more == 1 else 's' }} that couldn't be brought over</li>{% endif %}
     {% for line in run.remarks %}<li>{{ line }}</li>{% endfor %}
     {% for line in run.notes %}<li>{{ line }}</li>{% endfor %}
     {% if run.counts.leaving.files %}<li>Your files: {{ leaving_files(run.counts.leaving) }}</li>{% endif %}
@@ -74,7 +78,7 @@
     <li><b>The people you travel with:</b> share your trips again. When one of them gets an account here, they give
       their name as it is on your trips and ask to be that person. An admin agrees, or you if they are in your household.</li>
     <li><b>Preferences:</b> nobody's agreement to share theirs came along. Each person is asked again.</li>
-    <li><b>The old account:</b> once the counts are right{% if run.counts.leaving.files %} and you have downloaded the files listed above{% endif %}, delete it there. Importing never does that.</li>
+    <li><b>The old account:</b> once the counts are right{% if run.counts.unfit or run.failed %} and you have kept what couldn't come somewhere safe{% endif %}{% if run.counts.leaving.files %} and you have downloaded the files listed above{% endif %}, delete it there. Importing never does that.</li>
   </ol>
   <form method="post" action="/account/import/done"><button class="act" type="submit">I'm done with this summary</button></form>
 {% endif %}

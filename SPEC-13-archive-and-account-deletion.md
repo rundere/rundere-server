@@ -1029,6 +1029,9 @@ How it is built:
   with what is here each time it is opened. Its form carries a digest of what it showed for each, never the
   value. Where what is here differs from that when the import runs, or the form says nothing, theirs stays
   and the summary names it.
+- **A trip that can't come is named twice.** The preview names it with the reason, and so does the summary
+  (50 of them, and how many more), whose counts are lower without it. The checklist says to keep it safe
+  before the old account is deleted.
 - **How long files stay.** They keep the rule of D-196: 12 months after their trip ends, or after they
   were first stored. For an old trip that day can be past, so every file in the archive, also one that was
   here already, stays at least 30 days from the import, once (`documents.kept_until`). That is decided when
