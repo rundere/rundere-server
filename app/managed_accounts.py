@@ -163,7 +163,7 @@ def _whose(session: Session, user, me: HouseholdMember) -> dict:
 
 
 def _under(session: Session, me: HouseholdMember) -> str | None:
-    who = households.responsible(session, me.user_id, me.household_id)
+    who = households.responsible(session, me.user_id, me.household_id, own=True)
     return None if who == me.user_id else who or ""
 
 
@@ -842,7 +842,8 @@ def _open_questions(session: Session, user, user_id: str | None = None) -> dict[
         for what in scope.MARKS:
             if (getattr(mark, f"{what}_with") != REFUSED and _in_doubt(session, mark.user_id, what)
                     and households.may_answer(session, user, _asked(mark, what),
-                                              here.get(mark.user_id))):
+                                              here.get(mark.user_id),
+                                              own=getattr(mark, f"{what}_under") is None)):
                 out.setdefault(mark.user_id, []).append(what)
     return out
 

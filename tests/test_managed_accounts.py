@@ -1224,6 +1224,88 @@ def test_older_managers_answer_for_themselves_and_are_not_held(home):  # noqa: F
     assert _signs_in() and not _waits(uid)
 
 
+def _by_ben(ids, days):
+    """Ana made Ben a manager with only a password `days` ago. With only his own, he makes an
+    account, lets a member in, brings somebody in and approves a login."""
+    _signed_in(ids["ana"], mfa=False).post(f"{PAGE}/members/{ids['ben']}/manager")
+    with SessionLocal() as s:
+        s.get(HouseholdMember, ids["ben"]).manager_at = second_step._now() - timedelta(days=days)
+        s.commit()
+    uid, _ = _kid(ids, by="ben")
+    pal, login = _user("st-pal"), _user("st-login")
+    now = second_step._now()
+    with SessionLocal() as s:
+        s.add(HouseholdMember(user_id=pal, household_id=ids["home"], role="member",
+                              invited_by=ids["ben"]))
+        person = TravelerIdentity(display_name="Zed st", kind="guest", owner_id=ids["ben"],
+                                  household_id=ids["home"], brought_by=ids["ben"], brought_at=now)
+        other = TravelerIdentity(display_name="Lou st", kind="guest", owner_id=login,
+                                 brought_by=ids["ben"], brought_at=now)
+        s.add_all([person, other])
+        s.flush()
+        s.get(User, login).traveler_id = other.id
+        s.commit()
+        return uid, pal, person.id, other.id
+
+
+def _asked_of(user_id):
+    with SessionLocal() as s:
+        u = s.get(User, user_id)
+        return ({a["id"] for a in managed_accounts.to_answer(s, u)}
+                | {m.user_id for m in households.members_to_answer(s, u)}
+                | {d["id"] for d in households.doubted(s, u)})
+
+
+@pytest.mark.parametrize("ana", ["there", "left", "deleted"])
+@pytest.mark.parametrize("days", [40, 10])
+def test_a_manager_of_long_ago_answers_for_what_he_did_himself(home, days, ana):  # noqa: F811
+    uid, pal, person, login = _by_ben(home, days)
+    if ana == "left":
+        assert not _err(_signed_in(home["ana"], mfa=False).post(PAGE + "/leave"))
+    elif ana == "deleted":
+        with SessionLocal() as s:
+            account_purge.purge(s, home["ana"])
+            s.commit()
+    _enrol(home["ben"])
+    assert _waits(uid)
+    if days == 40:
+        assert _asked_of(home["ben"]) == {uid, pal, person, login}
+        if ana == "left":
+            assert _asked_of(home["ana"]) == set()
+        assert _all_right(_signed_in(home["ben"], mfa=True)).status_code == 303
+        assert not _waits(uid) and _signs_in() and _row(pal).joined_with == "step"
+        assert _asked_of(home["ben"]) == set()
+    else:
+        assert _asked_of(home["ben"]) == set()
+        # A login is about Ben's own trips, so it isn't Ana's to answer for either.
+        if ana != "deleted":
+            assert _asked_of(home["ana"]) == ({uid, pal, person} if ana == "there" else {uid, person})
+
+
+def test_but_not_for_what_a_manager_he_made_did(home):  # noqa: F811
+    """Eve, planted 40 days ago, makes Ben a manager now, who opens Kit's account and lets
+    somebody in. She answers for neither, nor for Ben."""
+    uid, _ = _grown(home)
+    _planted_chain(home, 1)
+    with SessionLocal() as s:
+        s.get(HouseholdMember, home["eve"]).manager_at = second_step._now() - timedelta(days=40)
+        s.commit()
+    assert not _err(_signed_in(home["eve"], mfa=True).post(f"{PAGE}/members/{home['ben']}/manager"))
+    _use(_secret(_confirmed(home["ben"], "st-ben").post(f"{ACCOUNTS}/{uid}/link")), "thief's pw")
+    pal = _user("st-pal")
+    with SessionLocal() as s:
+        s.add(HouseholdMember(user_id=pal, household_id=home["home"], role="member",
+                              invited_by=home["ben"]))
+        s.commit()
+    _enrol(home["ben"])
+    assert _waits(uid) and _mark(uid).entered_under == home["ana"]
+    assert _asked_of(home["eve"]) == _asked_of(home["ben"]) == set()
+    assert _asked_of(home["ana"]) == {uid, pal}
+    with SessionLocal() as s:
+        ben = s.get(HouseholdMember, home["ben"])
+        assert not households.may_answer(s, s.get(User, home["eve"]), ben.manager_by, home["home"])
+
+
 def test_an_account_made_by_one_that_waits_waits_with_it(home):  # noqa: F811
     """A thief makes an account with Ana's password, releases it, starts a household with it and
     makes another there, with a second step of its own."""

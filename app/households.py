@@ -30,7 +30,7 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -151,10 +151,21 @@ def _manages(session: Session, user, household_id: str) -> HouseholdMember | Non
             else None)
 
 
-def responsible(session: Session, user_id: str | None, household_id: str | None) -> str | None:
+def _settled(session: Session, member: HouseholdMember) -> bool:
+    """A manager who acts, made longer ago than what a password did is doubted for (SPEC-17
+    §3.2: 30 days). Nobody need be sure of them for their own doings to be theirs."""
+    from app.second_step import IN_DOUBT
+    return _is(session, member, and_(scope.acting_managers(session),
+                                     HouseholdMember.manager_at < _now() - IN_DOUBT))
+
+
+def responsible(session: Session, user_id: str | None, household_id: str | None, *,
+                own: bool = False) -> str | None:
     """Who answers for what was done in this account's name in the household: the account
     itself, unless it is one of its managers and nobody is sure of it. Then whoever made
     it, and so on up, or a planted manager could vouch for the next. None: nobody is left.
+    `own`: for all but making a manager, one made long ago (`_settled`) answers too, for
+    what they did themself and never for what somebody they made did.
 
     An account that isn't a manager there any more was sure when it went: what an unsure
     one had made was handed on to whoever made that one (`_hand_up`)."""
@@ -163,22 +174,23 @@ def responsible(session: Session, user_id: str | None, household_id: str | None)
         seen.add(user_id)
         them = _member(session, user_id)
         if (them is None or them.role != MANAGER or them.household_id != household_id
-                or _is(session, them, scope.sure_managers(session))):
+                or _is(session, them, scope.sure_managers(session))
+                or (own and _settled(session, them))):
             return user_id
-        user_id = them.manager_by
+        user_id, own = them.manager_by, False
     return None
 
 
 def may_answer(session: Session, user, by: str | None, household_id: str | None, *,
-               any_manager: bool = True) -> bool:
+               any_manager: bool = True, own: bool = False) -> bool:
     """May this person say whether what was done in `by`'s name, with only a password, is
     right? The one place that decides it (SPEC-17 §3.2): for managers, members, people,
     logins and managed accounts. Whoever is `responsible`, also after they left; and with
-    `any_manager`, whoever manages the household for sure. So an answer is always sure."""
-    me = _manages(session, user, household_id) if household_id else None
-    if me is not None and not _is(session, me, scope.sure_managers(session)):
-        return False
-    return (me is not None and any_manager) or responsible(session, by, household_id) == user.id
+    `any_manager`, whoever manages the household for sure."""
+    me = _manages(session, user, household_id) if any_manager and household_id else None
+    if me is not None and _is(session, me, scope.sure_managers(session)):
+        return True
+    return responsible(session, by, household_id, own=own) == user.id
 
 
 def answers_for(session: Session, user, member: HouseholdMember) -> bool:
@@ -269,7 +281,7 @@ def refuse_manager(session: Session, user, user_id: str) -> None:
 
 def members_to_answer(session: Session, user) -> list[HouseholdMember]:
     """The members who get no automatic shares until somebody says who they are
-    (`scope.unsure_members`), for a manager who is sure (`may_answer`). A manager who waits is asked about as that first, and a managed
+    (`scope.unsure_members`), for a manager who may say (`may_answer`). A manager who waits is asked about as that first, and a managed
     account as one (`managed_accounts.to_answer`)."""
     if not scope.is_household_manager(session, user):
         return []
@@ -277,7 +289,7 @@ def members_to_answer(session: Session, user) -> list[HouseholdMember]:
     return [m for m in session.query(HouseholdMember).filter(
         HouseholdMember.household_id == me.household_id, HouseholdMember.user_id != user.id,
         HouseholdMember.managed.is_(False), scope.unsure_members(session)).order_by(HouseholdMember.user_id)
-        if may_answer(session, user, m.invited_by, m.household_id) and not waits(session, m)]
+        if may_answer(session, user, m.invited_by, m.household_id, own=True) and not waits(session, m)]
 
 
 def confirm_member(session: Session, user, user_id: str) -> None:
@@ -344,7 +356,8 @@ def _brought_for(session: Session, user, person: TravelerIdentity) -> bool:
         home_id = by.household_id if by is not None else None
         if person.brought_by != user.id:
             return False
-    return may_answer(session, user, person.brought_by, home_id, any_manager=False)
+    return may_answer(session, user, person.brought_by, home_id, any_manager=False,
+                      own=True)
 
 
 def _doubted(session: Session, user, traveler_id: int) -> TravelerIdentity:
@@ -687,7 +700,8 @@ def with_nobody(session: Session, ids, *, closed_too: bool = False) -> list[Trav
             TravelerIdentity.display_name, TravelerIdentity.id).all():
         if session.query(TravelerIdentity.id).filter(
                 TravelerIdentity.id == t.id, scope.in_doubt(session)).first() is not None:
-            whose = {responsible(session, t.brought_by, t.household_id)}     # only they can answer
+            # Only they can answer.
+            whose = {responsible(session, t.brought_by, t.household_id, own=True)}
         elif t.household_id is None:
             whose = {t.owner_id}
         else:

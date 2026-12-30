@@ -178,7 +178,9 @@ What was given away with only a password doesn't outlive the person's second ste
   - *(build)* **One rule says who may answer** (`households.may_answer`), for managers, members let in, people
     brought in, logins and managed accounts: never one who waits, or whom nobody is sure of. For what such a
     manager did, whoever made them answers, and so on up to the first who is sure, or a planted manager could
-    make another and vouch for them. So an answer is always sure. A login only its approver can answer for,
+    make another and vouch for them. A manager made longer than 30 days ago who doesn't wait answers for
+    what they did themself (accounts, members they invited, people, logins), though nobody is sure of
+    them, and not for a manager they made or for what another did. A login only its approver can answer for,
     as it is about their own trips. With nobody sure left it stays as it is, and the operator's command is
     the way out, or for a managed account an admin.
   - **Nobody makes or confirms another surer than they are themself.** So a planted manager can't
