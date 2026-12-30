@@ -17,6 +17,36 @@ How to write a section (the release PR does this; RELEASING.md):
 Run·dere was called Yonder until 4.4.0, so older notes use that name.
 -->
 
+## 5.3.0
+
+### For everyone
+- **Share a trip with someone on another Run·dere server.** On a trip's **Sharing** tab, make a link for a viewer or a traveller and send it to them. They get their own copy, and it stays up to date. You choose whether a viewer sees notes and booking references, and you can remove anyone at any time.
+- **Plan together across servers.** A traveller can propose times, add, change and cancel items, and see the costs they're part of. If two people change the same item, you see both versions before anything is replaced.
+- **File a booking on a trip from another server.** In review, pick the trip and press the button that names the server. Nothing is ever sent there by itself. You also get your own Discover and packing list for that trip, which stay on your server.
+- **Households.** Under **Settings › Household**, invite the people you live with, and look after those without a login, such as children: their homes, travel details, packing and preferences. A household never opens anyone's trips, inbox or journal by itself.
+- **Accounts for your children.** If your server allows it, a household's manager can create an account for someone and help with signing in. The manager can view the trips that account owns, but never its inbox, journal or documents. The person always sees who manages the account, and it can be released when they're ready.
+- **Share new trips with your household.** It's off until you choose it, only for trips you make from then on, and to view only. You can take back one trip or all of them.
+- **You decide whether your preferences count.** When someone adds you to a trip, your diet, budget and other preferences are used in its plans only after you say yes. On trips you're on already nothing changes, and you can say no there at any time.
+- **A second step at sign-in.** Under **Account**, add a code from an authenticator app, and keep the recovery codes somewhere safe. **Who can reach your trips** then lists every person, link and app with access, so you can remove any you don't know.
+- **Move to another server, or load an archive.** **Account › Import my data** shows what will be added before anything is written. Loading the same file twice adds nothing.
+- **Send a trip as a file.** **Trip file** downloads a copy that someone else can import as a trip of their own.
+- **Sharing shows only people you know.** It no longer lists every account on the server. Type a username or email to ask anyone else, and they decide.
+- **Trips you push to AdventureLog are now private,** unless you tick **Make it public**. **Trips you pushed before are still public, with addresses and booking references.** Open them in AdventureLog and make private what others shouldn't see.
+- **A place link in Source stays there.** It's no longer copied to Map. Older items may still have a copy, so look before you share a trip outside your server.
+
+### For admins
+- **Please upgrade.** This release has security fixes, and fixes that keep people's data safe when an account is deleted.
+- **Back up first.** Database migrations run on start and can take a moment. An older version can't read the database afterwards: going back takes the old image and the backup.
+- **Sharing between servers is off until you turn it on.** Set `TX_LINKS_HOST` to share trips from here and `TX_LINKS_JOIN` to join trips elsewhere. If your server's address changes, guests have to leave and be invited again.
+- **You can require a second step from everyone** under **Users › Sign-in security**. Set up your own first, before you make accounts for others, and read [the guide](https://github.com/rundere/rundere-server/blob/main/docs/self-hosting.md#a-second-step-at-sign-in), above all if your server can't send email.
+- **What waits when you require it.** Links to other servers that were made with only a password pause. So do household managers and accounts for children made that way in the last 30 days. Whoever made them says they are right under **Account**. Until then a child's account may be closed, so tell families beforehand.
+- **Household managers can create accounts** only if you allow it on the Users page. Being an admin gives no access to a household, and being a manager gives no admin rights.
+- **People choose their own password.** Someone whose account you create picks a new one on the web before anything opens, the apps included.
+- **Single sign-on:** once someone has signed in with it, their old Run·dere password stops working on every address. Keep a way in for when the provider is down.
+- **When you unlink someone's login,** the homes and travel details they entered are hidden from admins too.
+- **After restoring a backup,** have people check the Sharing tab of their trips: links that were removed since then work again.
+- **For app builders:** new `capabilities` are `trip_invites`, `linked_trips`, `share_requests`, `my_trip_preferences`, `household_people`, `households` and `household_accounts`. A refused sign-in can say `mfa_required` and `choose_password`. Today's apps keep working.
+
 ## 5.2.1 — 2026-12-22
 
 ### For everyone
