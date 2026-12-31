@@ -175,6 +175,7 @@ Away from anyone's Run·dere server, on an account of the project's own.
 | Price | $0 up to 100,000 requests a day, then $5 a month | About €5.50 to €6.50 a month with IPv4, before tax and backups |
 | Upkeep | No machine to patch | System updates, certificates, monitoring |
 | Talks to Apple | Reported to work, **not proven by us** | Yes, with an ordinary HTTP/2 library |
+| Where data is | Stored in the EU, handled anywhere (§6.6) | Stored and handled in the EU |
 | Moving away | The storage and entry points are rewritten | The container moves as it is |
 
 **Proposed: serverless, if it passes one test first.** Apple accepts only HTTP/2.
@@ -220,6 +221,36 @@ on 2026-12-31: Cloudflare's from its own page, Hetzner's from a price tracker.
   apps. The published apps use only relays on the project's domain (§10), whatever a server
   says.
 
+### 6.6 One place, for the whole world (proposed)
+
+**Speed isn't a reason for more than one place.** An alert is one small message, and
+crossing the world adds a fraction of a second. Home Assistant sends the alerts of all its
+users through one region, in the United States
+([firebase.json](https://github.com/home-assistant/mobile-apps-fcm-push/blob/main/firebase.json)).
+
+**Residency is a reason to choose the place with care.** Trips, bookings and names never
+leave each person's own server in a form the relay can read. What the relay handles is in
+§7, and some of it is probably personal data even so.
+
+- **Stored in the EU, for everyone.** One set of rules to follow, and a strict one. It is no
+  promise that somebody else's local law is met: a server's admin decides whether to turn
+  phone alerts on, and the page they do it on says where the relay is.
+- **Decide before the build.** A D1 database can be kept in the EU only by saying so when it
+  is made
+  ([Cloudflare](https://developers.cloudflare.com/d1/configuration/data-location/)). Moving
+  later means a new database, which phones fill again by themselves (§6.1).
+- **Stored in the EU isn't handled only in the EU.** On Cloudflare the code runs near whoever
+  calls it, so a token and network address can be read for a moment elsewhere. Keeping that
+  in one region needs Regional Services, an add-on to Cloudflare's Enterprise plan. A VPS in
+  the EU both stores and handles it there. If handling has to stay in the EU too, that
+  decides §6.2 for the VPS.
+- **Deleted isn't gone at once.** D1 keeps a history that it can be put back to: 7
+  days on the free plan and 30 on the paid one, always on. §7's times are for the live
+  database, and the privacy policy has to add this. A VPS's backups raise the same question.
+- **Apple and Google are worldwide** and handle every alert wherever the relay is. No
+  choice of host changes that.
+- **More than one place** is only for a hosted service that promises a region (§10).
+
 ## 7. Who sees what
 
 | | Sees |
@@ -243,7 +274,7 @@ being true for someone who turns this on. Before release it needs:
 
 - those two sentences corrected, and a "Phone alerts" section with the table above;
 - how long things are kept, and how to have a phone removed;
-- Apple's and Google's part in it, and the relay's host by name;
+- Apple's and Google's part in it, and the relay's host by name and where it stores things;
 - the App Store's privacy answers and Google Play's data safety form updated to match.
 
 A device token and a network address are personal data in many countries, and the project
