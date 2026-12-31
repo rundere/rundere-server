@@ -758,6 +758,7 @@ def captures_section(session: Session, user: User,
     pipeline also puts sentences there. A capture nothing could be read from has
     only its raw original, which never leaves, so those are a number."""
     origins = origins or _Origins(session, user)
+    from app.review import conflicts
     from app.review.reasons import REASON_TEXT
     from app.review.routes import _is_logged
     rows = (session.query(TravelItem)
@@ -790,7 +791,7 @@ def captures_section(session: Session, user: User,
             "extractor": _s(i.extraction.get("extractor")),
             "confidence": i.extraction.get("confidence"),
             "payload": {k: payload[k] for k in _PAYLOAD if k in payload},
-            "locked_fields": [str(f) for f in revision.get("field_locks") or []],
+            "locked_fields": [str(f) for f in sorted(conflicts.locks_of(i))],
             # "from_archive" is about being imported here, not about the capture.
             "reasons": [r for r in review.get("reasons") or []
                         if r in REASON_TEXT and r != "from_archive"],

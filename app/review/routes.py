@@ -500,6 +500,7 @@ def _view(item: TravelItem) -> dict:
         note = "Replaces an earlier version of the same booking."
 
     from sqlalchemy.orm import object_session
+    from app.review import conflicts
     hosted_on = (linked_filing.host_of(session, item)
                  if (session := object_session(item)) is not None else None)
     state = "ignored" if review.get("action_taken") == "ignored" else bucket
@@ -525,7 +526,7 @@ def _view(item: TravelItem) -> dict:
         # The optional AdventureLog collection is still unsettled (D-192).
         "al_pending": bool(resolution.get("collection_pending")),
         "canonical_key": item.canonical_key,
-        "locked_fields": (item.revision or {}).get("field_locks") or [],
+        "locked_fields": sorted(conflicts.locks_of(item)),
         "revision_action": (item.revision or {}).get("action"),
         "collection_name": resolution.get("collection_name"),
         "collection_action": resolution.get("collection_action"),
@@ -699,7 +700,9 @@ def save(item_id: str, request: Request, bucket: str = "attention",
     # Costs (D-263): "don't log costs" and who paid, kept on the review.
     costs_off = ("costs_off" in form) if "costs_present" in form else None
     payer = str(form.get("cost_payer") or "")
-    changed = service.apply_edits(session, item, fields=fields, passenger_ids=pax,
+    # D-302: which value to keep where this disagrees with a hand correction.
+    picks = {k[5:]: str(v) for k, v in form.multi_items() if k.startswith("pick:")}
+    changed = service.apply_edits(session, item, fields=fields, passenger_ids=pax, picks=picks,
                                   traveler_ids=who_ids, costs_off=costs_off,
                                   cost_payer_id=int(payer) if payer.isdigit() else None)
 
@@ -745,7 +748,7 @@ def save(item_id: str, request: Request, bucket: str = "attention",
     # Asked to approve but it couldn't be (still not resolved): say so and why,
     # instead of a silent no-op that reads as "the button is broken".
     return _detail_response(request, session, final,
-                            bucket=bucket, saved=bool(changed), oob_counts=True,
+                            bucket=bucket, saved=bool(changed or picks), oob_counts=True,
                             approve_refused="and_approve" in form)
 
 
@@ -1220,6 +1223,7 @@ def _detail_response(request: Request, session: Session, item: TravelItem,
                      oob_counts: bool = False, approve_refused: bool = False,
                      not_sent: str | None = None,
                      manual_state: dict | None = None):
+    from app.review import conflicts
     view = _view(item)
     violations = []
     if item.extraction:
@@ -1235,6 +1239,7 @@ def _detail_response(request: Request, session: Session, item: TravelItem,
                                      getattr(scope.user_of(request), "id", None)),
            "who": _who_context(session, item, view["payload"]),
            "costs": costs_context(session, item, view["payload"]),
+           "conflicts": conflicts.open_fields(session, item),
            # Two independent trip pickers (2.1.2): the AdventureLog collection the
            # item files into (drives the commit; only when AL is configured), and
            # the in-house Yonder trip it belongs to (association only). Either can

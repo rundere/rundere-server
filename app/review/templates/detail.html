@@ -100,6 +100,23 @@
 {% else %}
 <form hx-post="/review/item/{{ i.id }}/save?bucket={{ bucket }}"
       hx-target="#d-{{ i.id }}" hx-swap="innerHTML">
+{% if conflicts %}
+{# D-302: a newer capture disagrees with what the person corrected (RULE-15). #}
+<div class="pax picks">
+  <h3>Which is right?</h3>
+  <p class="why">This newer capture disagrees with the earlier version of the same booking.
+    Pick one for each, or type something else in the field below.</p>
+  {% for c in conflicts %}
+  <fieldset>
+    <legend>{{ c.label }}</legend>
+    <label class="pax-opt"><input type="radio" name="pick:{{ c.path }}" value="mine">
+      <span>{{ 'You corrected it to' if c.corrected else 'It was' }} <b>{{ c.mine or '(blank)' }}</b></span></label>
+    <label class="pax-opt"><input type="radio" name="pick:{{ c.path }}" value="new">
+      <span>This one says <b>{{ c.new or '(blank)' }}</b></span></label>
+  </fieldset>
+  {% endfor %}
+</div>
+{% endif %}
 <div class="detail-grid">
   <div class="pane">
     <h3>Where this came from</h3>
@@ -269,7 +286,7 @@
     {% elif send %}
       <button type="submit" name="and_send" value="{{ send.trip_id }}" class="act primary"
               {% if not send.can %}disabled{% endif %}>{{ 'Send the cancellation to' if send.cancels else 'Save &amp; send to'|safe }} {{ send.host }}</button>
-    {% elif i.blocked %}
+    {% elif i.blocked and not conflicts %}
       <button type="button" class="act primary" disabled>{{ i.action_hint or 'Resolve the issue above to approve' }}</button>
     {% else %}
       {# A form SUBMIT, not a bare POST: it carries any edits you just made
