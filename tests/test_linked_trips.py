@@ -1451,6 +1451,42 @@ def test_scope_says_no_to_everyone(me, host):
         s.rollback()
 
 
+def _shares(me, trip_id):
+    r = me.get(f"/api/v1/trips/{trip_id}/shares")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+@pytest.mark.parametrize("admin", [False, True])
+def test_the_apps_sharing_does_not_call_the_person_who_joined_the_owner(me, host, admin):
+    trip_id = _join(me, host)
+    with SessionLocal() as s:
+        s.get(m.User, me.id).is_admin = admin
+        s.commit()
+    said = _shares(me, trip_id)
+    # Not null either: to the apps that is an ownerless trip, and they offer an admin
+    # "Make an owner" and "Delete trip" for one.
+    assert said["owner"] == f"Someone on {host.name}"
+    assert not said["can_share"]
+    assert said["shares"] == said["choices"] == said["requests"] == []
+    # What they offer is refused all the same.
+    assert me.ask("delete", f"/api/v1/trips/{trip_id}").status_code == 403
+    assert me.ask("put", f"/api/v1/trips/{trip_id}/owner",
+                  json={"user_id": me.id}).status_code == (409 if admin else 403)
+    assert 'data-tab="sharing"' not in me.get(f"/trips/{trip_id}").text
+    with SessionLocal() as s:                                   # half a copy
+        s.query(m.LinkedTrip).filter_by(trip_id=trip_id).delete()
+        s.commit()
+    assert _shares(me, trip_id)["owner"] == "Someone on another server"
+
+
+def test_the_apps_sharing_lists_no_manager_who_cannot_see_a_linked_trip(me, host, monkeypatch):
+    """Whoever manages the account of the person who joined doesn't see it (§6.2)."""
+    trip_id = _join(me, host)
+    monkeypatch.setattr(scope, "managers_of", lambda s, owner_id: [s.get(m.User, me.sam)])
+    assert _shares(me, trip_id)["managers"] == []
+
+
 def test_going_back_before_linked_trips_leaves_nothing_of_a_copy(tmp_path):
     import os
     import subprocess
