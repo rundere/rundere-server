@@ -502,6 +502,100 @@
   --rd-scene-foam: #C9CACD;
 }
 
+/* Vegas: Velvet grounds, neon-magenta and gold, for casino resort cities such as Las Vegas. */
+:root[data-travel="vegas"] {
+  color-scheme: dark;
+  --rd-bg: #150A1F;
+  --rd-surface: #20112F;
+  --rd-surface-raised: #2C1840;
+  --rd-border: #553070;
+  --rd-border-subtle: rgba(255,190,240,0.16);
+  --rd-text: #FBEFFA;
+  --rd-text-secondary: #D6BEDD;
+  --rd-text-muted: #B196BC;
+  --rd-accent: #FF74D0;
+  --rd-accent-hover: #FFA6E2;
+  --rd-on-accent: #150A1F;
+  --rd-highlight: #FFC93C;
+  --rd-success: #43D69A;
+  --rd-danger: #FF8062;
+  --rd-focus-ring: #5FE3FF;
+  --rd-shadow-raised: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 22px rgba(255, 79, 190, 0.20), inset 0 0 0 1px rgba(255, 201, 60, 0.30);
+  --rd-glow-color: rgba(255, 116, 208, 0.60);
+  --rd-glow: drop-shadow(0 0 14px rgba(255, 116, 208, 0.60));
+  --rd-scene-far: #26133A;
+  --rd-scene-mid: #351A50;
+  --rd-scene-near: #4A2468;
+  --rd-scene-feature: #65308A;
+  --rd-scene-detail: #A66BFF;
+  --rd-scene-sun: #FFE9A8;
+  --rd-scene-light: #FFC93C;
+  --rd-scene-star: #4FE0FF;
+  --rd-scene-foam: #FF4FBE;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-travel="vegas"]:not([data-theme="dark"]) {
+    color-scheme: light;
+    --rd-bg: #FBF3EA;
+    --rd-surface: #FFFFFF;
+    --rd-surface-raised: #FFFFFF;
+    --rd-border: #DDC9C9;
+    --rd-border-subtle: rgba(58,20,72,0.12);
+    --rd-text: #28122F;
+    --rd-text-secondary: #53395C;
+    --rd-text-muted: #6B5273;
+    --rd-accent: #A8107C;
+    --rd-accent-hover: #C21C92;
+    --rd-on-accent: #FFFFFF;
+    --rd-highlight: #855A08;
+    --rd-success: #14704A;
+    --rd-danger: #B3341C;
+    --rd-focus-ring: #7A35C8;
+    --rd-shadow-raised: 0 4px 18px rgba(168, 16, 124, 0.14), inset 0 0 0 1px rgba(190, 134, 20, 0.35);
+    --rd-glow-color: rgba(194, 28, 146, 0.35);
+    --rd-glow: none;
+    --rd-scene-far: #F0DDE0;
+    --rd-scene-mid: #E3C6D3;
+    --rd-scene-near: #C9A3BD;
+    --rd-scene-feature: #B987AE;
+    --rd-scene-detail: #8F5BD0;
+    --rd-scene-sun: #F7DFA6;
+    --rd-scene-light: #E9A51C;
+    --rd-scene-star: #1FA9C4;
+    --rd-scene-foam: #DE2F96;
+  }
+}
+:root[data-travel="vegas"][data-theme="light"] {
+  color-scheme: light;
+  --rd-bg: #FBF3EA;
+  --rd-surface: #FFFFFF;
+  --rd-surface-raised: #FFFFFF;
+  --rd-border: #DDC9C9;
+  --rd-border-subtle: rgba(58,20,72,0.12);
+  --rd-text: #28122F;
+  --rd-text-secondary: #53395C;
+  --rd-text-muted: #6B5273;
+  --rd-accent: #A8107C;
+  --rd-accent-hover: #C21C92;
+  --rd-on-accent: #FFFFFF;
+  --rd-highlight: #855A08;
+  --rd-success: #14704A;
+  --rd-danger: #B3341C;
+  --rd-focus-ring: #7A35C8;
+  --rd-shadow-raised: 0 4px 18px rgba(168, 16, 124, 0.14), inset 0 0 0 1px rgba(190, 134, 20, 0.35);
+  --rd-glow-color: rgba(194, 28, 146, 0.35);
+  --rd-glow: none;
+  --rd-scene-far: #F0DDE0;
+  --rd-scene-mid: #E3C6D3;
+  --rd-scene-near: #C9A3BD;
+  --rd-scene-feature: #B987AE;
+  --rd-scene-detail: #8F5BD0;
+  --rd-scene-sun: #F7DFA6;
+  --rd-scene-light: #E9A51C;
+  --rd-scene-star: #1FA9C4;
+  --rd-scene-foam: #DE2F96;
+}
+
 /* Winter: Snow and blue-hour grounds, a periwinkle accent and a lantern-amber signal. */
 :root[data-travel="winter"] {
   color-scheme: dark;

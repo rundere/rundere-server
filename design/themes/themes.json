@@ -449,6 +449,106 @@
       }
     },
     {
+      "id": "vegas",
+      "name": "Vegas",
+      "kind": "travel",
+      "version": 1,
+      "description": "Velvet grounds, neon-magenta and gold, for casino resort cities such as Las Vegas.",
+      "tags": [
+        "casino",
+        "las vegas",
+        "neon",
+        "nightlife"
+      ],
+      "modes": {
+        "light": {
+          "color": {
+            "bg": "#FBF3EA",
+            "surface": "#FFFFFF",
+            "surface-raised": "#FFFFFF",
+            "border": "#DDC9C9",
+            "border-subtle": "rgba(58,20,72,0.12)",
+            "text": "#28122F",
+            "text-secondary": "#53395C",
+            "text-muted": "#6B5273",
+            "accent": "#A8107C",
+            "accent-hover": "#C21C92",
+            "on-accent": "#FFFFFF",
+            "highlight": "#855A08",
+            "success": "#14704A",
+            "danger": "#B3341C",
+            "focus-ring": "#7A35C8"
+          },
+          "effect": {
+            "shadow-raised": "0 4px 18px rgba(168, 16, 124, 0.14), inset 0 0 0 1px rgba(190, 134, 20, 0.35)",
+            "glow-color": "rgba(194, 28, 146, 0.35)"
+          },
+          "scene": {
+            "far": "#F0DDE0",
+            "mid": "#E3C6D3",
+            "near": "#C9A3BD",
+            "feature": "#B987AE",
+            "detail": "#8F5BD0",
+            "sun": "#F7DFA6",
+            "light": "#E9A51C",
+            "star": "#1FA9C4",
+            "foam": "#DE2F96"
+          }
+        },
+        "dark": {
+          "color": {
+            "bg": "#150A1F",
+            "surface": "#20112F",
+            "surface-raised": "#2C1840",
+            "border": "#553070",
+            "border-subtle": "rgba(255,190,240,0.16)",
+            "text": "#FBEFFA",
+            "text-secondary": "#D6BEDD",
+            "text-muted": "#B196BC",
+            "accent": "#FF74D0",
+            "accent-hover": "#FFA6E2",
+            "on-accent": "#150A1F",
+            "highlight": "#FFC93C",
+            "success": "#43D69A",
+            "danger": "#FF8062",
+            "focus-ring": "#5FE3FF"
+          },
+          "effect": {
+            "shadow-raised": "0 8px 24px rgba(0, 0, 0, 0.45), 0 0 22px rgba(255, 79, 190, 0.20), inset 0 0 0 1px rgba(255, 201, 60, 0.30)",
+            "glow-color": "rgba(255, 116, 208, 0.60)"
+          },
+          "scene": {
+            "far": "#26133A",
+            "mid": "#351A50",
+            "near": "#4A2468",
+            "feature": "#65308A",
+            "detail": "#A66BFF",
+            "sun": "#FFE9A8",
+            "light": "#FFC93C",
+            "star": "#4FE0FF",
+            "foam": "#FF4FBE"
+          }
+        }
+      },
+      "match": true,
+      "scene": {
+        "title": "Vegas floor: a slot-machine tower between neon signs, dice, a big wheel, fountains and fireworks",
+        "svg": "vegas/scene.svg",
+        "light": "vegas/scene-light.svg",
+        "dark": "vegas/scene-dark.svg",
+        "png": {
+          "light": {
+            "2x": "vegas/scene-light@2x.png",
+            "3x": "vegas/scene-light@3x.png"
+          },
+          "dark": {
+            "2x": "vegas/scene-dark@2x.png",
+            "3x": "vegas/scene-dark@3x.png"
+          }
+        }
+      }
+    },
+    {
       "id": "winter",
       "name": "Winter",
       "kind": "travel",

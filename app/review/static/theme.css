@@ -447,6 +447,23 @@ body.rd-page.has-scenery>.rd-shell{flex:1 0 auto}
 .rd-floor{flex:none;display:block;width:100%;aspect-ratio:6/1;min-height:96px;max-height:320px;
   overflow:hidden;line-height:0;pointer-events:none;user-select:none}
 .rd-floor-art{display:block;width:100%;height:100%}
+/* D-303: a scene may mark lit things to blink. rd-lit-1..3 run a string of bulbs,
+   rd-burst-1..3 open and fade a firework. Only when the person hasn't asked for
+   less motion; still, everything is lit, as in the apps' PNGs. Each group blinks
+   about once every two seconds (WCAG 2.3.1: never three times in one), and steps()
+   keeps the repaints to a few a second. The scenery switch turns it all off. */
+@media (prefers-reduced-motion:no-preference){
+  .rd-floor-art [class^="rd-lit-"]{animation:rd-lit 1.8s steps(1,end) infinite}
+  .rd-floor-art .rd-lit-2{animation-delay:-1.2s}
+  .rd-floor-art .rd-lit-3{animation-delay:-.6s}
+  .rd-floor-art [class^="rd-burst-"]{transform-box:fill-box;transform-origin:center;
+    animation:rd-burst 6s steps(6,end) infinite}
+  .rd-floor-art .rd-burst-2{animation-delay:-4s}
+  .rd-floor-art .rd-burst-3{animation-delay:-2s}
+}
+@keyframes rd-lit{0%,100%{opacity:1}66%{opacity:.35}}
+@keyframes rd-burst{0%{opacity:0;transform:scale(.2)}12%,60%{opacity:1;transform:scale(1)}
+  85%,100%{opacity:0;transform:scale(1.08)}}
 @media print{.rd-floor{display:none}}
 @media (forced-colors:active){.rd-floor{display:none}}
 

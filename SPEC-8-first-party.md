@@ -682,6 +682,7 @@ glow stays dark-grounds-only.
   windows and a snowman.
   Work (5.1, D-260): an office supertall beside a park, with lit windows and
   fewer people at night, and a dog and a cat.
+  Vegas (5.3, D-303): a slot-machine tower on a neon strip, the one loud scene.
 - **It's the floor, never the wallpaper.** On the web it's the last element of
   the page, full width, keeping the scene's 6:1 shape (at least 96px and at
   most 320px tall), cropped to the middle of the scene on narrow screens
@@ -845,6 +846,33 @@ pass the guardrails: no migration and no app release.
   trip"), the server's default (D-258) and the Surprise me rotation (D-257).
 - `match` is in the generated `themes.json` and the server's own manifest only;
   `GET /api/v1/themes` doesn't serve it, as the apps never propose themes.
+
+### Vegas, the loud one (D-303)
+
+> **Asked for by the owner on 2026-12-31** ("more Casino and Vegas like", with
+> "lots of spectacle"). It amends D-239's quiet floor for this theme.
+
+- **Vegas** is a seventh travel theme, a Metro variant for casino resort cities.
+  Metro itself doesn't change. Metro's concrete becomes velvet: a violet-black
+  ground at night and champagne by day, with a neon-magenta accent (`#A8107C` /
+  `#FF74D0`), a gold highlight, a felt-green success and, in dark mode, a cyan
+  focus ring. Tags: `casino`, `las vegas`, `neon`, `nightlife`.
+- **The scene** is a casino tower built as a slot machine, between hotel slabs with
+  a card suit in neon on each, a big wheel, dice, chips, a cocktail sign, palms,
+  fountains, searchlights and fireworks, over a casino carpet. All of it is
+  generic and original: no real building, sign, name or logo.
+- **D-303: loud in the lit things only.** Buildings keep D-239's contrast limits.
+  The spectacle is in the roles D-239 exempts (`sun`, `light`, `star`, `detail`,
+  `foam`), drawn as neon and bulbs. Text never sits on the floor, and the text and
+  signal colours meet the same 4.5:1 guardrails as every theme.
+- **It moves, gently.** On the web a scene may mark shapes `rd-lit-1..3` (a running
+  string of bulbs) and `rd-burst-1..3` (a firework). They move only under
+  `prefers-reduced-motion: no-preference`, never flash more than once a second, and
+  stop with the scenery switch. A still scene (reduced motion, the apps' PNGs) shows
+  everything lit. Vegas is the only scene that uses them.
+- **Match my next trip proposes it** (unlike Work, D-260): here the destination does
+  say it. Its description names casino resort cities so the model keeps Metro for
+  other cities. As with any new theme, each trip is asked about once more.
 
 ### What the server can do (D-244) and scenes as PNG (D-245)
 
