@@ -33,9 +33,12 @@ another server, which arrive 1 to 6 hours late (SPEC-14 §6.3).
   that only it and that phone have. The relay, Apple and Google carry it unread.
 - **D-307 — Off until an admin turns it on, then off until each person does.** A server
   that never turns it on never contacts the relay.
-- **D-308 — The relay keeps as little as it can.** No names, usernames, server addresses,
+- **D-308 — The relay keeps as little as it can.** No names, usernames, list of servers,
   alert text or history of alerts. Losing its whole database loses nothing that the
-  phones and servers can't set up again.
+  phones can't set up again.
+- **D-309 — The phone registers with the relay. A server never does.** The app gives its
+  server a send address that reaches that one phone and nothing else. A server needs no
+  account, id or secret at the relay, so the public code holds only the relay's web address.
 
 ## 3. What makes an update
 
@@ -72,13 +75,13 @@ another server, which arrive 1 to 6 hours late (SPEC-14 §6.3).
   what changed as fields rather than a sentence, when, and when it was read. The words are
   made when it is shown. It is registered in `app/ownership.py`: left out of the export,
   deleted with the account, and the person who made the change is unlinked when theirs goes.
-- **Table `phones`:** whose it is, iPhone or Android, the phone's address at the relay and
+- **Table `phones`:** whose it is, iPhone or Android, the phone's send address and
   its key (both encrypted, D-151), a name such as "Ana's Pixel", and when it was last used.
   At most 10 for one person.
 - **API:** `GET /api/v1/updates`, `POST /api/v1/updates/read`, `GET` and `PUT
   /api/v1/me/alerts` for what to be told about, and `POST` and `DELETE /api/v1/me/phones`.
-- **Capabilities:** `updates` always. `phone_alerts` only once an admin has turned it on
-  and the relay has accepted the server. Without it an app shows no switch and never asks
+- **Capabilities:** `updates` always. `phone_alerts` only once an admin has turned it on,
+  with the relay the server uses. Without it an app shows no switch and never asks
   for permission.
 - **Each person chooses,** separately, Sharing and Trip changes, and can mute one trip.
 - **Email summary:** off by default, once a day, only if there is something new, and only to
@@ -87,28 +90,38 @@ another server, which arrive 1 to 6 hours late (SPEC-14 §6.3).
 - **A demo server** has the list and no phone alerts or email (D-198).
 
 **A phone is removed** when its sign-in ends for any reason: signing out, a new password, a
-required second step (D-287), or the account being disabled or deleted. The page that
+required second step (D-287), or the account being disabled or deleted. The server forgets
+the send address and tells the relay to end it. Signing out in the app also ends it at the
+relay directly, so it works when the server can't be reached. The page that
 lists who can reach your trips shows phones too, with Remove.
 
 ## 5. How an alert travels
 
 1. **The admin turns it on** under Settings › Notifications. The page says what the relay
-   will see (§7). The server asks the relay for an account of its own and gets an id and a
-   secret. Nobody fills in a form, and no name, email or server address is sent.
+   will see (§7). Nothing is sent to the relay, and there is nothing to sign up for.
 2. **A person turns it on in the app,** which only then asks the phone for permission. The
-   app gives the relay the phone's Apple or Google token and the server's id, and gets back
-   a random **phone address** that works only for that server.
-3. The app makes a new 256-bit key and gives it, with the phone address, to its Run·dere
-   server. The relay never sees the key, and the server never sees the token.
-4. **To send,** the server encrypts the text for each phone and posts it to the relay with
-   the phone address and a time after which it is pointless.
-5. The relay adds the token and passes it to Apple or Google. It then forgets it.
-6. The phone unlocks the text and shows it. If it can't, it shows "Something changed on one
+   app gives the relay the phone's Apple or Google token, and the relay sends a one-time
+   code to that token. The app returns it, which proves the token is real and its own.
+3. The relay answers with two random 256-bit secrets, made for this one server on this one
+   phone:
+   - a **send address**, which can only send to this phone, or end itself;
+   - a **manage secret**, which stays on the phone and can replace the token or end the
+     address.
+4. The app makes a new 256-bit key and gives it, with the send address, to its Run·dere
+   server over their usual connection. The relay never sees the key, and the server never
+   sees the token or the manage secret.
+5. **To send,** the server encrypts the text for each phone and posts it to the relay with
+   the send address and a time after which it is pointless.
+6. The relay adds the token, passes it to Apple or Google and forgets the alert.
+7. The phone unlocks the text and shows it. If it can't, it shows "Something changed on one
    of your trips".
 
-- **Encryption:** AES-256-GCM with a new nonce each time, bound to the server's id and the
-  phone address, so an alert can't be passed off as another server's. The text is padded to
-  one of a few sizes, so its length says little. It carries its own id and time. A phone
+- **Where a server sends:** only to its own relay setting (§11), never to an address an app
+  names, so an app can't make a server call something else (D-152). The app reads the relay
+  from its server and accepts only those in §10.
+- **Encryption:** AES-256-GCM with a new nonce each time, bound to the send
+  address, so an alert can't be passed off as another server's. The text is padded to one
+  of a few sizes, so its length says little. It carries its own id and time. A phone
   that gets one twice, or a day late, shows the general text.
 - **Several servers on one phone:** each has its own address and key. When there is more
   than one, the alert names the server, and tapping it opens the trip there.
@@ -123,25 +136,35 @@ lists who can reach your trips shows phones too, with Remove.
 
 ### 6.1 Limits and abuse
 
-A server can reach only phones that gave it an address, so it can't send to strangers. What
-is left is someone flooding the relay, or a stolen server secret.
+A server can reach only phones that gave it a send address, so it can't send to strangers.
+What is left is someone flooding the relay, or a leaked send address.
 
 | Limit (starting values) | |
 |---|---|
-| Alerts to one phone | 100 a day |
-| Alerts from one server | 2,000 a day; more on request |
-| New servers from one network address | 5 a day |
-| Phone addresses for one server | 500; more on request |
+| Alerts to one send address | 100 a day |
+| Alerts to one phone, from all its servers | 200 a day |
+| Registrations from one network address | 20 a day |
+| Alerts from one network address | 5,000 a day; more for a known sender (§10) |
 | Size of one alert | 3 KB, under Apple's and Google's 4 KB |
 
+- **The limit on each phone comes first.** The network ones only stop floods. They are loose
+  because many people can share one address, such as at an airport or behind a phone
+  company.
 - Over a limit, the relay says so and when to try again, and the admin sees it.
-- **Blocking:** the operator can block a server by its id. Its admin sees "The relay has
-  blocked this server" and how to get in touch.
-- A server that has sent nothing for 12 months is deleted. A phone address goes as soon as
-  Apple or Google says that the app is gone. An app checks its addresses about once a week
-  and makes new ones if they are missing.
-- A stolen server secret can't write readable alerts without each phone's key. The admin
-  can replace it, which ends the old one.
+- **A leaked send address** can't be used to write a readable alert without the phone's key.
+  It can only repeat the general text, up to the limit. Turning alerts off and on in the app
+  ends it and makes a new one. So does signing out.
+- **Fake registrations** need a token that receives the one-time code, so an invented one
+  gets nothing and is dropped after 10 minutes. App Attest (Apple) and Play Integrity
+  (Google) could also prove that the genuine app is asking. They are left out at first:
+  each is one more service to depend on and one more thing Apple or Google sees. The app
+  sends its version, so they can be required later if there is real abuse.
+- **Blocking:** the operator can end a send address or block a network address. There is no
+  server to block. That is the price of having no server accounts, and a server that
+  misbehaves annoys only people who chose it, who can turn it off.
+- A send address goes as soon as Apple or Google says that the app is gone, or after 6
+  months in which the app hasn't checked it. The app checks about once a week, and makes a
+  new one if it is missing.
 
 ### 6.2 Where it runs
 
@@ -171,12 +194,13 @@ on 2026-12-31: Cloudflare's from its own page, Hetzner's from a price tracker.
 - **Google:** Firebase Cloud Messaging is listed as no-cost.
 - **Self-hosters:** free, within §6.1's limits. No billing is built. If it ever costs real
   money, lower limits or a charge is a new decision, announced well before.
-- The larger cost is time: outages, blocked servers, questions, and Apple and Google
+- The larger cost is time: outages, abuse, questions, and Apple and Google
   changing their rules.
 
 ### 6.4 When it is down
 
-- Run·dere carries on. The Updates list and email don't use the relay.
+- Run·dere carries on. The Updates list and email don't use the relay. Alerts can't be
+  turned on for a new phone until it is back.
 - The server tries again after 1, 5 and 15 minutes, then hourly until the alert is
   pointless: a day for trip changes. Sending never holds up a page or a save.
 - After an hour of failures the admin is told, once, through the alerts in D-197. Settings
@@ -200,24 +224,25 @@ on 2026-12-31: Cloudflare's from its own page, Hetzner's from a price tracker.
 
 | | Sees |
 |---|---|
-| The relay | The server's id, the phone's Apple or Google token, that an alert was sent, when and its padded size. The network address of the server and phone while they are connected |
-| The relay keeps | The server's id and a hash of its secret, when it signed up and last sent, each phone address (hashed) with its token (encrypted), and a count of alerts for each day, for 30 days |
+| The relay | The phone's Apple or Google token, that an alert was sent to it, when and its padded size. The network address of the server and phone while they are connected |
+| The relay keeps | For each send address: a hash of it and of its manage secret, the token (encrypted), when it was made and last checked, and a count of alerts for each day, for 30 days. Network addresses only as counters for §6.1, for a day |
 | The relay's host | The same network addresses, under its own terms |
 | Apple and Google | That Run·dere sent this phone an alert, and when. Not the text |
 | Nobody but your server and phone | What it says |
 
 The relay's own request log is off, and an error it logs has no address or token in it.
 
-**It can still connect some dots:** several phones of one server are visibly together, and
-the times of alerts show when a trip is being changed. This can't be hidden from a relay,
-so the admin's page and the privacy policy say it.
+**It can still connect some dots:** alerts to several phones coming from one network address
+suggest that those people share a server, and their times show when a trip is being changed.
+One phone's send addresses can be matched too, as they share a token.
+This can't be hidden from a relay, so the admin's page and the privacy policy say it.
 
 **The privacy policy** (rundere.app) says today that there is no central Run·dere service
 that stores your information, and that the apps talk only to servers you add. Both stop
 being true for someone who turns this on. Before release it needs:
 
 - those two sentences corrected, and a "Phone alerts" section with the table above;
-- how long things are kept, and how to have a phone or server removed;
+- how long things are kept, and how to have a phone removed;
 - Apple's and Google's part in it, and the relay's host by name;
 - the App Store's privacy answers and Google Play's data safety form updated to match.
 
@@ -254,11 +279,14 @@ Not agreed in detail. It is here because the relay should suit it.
 
 SPEC-15 plans servers that strangers can join. This only keeps that possible.
 
-- **A hosted server is one more sender.** Each region is a complete server (D-277), so each
-  gets its own id and secret and sends the same way. The relay learns nothing about plans or
+- **A hosted server is one more sender.** Each region is a complete server (D-277), and each
+  sends to its people's phones in the same way. The relay learns nothing about plans or
   accounts, and the apps need no change.
-- **Its limits are set higher by the operator.** §6.1's are for each server, not each person,
-  so a server with many people would soon reach them.
+- **It needs a credential only for higher limits.** The limits on each phone suit any server,
+  but one with many people would reach §6.1's limit for one network address. A sender
+  credential, given by hand and never needed by a self-hoster, lifts that one. It doesn't
+  replace send addresses. A copy of the relay used by the hosted service alone would need
+  none.
 - **The relay's address is on the project's own domain,** such as `push.rundere.app`, so it
   can change host without an app update.
 - **It may need its own copy of the relay,** so that neither one's outage or flood reaches
@@ -285,7 +313,8 @@ SPEC-15 plans servers that strangers can join. This only keeps that possible.
    the same time.
 3. Nobody is told of their own change, by any way in: web, API, MCP, review, a linked trip.
 4. With the switch off, the server makes no connection to the relay.
-5. The relay's requests, storage and logs hold no readable text. A changed or swapped alert
+5. A send address reaches one phone, can't read or change its token, and stops working once
+   ended. An invented token gets no send address. The relay's requests, storage and logs hold no readable text. A changed or swapped alert
    doesn't open.
 6. Every way a sign-in can end removes its phone.
 7. With the relay down, saving is as fast as before and the list is complete.
@@ -293,7 +322,7 @@ SPEC-15 plans servers that strangers can join. This only keeps that possible.
 
 ## 13. Build order
 
-1. The trial in §6.2, on a real iPhone. Thrown away afterwards.
+1. The trial in §6.2, on a real iPhone, with the one-time code of §5. Thrown away afterwards.
 2. The Updates list, on the server and the web (D-304). Useful by itself.
 3. The list in both apps.
 4. The relay, with its limits, blocking and outside check.
