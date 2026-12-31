@@ -1039,6 +1039,7 @@ def commit_item(session: Session, item: TravelItem, adventurelog, airtrail, *,
                         item.resolution = {**(item.resolution or {}),
                                            "collection_id": collection_id}
                         flag_modified(item, "resolution")
+                        _link_new_collection(session, item, collection_id)
 
         elif target == "adventurelog.location":
             for place in _unsuppressed_places(payload):
@@ -1177,6 +1178,23 @@ def _resolve_collection_id(session, item) -> str | None:
         if sres.get("mint_group") == group and sres.get("collection_id"):
             return str(sres["collection_id"])
     return None
+
+
+def _link_new_collection(session: Session, item: TravelItem,
+                         collection_id: str) -> None:
+    """Tell the trip the item is already on about the collection just created for
+    it, so the trip page offers sync and not a Push that makes a second one
+    (YONDER-474). A trip minted with the collection gets the id when it is made.
+
+    Only on the capturer's own trip: the collection is in their AdventureLog
+    (D-150), where another owner may not be able to open it. Never replaces a
+    link that is there, and never touches a copy of another server's trip."""
+    from app.models import Trip
+    trip = session.get(Trip, item.trip_id) if item.trip_id else None
+    if (trip is None or trip.adventurelog_collection_id
+            or trip.owner_id != item.owner_id or scope.is_linked(trip)):
+        return
+    trip.adventurelog_collection_id = collection_id
 
 
 def _resolve_or_mint_yonder_trip(session: Session, item: TravelItem,

@@ -14,6 +14,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -945,6 +947,31 @@ def test_yonder_trip_minted_alongside_new_adventurelog_collection():
         synchronize_session=False)
     s.commit()
     s.close()
+
+
+@pytest.mark.parametrize("trip_owner,had,dry_run,want", [
+    ("user-a", None, False, "coll-1"),           # their own trip
+    (None, None, False, None),                   # nobody's trip
+    ("user-b", None, False, None),               # someone else's trip
+    ("user-a", "coll-old", False, "coll-old"),   # already linked: kept
+    ("user-a", None, True, None),                # a preview writes nothing
+])
+def test_new_collection_is_linked_to_the_capturers_existing_trip(
+        trip_owner, had, dry_run, want):
+    """YONDER-474: flights approved onto a trip that was already there made a
+    collection the trip knew nothing about, so its page still offered Push, which
+    would have made a second one."""
+    _skip()
+    s = SessionLocal()
+    it, tr = _add_linked(s, ["adventurelog.collection"])
+    it.owner_id, tr.owner_id, tr.adventurelog_collection_id = "user-a", trip_owner, had
+    s.commit()
+    C.commit_item(s, it, FakeAL(), FakeAT(), identities=[Ident("self", "vu75")],
+                  dry_run=dry_run)
+    s.commit()
+    s.refresh(tr)
+    assert tr.adventurelog_collection_id == want
+    _cleanup_trips(s); s.close()
 
 
 def test_resolver_minted_trip_stays_open_for_open_capture():
