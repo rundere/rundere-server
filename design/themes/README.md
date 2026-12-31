@@ -27,7 +27,10 @@ design/themes/<id>/
      `sun`, `light`, `star`, `foam`).
 3. Draw `scene.svg`: 1440×240, bottom-anchored, flat shapes, every fill or
    stroke `style="fill:var(--rd-scene-<role>)"`. Keep the signature shape in
-   the middle third so it survives a phone crop.
+   the middle third so it survives a phone crop. A lit shape may carry
+   `class="rd-lit-1"` to `rd-lit-3` or `rd-burst-1` to `rd-burst-3` to blink on
+   the web (Vegas, D-303); draw it as it should look standing still. The scene is
+   inline in every page, so gather repeated dots into one path.
 4. Run `uv run python scripts/build_tokens.py` (it also renders the PNGs; scenes
    may use only rect, circle, ellipse and M/L/H/V/C/S/Q/T/Z paths), then commit
    the PNGs with it. Then run

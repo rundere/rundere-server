@@ -32,6 +32,7 @@ Run·dere was called Yonder until 4.4.0, so older notes use that name.
 - **Send a trip as a file.** **Trip file** downloads a copy that someone else can import as a trip of their own.
 - **Sharing shows only people you know.** It no longer lists every account on the server. Type a username or email to ask anyone else, and they decide.
 - **Trips you push to AdventureLog are now private,** unless you tick **Make it public**. **Trips you pushed before are still public, with addresses and booking references.** Open them in AdventureLog and make private what others shouldn't see.
+- **A Vegas theme.** Neon, a slot-machine tower and fireworks along the foot of the page. Choose it under **Account › Appearance**. Match my next trip can suggest it for places like Las Vegas. The lights stay still if your device asks for less motion.
 - **A place link in Source stays there.** It's no longer copied to Map. Older items may still have a copy, so look before you share a trip outside your server.
 
 ### For admins

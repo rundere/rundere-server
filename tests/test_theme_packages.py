@@ -49,8 +49,9 @@ def hue(hex_: str) -> float:
 
 
 def test_the_packaged_themes():
-    # The five 5.0 themes, plus Work (5.1, YONDER-423), a Metro variant.
-    assert IDS == ["coast", "desert", "forest", "metro", "winter", "work"]
+    # The five 5.0 themes, plus two Metro variants: Work (5.1, YONDER-423) and
+    # Vegas (5.3, D-303).
+    assert IDS == ["coast", "desert", "forest", "metro", "vegas", "winter", "work"]
 
 
 def test_generated_outputs_are_fresh():
@@ -253,3 +254,26 @@ def test_work_door_crowd_goes_home_at_night():
     work = next(t for t in THEMES if t["id"] == "work")["modes"]
     assert work["dark"]["scene"]["foam"] == work["dark"]["scene"]["feature"]
     assert contrast(work["light"]["scene"]["foam"], work["light"]["scene"]["feature"]) > 1.5
+
+
+def test_scene_motion_is_optional_and_only_vegas_moves():
+    """D-303: blink classes are the fixed set theme.css animates, and it animates
+    them only for people who haven't asked for less motion."""
+    import re
+    allowed = {f"rd-{kind}-{i}" for kind in ("lit", "burst") for i in (1, 2, 3)}
+    for t in THEMES:
+        used = set(re.findall(r'class="([^"]*)"', (bt.THEMES / t["id"] / "scene.svg").read_text()))
+        assert used == (allowed if t["id"] == "vegas" else set()), t["id"]
+    css = (ROOT / "app" / "review" / "static" / "theme.css").read_text()
+    head, gate, rest = css.partition("@media (prefers-reduced-motion:no-preference){")
+    assert gate and "animation:rd-lit" not in head and "animation:rd-burst" not in head
+    block, _, after = rest.partition("\n}\n")
+    assert "animation:rd-lit" in block and "animation:rd-burst" in block
+    assert "animation:rd-lit" not in after and "animation:rd-burst" not in after
+
+
+def test_vegas_scene_is_reproducible_from_its_script(tmp_path):
+    import subprocess
+    out = tmp_path / "scene.svg"
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "scene_vegas.py"), str(out)], check=True)
+    assert out.read_text() == (bt.THEMES / "vegas" / "scene.svg").read_text()

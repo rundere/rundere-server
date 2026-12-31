@@ -62,6 +62,13 @@ def test_work_is_chosen_never_proposed():
     assert "work" in {themes.rotation("someone", date(2031, 1, 1 + d)) for d in range(len(everything))}
 
 
+def test_vegas_is_offered_to_the_model_with_what_it_is_for():
+    """D-303: unlike Work, the destination says it, so Vegas is in the pool, and
+    its listing says casino cities so other cities keep Metro."""
+    vegas = next(t for t in trip_themes._pool() if t["id"] == "vegas")
+    assert "Las Vegas" in vegas["description"] and "casino" in vegas["tags"]
+
+
 if DEPS:
     from app import authn
     from app.config import settings
