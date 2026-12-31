@@ -326,6 +326,12 @@ AdventureLog picker) or a missing detail to fix. A flight whose trip is still
 unresolved is still approvable and logs to AirTrail; its AdventureLog trip record
 simply waits until you pick or create a trip.
 
+### A newer email disagrees with something you corrected
+
+Run·dere never overwrites your correction on its own. Open the item: it shows your
+value and the new one. Pick one for each field, or type something else, then
+**Save & approve**. If you keep yours, the next email that disagrees asks again.
+
 ### Trains, buses & ferries keep their real time
 
 Local departure/arrival times are preserved (recovered from the station's

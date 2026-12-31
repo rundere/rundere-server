@@ -204,6 +204,7 @@ nowhere else**: you get 1 flight instead of 2 and nothing looks wrong.
   you already have. Identical hash → nothing written, nothing reviewed.
 - **`field_locks` protects human edits.** A JSON pointer corrected in the review UI is
   locked; an incoming update touching it becomes `conflict`, never a silent overwrite.
+  The person settles that conflict field by field (D-302).
 - **`stale` blocks writes.** A document older than the stored revision cannot produce a
   write. Out-of-order delivery is common with airline schedule changes and is where data
   quietly regresses.
@@ -1404,6 +1405,25 @@ and skipped the UPDATE. The response was 200, the rules re-ran and passed, the
 item left the queue — and the value never reached the database. JSON columns
 here are not mutation-tracked, so edits deep-copy first and `flag_modified`
 explicitly. Tests assert against the STORED ROW, never the response.
+
+## D-302 — A conflict with a hand correction is the person's to settle (owner, 2026-12-31)
+
+A newer capture that would change a corrected field is held as a `conflict`
+(D-13, RULE-15). The review page shows both values and the person picks one per
+field; once every such field is settled the item resolves as an ordinary update
+or cancellation and can be approved (YONDER-473).
+
+- **Keep the corrected value:** it is written into the newer capture, so nothing
+  is overwritten. The field stays locked.
+- **Take the newer value:** the person lets go of the correction, so the lock ends.
+- **Type something else:** a correction of its own, locked against the next
+  capture. This holds for any edit to a newer capture, which used to be held
+  against the person who made it.
+
+RULE-15 is unchanged and still blocks any locked field nobody ruled on. Rulings
+sit in `review.settled_fields` with the earlier value they judged, and lapse if
+that value is corrected again. Once approved they carry to later captures of the
+booking. A document older than the stored one (RULE-14) can't be settled this way.
 
 ## D-31 — Approving stages; logging is a separate, explicit act (owner, 2026-08-03)
 

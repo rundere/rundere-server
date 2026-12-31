@@ -36,6 +36,7 @@ def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | 
                 passenger_ids: list[str] | None = None,
                 traveler_ids: list[int] | None = None,
                 costs_off: bool | None = None, cost_payer_id: int | None = None,
+                picks: dict[str, str] | None = None,
                 strict: bool = False, resolved_by: str = "review-ui") -> list[str]:
     """Apply a reviewer's corrections, then re-resolve. Returns the changed
     payload pointers.
@@ -50,6 +51,9 @@ def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | 
     - `costs_off` / `cost_payer_id`: D-263 — log no costs for this booking;
       who paid (a traveller on the item's trip). Kept on the review, like
       traveler_ids. None = unchanged.
+    - `picks`: D-302 — {json pointer: "mine" | "new"} for the fields where this
+      capture disagrees with an earlier correction. A different value typed into
+      the same field wins over its pick.
     `strict` (the API) rejects unknown/non-editable paths, unparseable dates and
     unknown ids with ReviewError; the web form silently skips them as before.
     """
@@ -60,6 +64,9 @@ def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | 
     # UPDATE (see routes.save history).
     payload = copy.deepcopy(extraction.get("payload") or {})
     specs = {f["path"]: f for f in _fields(payload) if f.get("editable")}
+
+    from app.review import conflicts
+    disagreeing = {f["path"]: f for f in conflicts.open_fields(session, item)} if picks else {}
 
     changed: list[str] = []
     for path, value in (fields or {}).items():
@@ -83,6 +90,16 @@ def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | 
             if not ok(raw.strip()):
                 raise ReviewError(f"can't read {raw!r} for {path}: {_TYPED[spec['kind']]}")
         if _apply_edit(payload, path, raw, spec["kind"]):
+            changed.append(path)
+
+    taken: list[str] = []                    # fields where this capture's value stands
+    for path, pick in (picks or {}).items():
+        if path not in disagreeing or path in changed:
+            continue
+        if pick == conflicts.NEW:
+            taken.append(path)
+        elif pick == conflicts.MINE and _apply_edit(payload, path, disagreeing[path]["mine"],
+                                                    specs[path]["kind"]):
             changed.append(path)
 
     if any(p.startswith("/payment/") for p in changed):
@@ -160,13 +177,26 @@ def apply_edits(session: Session, item: TravelItem, *, fields: dict[str, str] | 
     if changed and extraction.get("extractor") in _DIRECTIONS:
         _own_route_dates(item, payload, changed)
 
-    if changed:
+    if changed or taken:
         extraction["payload"] = payload
         item.extraction = extraction
         revision = dict(item.revision or {})
         revision["field_locks"] = sorted(set(revision.get("field_locks") or []) | set(changed))
         item.revision = revision
         review = dict(item.review or {})
+        # D-302: changing a field on a newer capture is a ruling on the earlier
+        # value, or their own edit would be held against them (RULE-15).
+        prior = conflicts.prior_of(session, item)
+        if prior is not None:
+            before, _ = conflicts.earlier(session, prior, item)
+            rulings = dict(review.get("settled_fields") or {})
+            for p in (*changed, *taken):
+                over = conflicts.value_at(before, p)
+                rulings.pop(p, None)
+                if conflicts.value_at(payload, p) != over:
+                    rulings[p] = {"by": conflicts.NEW if p in taken else conflicts.TYPED,
+                                  "over": over}
+            review["settled_fields"] = rulings
         review.update({"action_taken": "edited", "resolved_at": _now(),
                        "resolved_by": resolved_by})
         item.review = review

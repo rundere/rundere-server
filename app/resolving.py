@@ -599,18 +599,24 @@ def resolve_item(session: Session, item: TravelItem,
         return "needs_review"
 
     # ---- 2. revision vs prior
+    from app.review import conflicts
     prior_item, _ = _find_prior(session, item, key_result.all_keys())
     prior_ref = None
     prior_payload = None
+    ruled: set[str] = set()
     if prior_item is not None:
-        prior_payload = (prior_item.extraction or {}).get("payload")
+        # With what the person ruled on captures in between (D-302); a field they
+        # ruled on for this one isn't a conflict any more.
+        prior_payload, prior_locks = conflicts.earlier(session, prior_item, item)
         prior_rev = prior_item.revision or {}
+        ruled = conflicts.settled(item, prior_payload)
         prior_ref = rev_mod.PriorItem(
             id=prior_item.id,
-            content_hash=prior_rev.get("content_hash") or rev_mod.content_hash(prior_payload or {}),
+            content_hash=prior_rev.get("content_hash") or rev_mod.content_hash(
+                conflicts.payload_of(prior_item)),
             document_timestamp=(prior_item.source or {}).get("document_timestamp"),
             revision=prior_rev.get("revision", 1),
-            field_locks=tuple(prior_rev.get("field_locks") or []),
+            field_locks=tuple(sorted(prior_locks - ruled)),
             has_target_record=bool(prior_item.commit))
     decision = rev_mod.decide(
         payload, prior_ref,
@@ -825,9 +831,10 @@ def resolve_item(session: Session, item: TravelItem,
     item.resolution = resolution
     # Preserve locks a human set in the review UI: they are the record of a
     # human decision, and resolution must never quietly drop them (RULE-15
-    # depends on them surviving every later pass).
+    # depends on them surviving every later pass). A field they ruled on for this
+    # very capture is what it is meant to change, so it isn't one of them (D-302).
     revision = decision.as_dict()
-    existing_locks = set((item.revision or {}).get("field_locks") or [])
+    existing_locks = conflicts.locks_of(item) - (ruled & set(decision.changed_fields))
     if existing_locks:
         revision["field_locks"] = sorted(existing_locks | set(revision.get("field_locks") or []))
     item.revision = revision
@@ -891,6 +898,16 @@ def resolve_item(session: Session, item: TravelItem,
             flag_modified(item, attr)
         _sync_keys(session, item, key_result)
         return state
+
+    if decision.review_required:
+        # A conflict is held for the person, with its reason. It must not fall
+        # through to the clean-up below: that cleared `required`, so RULE-15b
+        # fired on every look and the reason was lost (YONDER-473).
+        item.status = {**(item.status or {}), "resolve": "needs_review"}
+        for attr in ("extraction", "resolution", "revision", "review", "status"):
+            flag_modified(item, attr)
+        _sync_keys(session, item, key_result)
+        return "needs_review"
 
     # Clean resolution: clear any STALE machine review state left over from a
     # previous pass (e.g. a passenger flag that a resolver fix has since made
