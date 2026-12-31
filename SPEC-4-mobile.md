@@ -20,7 +20,7 @@ Read-only offline is load-bearing: it removes any bidirectional sync engine, off
 | Offline | **Read-only** cached snapshot; all writes require connectivity |
 | Connectivity | Configurable endpoints + **three TLS trust modes**: bare IP, step-ca root, public CA |
 | MCP | **In-scope** (Workstream E) — folds in the old 4.0 MCP idea |
-| Notifications | **In-app only, post-MVP** — no external/APNs push, ever |
+| Notifications | **In-app only, post-MVP** — no external/APNs push, ever. *Amended by D-305 (SPEC-18): phone alerts through a relay, off by default* |
 | iOS distribution | **AltStore/sideload first** ($0, free Apple ID, re-sign ~weekly). TestFlight ($99/yr) deferred until the app is worth the recurring investment |
 | Dev & deploy | **Parallel Portainer test stack, local image builds, prod untouched**; GitHub stays private; repo goes **public at launch** |
 
@@ -76,7 +76,7 @@ Offline writing / bidirectional sync; external/APNs push (in-app notifications a
 
 ## Later versions
 - **Map & Discover:** `app/trips/types.py:map_url()` + snapshot coordinates + findings-by-`place_key`; iOS MapKit over the cached snapshot, CoreLocation "near me", pin → findings → map deeplink.
-- **In-app notification center** (e.g. "3 items need review") — no APNs.
+- **In-app notification center** (e.g. "3 items need review") — no APNs. *Now SPEC-18.*
 
 ## Phasing (multi-version 4.x)
 0. Sign-off; if OIDC in play, stand up the Authentik application; scaffold the parallel Portainer test stack.
