@@ -417,6 +417,21 @@ def test_adventurelog_actions_sit_under_advanced(monkeypatch):
     assert menu2 and "Push to AdventureLog" in menu2.group(1)
 
 
+def test_advanced_menu_is_a_bottom_sheet_on_a_phone(monkeypatch):
+    """Anchored under its button, the menu ran off the left edge of a phone and
+    cut off Push and the Make it public box."""
+    if not DEPS:
+        return
+    import re
+    _connect(monkeypatch, FakeAL((200, {}, "")))
+    tid = _mk_trip("Phone menu", "2026-01-01", "2026-01-05")
+    assert 'class="yn-menu-list yn-al-menu"' in client.get(f"/trips/{tid}").text
+    css = (ROOT / "app/trips/static/trips.css").read_text()
+    sheet = re.search(r"@media \(max-width: 760px\) \{[^@]*?\.yn-menu-list\.yn-al-menu \{([^}]*)\}",
+                      css, re.S)
+    assert sheet and "position: fixed" in sheet.group(1)
+
+
 def test_no_advanced_menu_without_the_integration(monkeypatch):
     if not DEPS:
         return

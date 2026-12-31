@@ -304,10 +304,12 @@ from your real habits.
 
 ### Syncing with AdventureLog
 
-Push a trip to AdventureLog (**Push to AdventureLog** on the trip page) to
-create a linked collection. It is private in AdventureLog unless you tick **Make it
+Any trip with a start and end date can go to AdventureLog, including one you made
+by hand. Open the trip and choose **Advanced → Push to AdventureLog** to create a
+linked, empty collection. **Advanced** shows once you've connected AdventureLog
+(Settings → Connections). The collection is private in AdventureLog unless you tick **Make it
 public**, and what you push to it later is as public or private as the collection is
-there. From then on, `/trips/{id}/adventurelog` is a
+there. From then on, **Advanced → AdventureLog sync** is a
 two-way sync page:
 
 - **Push** selected timeline activities and approved Discovery findings into

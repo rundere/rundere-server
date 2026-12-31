@@ -600,6 +600,7 @@ details.yn-finding[open] > summary .yn-finding-caret { transform: rotate(90deg);
 .yn-menu { position: relative; display: inline-block; }
 .yn-menu > summary { list-style: none; }
 .yn-menu > summary::-webkit-details-marker { display: none; }
+.yn-menu-list.yn-al-menu { min-width: 220px; white-space: nowrap; }
 /* D-233: the Export PDF choices. */
 .yn-menu-list.yn-pdf-form { min-width: 280px; gap: 8px; padding: 10px 12px; }
 .yn-pdf-form fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -620,7 +621,7 @@ details.yn-finding[open] > summary .yn-finding-caret { transform: rotate(90deg);
 @media (max-width: 760px) {
   /* A sheet along the bottom on a phone: anchored under the button it would
      run off the left edge. */
-  .yn-menu-list.yn-pdf-form { position: fixed; left: 16px; right: 16px; top: auto; bottom: 16px;
+  .yn-menu-list.yn-pdf-form, .yn-menu-list.yn-al-menu { position: fixed; left: 16px; right: 16px; top: auto; bottom: 16px;
     min-width: 0; z-index: 50; max-height: calc(100vh - 32px); overflow-y: auto; }
 }
 .yn-menu-list { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20;
