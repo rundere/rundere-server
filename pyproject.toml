@@ -5,12 +5,12 @@ description = "Run·dere (formerly Yonder): a self-hosted travel tracker that re
 license = "AGPL-3.0-only"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.168.0",
-    "uvicorn>=0.57.0",
+    "fastapi>=0.168.4",
+    "uvicorn>=0.58.0",
     "sqlalchemy>=2.1.10",
     "alembic>=1.20.1",
     "psycopg[binary]>=3.3.10",
-    "sqladmin>=0.33.0",
+    "sqladmin>=0.34.0",
     # sqladmin imports SQLAlchemy's asyncio layer, which needs greenlet; it is
     # not pulled in transitively on every platform, and without it /admin
     # silently fails to mount (test_admin_mounts_including_travellers_regression).
@@ -20,7 +20,7 @@ dependencies = [
     "pydantic-settings>=2.16.4",
     # >=6.21.1: CVE-2026-113786, after PYSEC-2026-4153..4160 (YONDER-297).
     # pypdf parses uploaded PDFs.
-    "pypdf>=7.3.1",
+    "pypdf>=7.4.2",
     # Declared directly: app/trips/maps.py draws trip maps with it (WeasyPrint
     # also needs it). >=13.0.0: the CVE-2026-1123xx/1128xx image-decoder fixes.
     "pillow>=13.0.0",
@@ -31,7 +31,7 @@ dependencies = [
     "weasyprint>=62",
     # Remote MCP server at /mcp (YONDER-108): MCP Streamable HTTP via the
     # official SDK's MCPServer (the 2.x name for FastMCP).
-    "mcp>=2.2,<3",
+    "mcp>=2.4.0,<3",
     # AES-256-GCM for per-user integration credentials at rest (SPEC-8 D-151).
     # Already installed with mcp; declared because we use it directly.
     "cryptography>=51.0.1",
@@ -42,7 +42,7 @@ dependencies = [
 # (scripts/prepublish.py, YONDER-287). Dev-only; the image doesn't install them.
 dev = ["pytest>=9.2.0", "httpx>=0.29.0", "bandit>=1.7.9", "pip-audit>=2.7",
        # Skills over MCP test: a skill header must equal its YAML (D-262).
-       "pyyaml>=6.0.4"]
+       "pyyaml>=6.0.5"]
 
 [tool.setuptools]
 packages = ["ai", "app", "app.review", "app.trips", "resolve", "extract", "adapters", "adapters.targets", "discover", "discover.resolvers", "planning"]
