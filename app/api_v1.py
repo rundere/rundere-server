@@ -1929,7 +1929,9 @@ class ShareRequestOut(BaseModel):
 
 class TripSharesOut(BaseModel):
     can_share: bool = Field(description="Whether you may add or remove shares.")
-    owner: str | None = Field(None, description="The owner's username; null when ownerless.")
+    owner: str | None = Field(None, description=(
+        "The owner's username; null when ownerless. On a linked trip (`hosted_on`) it is words "
+        "to show, not a username: the owner is on the other server."))
     shares: list[ShareOut] = Field(description="View-only shares (D-122).")
     travellers: list[ShareOut] = Field(description="Accounts on the roster: full access "
                                                    "already, so never shared.")
@@ -1966,8 +1968,10 @@ class OwnerIn(BaseModel):
 
 
 def _shares_out(session: Session, trip, user) -> TripSharesOut:
-    """The web's Sharing panel (`_sharing_context`) for the apps."""
-    from app import demo, household_sharing, trip_sharing
+    """The web's Sharing panel (`_sharing_context`) for the apps. The web has none for a
+    linked trip. The apps already released open theirs, so it has to be right for one
+    (SPEC-14 §6.2): `owner_id` there is the person who joined, not the owner."""
+    from app import demo, household_sharing, linked_trips, trip_sharing
     from app.models import TripMember, TripTraveler
     through = household_sharing.marked(session, user, trip)
     waiting = household_sharing.waiting(session, trip)
@@ -1977,7 +1981,14 @@ def _shares_out(session: Session, trip, user) -> TripSharesOut:
     roster = session.query(TripTraveler.traveler_id).filter(TripTraveler.trip_id == trip.id,
                                                             scope.open_roster())
     travellers = session.query(User).filter(User.traveler_id.in_(roster)).all()
-    owner = session.get(User, trip.owner_id) if trip.owner_id else None
+    linked = scope.is_linked(trip)
+    if linked:
+        # Never null: the apps take that for an ownerless trip, and offer an admin to
+        # give it an owner or delete it.
+        owner_name = linked_trips.whose(session, trip)
+    else:
+        owner = session.get(User, trip.owner_id) if trip.owner_id else None
+        owner_name = owner.username if owner else None
     can_share = scope.can_share_trip(user, trip) and not demo.read_only()
 
     def out(users, **more):
@@ -1985,10 +1996,11 @@ def _shares_out(session: Session, trip, user) -> TripSharesOut:
                          **{k: u.id in ids for k, ids in more.items()}) for u in users]
 
     return TripSharesOut(
-        can_share=can_share, owner=owner.username if owner else None,
+        can_share=can_share, owner=owner_name,
         shares=out([u for u in members if u.id in through or u.id not in waiting],
                    via_household=through, waiting=waiting), travellers=out(travellers),
-        managers=out(scope.managers_of(session, trip.owner_id)),
+        # Whoever manages the account of the person who joined doesn't see a linked trip.
+        managers=[] if linked else out(scope.managers_of(session, trip.owner_id)),
         choices=(out(trip_sharing.choices(session, user, trip), household=home)
                  if can_share else []),
         requests=[ShareRequestOut(id=r.id, who=r.typed, expires_at=r.expires_at)

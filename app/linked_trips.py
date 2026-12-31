@@ -1068,6 +1068,14 @@ def view(session: Session, trip) -> dict | None:
             "seen": link.seen_server_id if link.state == CHANGED else None}
 
 
+def whose(session: Session, trip) -> str:
+    """What the apps' Sharing says for a linked trip's owner (SPEC-14 §6.2). The copy's
+    `owner_id` is the person who joined, never the owner. The host doesn't send the owner's
+    name (§4), so this says where they are and no more."""
+    link = of(session, trip)
+    return f"Someone on {link_client.host_name(link.host_url) if link else 'another server'}"
+
+
 def confirm(session: Session, trip, server_id: str) -> None:
     """The person says the other server at this address is right (§6.3). `server_id` is the
     one the page showed; a third one since then isn't it."""

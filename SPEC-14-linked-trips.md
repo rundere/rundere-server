@@ -504,6 +504,7 @@ username, and this server's id and address. The page says so before they press J
 | Prompts to a model, geocoding, road routes, link previews | Never with a linked trip's text (§7). A place is shown where the host put its pin, and otherwise has none |
 | A trip file (D-276) | Not offered: only a trip's owner makes one, and the owner is on the host |
 | `TripSummary.owner_id` | Null: the owner has no account here |
+| `TripSharesOut.owner` | "Someone on ana.example": the host doesn't send the owner's name (§4). Never the person who joined, and never null, which the apps read as an ownerless trip |
 
 Several places compare `trip.owner_id` with the user directly instead of asking
 `app/scope.py`: `app/archive.py`, `app/account_deletion.py`, `app/account_purge.py`,
