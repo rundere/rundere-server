@@ -9,6 +9,8 @@ Facts confirmed by probing the live API, not assumptions:
   - naive datetimes are interpreted as UTC -> always send explicit Z
   - NO server-side Location dedup -> the resolver must match before creating
   - running version v0.12.1 (order= collision fixed)
+  - a stay is at /api/lodgings/ on newer servers and /api/lodging/ on older ones
+    (checked 2027-01-02); a collection embeds them as "lodging" on both
 
 This module currently implements the READ side, which the A6 collection ladder
 needs. Write methods land with the commit stage; keeping the seam here means
@@ -21,6 +23,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+
+
+# Where a stay is written, the newest server's way first.
+_LODGING_PATHS = ("/api/lodgings/", "/api/lodging/")
 
 
 class AdventureLogError(Exception):
@@ -55,6 +61,7 @@ class AdventureLogClient:
         # size cap (app/netpolicy.py, D-152); the operator's own defaults don't.
         self._open = opener.open if opener is not None else urllib.request.urlopen
         self.max_bytes = max_bytes
+        self._lodging_path: str | None = None       # the one this server answered on
 
     def __repr__(self) -> str:                  # never the key (D-151)
         return f"AdventureLogClient({self.base!r})"
@@ -251,8 +258,21 @@ class AdventureLogClient:
     def create_transportation(self, body: dict) -> tuple[int, dict | list | None, str]:
         return self._request("POST", "/api/transportations/", body=body)
 
+    def _lodging(self, method: str, rest: str = "", body: dict | None = None
+                 ) -> tuple[int, dict | list | None, str]:
+        """A request about a stay, at whichever path this server has. A 404 wrote
+        nothing, so asking at the other one can't make it twice. When both say 404
+        the record itself is gone, and that is the answer."""
+        paths = (self._lodging_path,) if self._lodging_path else _LODGING_PATHS
+        for path in paths:
+            answer = self._request(method, path + rest, body=body)
+            if answer[0] != 404:
+                self._lodging_path = path
+                break
+        return answer
+
     def create_lodging(self, body: dict) -> tuple[int, dict | list | None, str]:
-        return self._request("POST", "/api/lodging/", body=body)
+        return self._lodging("POST", body=body)
 
     def create_note(self, body: dict) -> tuple[int, dict | list | None, str]:
         return self._request("POST", "/api/notes/", body=body)
@@ -270,10 +290,10 @@ class AdventureLogClient:
         return self._request("DELETE", f"/api/transportations/{rid}/")
 
     def update_lodging(self, rid: str, body: dict) -> tuple[int, dict | list | None, str]:
-        return self._request("PATCH", f"/api/lodging/{rid}/", body=body)
+        return self._lodging("PATCH", f"{rid}/", body=body)
 
     def delete_lodging(self, rid: str) -> tuple[int, dict | list | None, str]:
-        return self._request("DELETE", f"/api/lodging/{rid}/")
+        return self._lodging("DELETE", f"{rid}/")
 
     def update_note(self, rid: str, body: dict) -> tuple[int, dict | list | None, str]:
         return self._request("PATCH", f"/api/notes/{rid}/", body=body)
