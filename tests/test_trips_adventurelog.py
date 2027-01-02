@@ -397,6 +397,31 @@ def test_adapter_sends_is_public_only_when_asked():
     assert "is_public" not in seen                                # default private
 
 
+@pytest.mark.parametrize("has", ["/api/lodgings/", "/api/lodging/"])
+def test_a_stay_is_written_where_this_server_keeps_them(has):
+    from adapters.targets.adventurelog import AdventureLogClient
+    c, asked = AdventureLogClient("http://x", "key"), []
+
+    def answer(method, path, body=None):
+        asked.append((method, path))
+        if not path.startswith(has) or "gone" in path:
+            return 404, None, ""
+        return {"POST": 201, "PATCH": 200, "DELETE": 204}[method], {"id": "s1"}, ""
+    c._request = answer
+    assert c.delete_lodging("gone")[0] == 404           # says nothing about which path is right
+    assert c.create_lodging({"name": "Harbour Test Inn"})[0] == 201
+    asked.clear()                                       # from here on it knows
+    assert c.update_lodging("s1", {"name": "n"})[0] == 200 and c.delete_lodging("s1")[0] == 204
+    assert asked == [("PATCH", f"{has}s1/"), ("DELETE", f"{has}s1/")]
+
+
+def test_a_refused_stay_is_not_sent_twice():
+    from adapters.targets.adventurelog import AdventureLogClient
+    c, asked = AdventureLogClient("http://x", "key"), []
+    c._request = lambda m, p, body=None: asked.append(p) or (400, None, "")
+    assert c.create_lodging({})[0] == 400 and len(asked) == 1
+
+
 def test_adventurelog_actions_sit_under_advanced(monkeypatch):
     """Run·dere is first-party: the optional AdventureLog sync/View/Push live in
     an Advanced menu, not as header buttons."""
